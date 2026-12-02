@@ -1,38 +1,16 @@
 import React from 'react';
 import { createRoot } from 'react-dom/client';
 import App from '../src/App';
-import { ENV } from '../src/config/env';
 
-// Reversible Netlify Static Demo Seeder (controlled by ENV.enableWebStaticDemo in src/config/env.js):
-// - When true: pre-seeds localStorage with active demo station so Netlify URL works without setup.
-// - When reverted to false: automatically cleans out the temporary demo station from localStorage.
+// Clean out any previously cached temporary demo station ('SLL-76138') from browser localStorage
 if (typeof window !== 'undefined' && window.localStorage) {
   try {
     const raw = window.localStorage.getItem('SMART_LOCKER_STATION_CONFIG');
-    const parsed = raw ? JSON.parse(raw) : null;
-
-    if (ENV.enableWebStaticDemo) {
-      if (
-        !parsed ||
-        !parsed.stationId ||
-        parsed.stationId === 'SETUP REQUIRED' ||
-        parsed.bindingStatus !== 'BOUND_ACTIVE'
-      ) {
-        window.localStorage.setItem(
-          'SMART_LOCKER_STATION_CONFIG',
-          JSON.stringify({
-            stationId: ENV.webStaticStationId,
-            hardwareId: ENV.webStaticStationId,
-            stationName: ENV.webStaticStationName,
-            totalDoors: 16,
-            bindingStatus: 'BOUND_ACTIVE',
-            locationTag: 'Level 1, Main Entrance',
-            operatorName: 'Demo Operator',
-          })
-        );
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && parsed.stationId === 'SLL-76138' && parsed.stationName === 'Grab n Go Bar Kiosk 01') {
+        window.localStorage.removeItem('SMART_LOCKER_STATION_CONFIG');
       }
-    } else if (parsed && parsed.stationId === ENV.webStaticStationId) {
-      window.localStorage.removeItem('SMART_LOCKER_STATION_CONFIG');
     }
   } catch (e) {
     // Ignore storage parse errors

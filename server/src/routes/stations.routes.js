@@ -10,6 +10,7 @@ router.get('/', stationsController.handleGetAllStations);
 router.post('/pair-request', stationsController.handlePairRequest);
 router.get('/:stationId/pairing-status', stationsController.handleGetPairingStatus);
 router.post('/pair-confirm', stationsController.handlePairConfirm);
+router.post('/:stationId/unbind', stationsController.handleUnbindStation);
 
 // Save and synchronize locker station settings and door sizes to database
 router.post('/sync', stationsController.handleSyncSettings);

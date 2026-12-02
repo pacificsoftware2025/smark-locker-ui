@@ -8,12 +8,13 @@ import {
   Modal,
   ScrollView,
   ActivityIndicator,
+  Alert,
   Platform,
   useWindowDimensions,
 } from 'react-native';
 import { COLORS } from '../theme/colors';
 import { openLockerDoor } from '../native/LockerBridge';
-import { saveMachineConfig } from '../services/storage';
+import { saveMachineConfig, resetMachineConfigToUnbound } from '../services/storage';
 import { syncStationConfig, pollPairingStatus } from '../services/api';
 import { LoggerService } from '../services/logger';
 
@@ -74,75 +75,117 @@ export function AdminSetupModal(props) {
   const [totalDoors, setTotalDoors] = useState(Number(currentConfig.totalDoors || 16));
 
   // Station Cloud Binding & Operator Attribution
-  const [isStationBound, setIsStationBound] = useState(function() {
-    if (currentConfig.bindingStatus === 'BOUND_ACTIVE') return true;
-    if (currentConfig.stationId && currentConfig.stationId !== 'SETUP REQUIRED') return true;
-    return false;
+  const [isStationBound, setIsStationBound] = useState(function () {
+    return currentConfig.bindingStatus === 'BOUND_ACTIVE';
   });
-  const [boundOperatorName, setBoundOperatorName] = useState(currentConfig.operatorName || 'Carlos Test');
+  const [boundOperatorName, setBoundOperatorName] = useState(currentConfig.operatorName || '');
 
-  // Verify live cloud binding status & assigned operator whenever modal opens or stationId/config updates
-  useEffect(() => {
-    if (!visible) return;
+  // 1. Sync form inputs whenever the modal opens or parent machineConfig updates (e.g. after Unbind)
+  useEffect(
+    function () {
+      if (!visible) {
+        return;
+      }
 
-    const activeId = (currentConfig.stationId && currentConfig.stationId !== 'SETUP REQUIRED')
-      ? currentConfig.stationId
-      : stationId;
+      if (!currentConfig.stationId || currentConfig.stationId === 'SETUP REQUIRED') {
+        // Station is unbound / unprovisioned: return input to "Tap 'Generate Locker ID'" state
+        setStationId('');
+        setStationName('');
+        setIsStationBound(false);
+        setBoundOperatorName('');
+      } else {
+        setStationId(currentConfig.stationId);
 
-    if (activeId && activeId !== 'SETUP REQUIRED') {
-      setStationId(activeId);
-    }
+        if (
+          currentConfig.stationName &&
+          currentConfig.stationName !== 'Unprovisioned Station' &&
+          currentConfig.stationName !== 'Unprovisioned Locker Station'
+        ) {
+          setStationName(currentConfig.stationName);
+        } else {
+          setStationName('');
+        }
 
-    if (
-      currentConfig.stationName &&
-      currentConfig.stationName !== 'Unprovisioned Station' &&
-      currentConfig.stationName !== 'Unprovisioned Locker Station'
-    ) {
-      setStationName(currentConfig.stationName);
-    }
-    if (currentConfig.totalDoors) {
-      setTotalDoors(Number(currentConfig.totalDoors));
-    }
-    if (currentConfig.locationTag) {
-      setLocationTag(currentConfig.locationTag);
-    }
-    if (currentConfig.doorSizes) {
-      setDoorSizes(currentConfig.doorSizes);
-    }
+        setIsStationBound(currentConfig.bindingStatus === 'BOUND_ACTIVE');
+        setBoundOperatorName(currentConfig.operatorName || '');
+      }
 
-    // Default optimistic binding status
-    if (currentConfig.bindingStatus === 'BOUND_ACTIVE' || (activeId && activeId !== 'SETUP REQUIRED')) {
-      setIsStationBound(true);
-    }
-    if (currentConfig.operatorName) {
-      setBoundOperatorName(currentConfig.operatorName);
-    }
+      if (currentConfig.totalDoors) {
+        setTotalDoors(Number(currentConfig.totalDoors));
+      }
+      if (currentConfig.locationTag) {
+        setLocationTag(currentConfig.locationTag);
+      }
+      if (currentConfig.doorSizes) {
+        setDoorSizes(currentConfig.doorSizes);
+      }
+    },
+    [
+      visible,
+      currentConfig.stationId,
+      currentConfig.bindingStatus,
+      currentConfig.stationName,
+      currentConfig.totalDoors,
+      currentConfig.locationTag,
+      currentConfig.operatorName,
+    ]
+  );
 
-    // Query live cloud pairing status from database
-    if (activeId && activeId !== 'SETUP REQUIRED') {
+  // 2. Poll live PostgreSQL binding status while Admin modal is open so remote Bind/Unbind updates live
+  useEffect(
+    function () {
+      if (!visible) {
+        return;
+      }
+
+      const savedId = currentConfig.stationId;
+      if (!savedId || savedId === 'SETUP REQUIRED') {
+        setIsStationBound(false);
+        return;
+      }
+
       let isMounted = true;
-      pollPairingStatus(activeId)
-        .then((res) => {
-          if (!isMounted) return;
-          if (res && res.success) {
-            if (res.bindingStatus === 'BOUND_ACTIVE') {
+
+      function syncCloudBindingState() {
+        pollPairingStatus(savedId)
+          .then(function (res) {
+            if (!isMounted || !res || !res.success) {
+              return;
+            }
+
+            if (res.exists === false || res.bindingStatus === 'UNREGISTERED') {
+              // Operator unbound this station while Admin Setup was open: reset to Generate Locker ID
+              setIsStationBound(false);
+              setBoundOperatorName('');
+              setStationId('');
+              setStationName('');
+              resetMachineConfigToUnbound().then(function (resetCfg) {
+                if (onConfigUpdated) {
+                  onConfigUpdated(resetCfg);
+                }
+              });
+            } else if (res.bindingStatus === 'BOUND_ACTIVE') {
               setIsStationBound(true);
               if (res.operatorName) {
                 setBoundOperatorName(res.operatorName);
               }
-            } else if (res.bindingStatus === 'UNBOUND' || res.bindingStatus === 'UNREGISTERED') {
+            } else {
               setIsStationBound(false);
             }
-          }
-        })
-        .catch(() => {});
-      return () => {
+          })
+          .catch(function () {});
+      }
+
+      syncCloudBindingState();
+      const timerId = setInterval(syncCloudBindingState, 3000);
+
+      return function () {
         isMounted = false;
+        clearInterval(timerId);
       };
-    } else {
-      setIsStationBound(false);
-    }
-  }, [visible, currentConfig, stationId]);
+    },
+    [visible, currentConfig.stationId]
+  );
 
   // Per-Compartment Door Sizes: doorNumber -> 'small' | 'medium' | 'large'
   const [doorSizes, setDoorSizes] = useState(function() {
@@ -811,7 +854,7 @@ export function AdminSetupModal(props) {
                               Laundry Locker binded to OPERATOR:
                             </Text>
                             <Text style={styles.boundOperatorName}>
-                              {boundOperatorName || 'Carlos Test'}
+                              {boundOperatorName || 'Authorized Operator'}
                             </Text>
                           </View>
                         </View>

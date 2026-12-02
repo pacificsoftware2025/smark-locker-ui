@@ -3,16 +3,36 @@
 -- Compatible with Render Managed PostgreSQL
 -- ==============================================================================
 
--- 1. Locker Stations (Physical Hubs)
+-- 1. Operators Table (Central Office & Branch Staff)
+CREATE TABLE IF NOT EXISTS operators (
+  id SERIAL PRIMARY KEY,
+  name VARCHAR(150) NOT NULL,
+  email VARCHAR(150) UNIQUE NOT NULL,
+  phone VARCHAR(20),
+  password_hash VARCHAR(255) NOT NULL,
+  status VARCHAR(20) NOT NULL DEFAULT 'active',
+  last_login_at TIMESTAMP WITH TIME ZONE,
+  created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_operators_email ON operators(email);
+
+-- Cleanup legacy circular foreign key column on operators if present
+DROP INDEX IF EXISTS idx_operators_station;
+ALTER TABLE operators DROP COLUMN IF EXISTS locker_station_id;
+
+-- 2. Locker Stations (Physical Hubs — 1 Operator : Many Locker Stations)
 CREATE TABLE IF NOT EXISTS locker_stations (
   id VARCHAR(50) PRIMARY KEY,                    -- e.g. 'CMH-01' or 'SLL-12901'
   name VARCHAR(150) NOT NULL,                    -- 'Central Mall Hub'
   address TEXT,
   total_compartments INT DEFAULT 16,
   status VARCHAR(20) DEFAULT 'online',           -- 'online', 'offline', 'maintenance'
-  binding_status VARCHAR(30) DEFAULT 'UNBOUND', -- 'UNBOUND', 'PENDING_CONFIRMATION', 'BOUND_ACTIVE'
+  binding_status VARCHAR(30) DEFAULT 'UNBOUND', -- 'UNBOUND', 'PENDING_CONFIRMATION', 'BOUND_ACTIVE', 'UNREGISTERED'
   pairing_code VARCHAR(10),                      -- 6-digit verification key
   pairing_requested_at TIMESTAMP WITH TIME ZONE,
+  operator_id INT REFERENCES operators(id) ON DELETE SET NULL,
   created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
   updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );
@@ -22,8 +42,9 @@ ALTER TABLE locker_stations ADD COLUMN IF NOT EXISTS binding_status VARCHAR(30) 
 ALTER TABLE locker_stations ADD COLUMN IF NOT EXISTS pairing_code VARCHAR(10);
 ALTER TABLE locker_stations ADD COLUMN IF NOT EXISTS pairing_requested_at TIMESTAMP WITH TIME ZONE;
 ALTER TABLE locker_stations ADD COLUMN IF NOT EXISTS operator_id INT REFERENCES operators(id) ON DELETE SET NULL;
+CREATE INDEX IF NOT EXISTS idx_locker_stations_operator ON locker_stations(operator_id);
 
--- 2. Locker Compartments (Physical Solenoid Door Slots)
+-- 3. Locker Compartments (Physical Solenoid Door Slots)
 CREATE TABLE IF NOT EXISTS locker_compartments (
   id SERIAL PRIMARY KEY,
   station_id VARCHAR(50) NOT NULL REFERENCES locker_stations(id) ON DELETE CASCADE,
@@ -85,23 +106,6 @@ CREATE INDEX IF NOT EXISTS idx_orders_status ON orders(status);
 CREATE INDEX IF NOT EXISTS idx_payments_station_id ON payments(station_id);
 CREATE INDEX IF NOT EXISTS idx_payments_paid_at ON payments(paid_at);
 CREATE INDEX IF NOT EXISTS idx_payments_method ON payments(payment_method);
-
--- 5. Operators Table (Central Office & Branch Staff)
-CREATE TABLE IF NOT EXISTS operators (
-  id SERIAL PRIMARY KEY,
-  name VARCHAR(150) NOT NULL,
-  email VARCHAR(150) UNIQUE NOT NULL,
-  phone VARCHAR(20),
-  password_hash VARCHAR(255) NOT NULL,
-  locker_station_id VARCHAR(50) REFERENCES locker_stations(id) ON DELETE SET NULL,
-  status VARCHAR(20) NOT NULL DEFAULT 'active',
-  last_login_at TIMESTAMP WITH TIME ZONE,
-  created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
-  updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
-);
-
-CREATE INDEX IF NOT EXISTS idx_operators_email ON operators(email);
-CREATE INDEX IF NOT EXISTS idx_operators_station ON operators(locker_station_id);
 
 -- 6. Riders Table (Delivery Van Drivers & Field Operations Staff)
 CREATE TABLE IF NOT EXISTS riders (

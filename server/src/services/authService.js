@@ -40,11 +40,28 @@ export function generateSessionToken(operatorId) {
   return `sll_op_${operatorId}_${Date.now()}_${randomHex}`;
 }
 
+let operatorsSchemaCleaned = false;
+
+/**
+ * Drops the legacy redundant `locker_station_id` column on `operators` automatically once on startup/request.
+ */
+async function ensureOperatorsSchemaClean() {
+  if (operatorsSchemaCleaned) return;
+  try {
+    await query('DROP INDEX IF EXISTS idx_operators_station;');
+    await query('ALTER TABLE operators DROP COLUMN IF EXISTS locker_station_id;');
+    operatorsSchemaCleaned = true;
+  } catch (err) {
+    console.warn('[authService] ensureOperatorsSchemaClean skipped:', err.message);
+  }
+}
+
 /**
  * Registers a new operator account in the database.
  * Throws an Error with code 'CONFLICT' if email already exists.
  */
 export async function registerOperator({ name, email, phone, password }) {
+  await ensureOperatorsSchemaClean();
   const normalizedEmail = email.trim().toLowerCase();
   const cleanName = name.trim();
   const cleanPhone = phone ? phone.trim() : null;
@@ -63,11 +80,11 @@ export async function registerOperator({ name, email, phone, password }) {
   // 2. Hash password securely
   const passwordHash = hashPassword(password);
 
-  // 3. Insert new operator (locker_station_id is null on registration)
+  // 3. Insert new operator (stations link to operators via locker_stations.operator_id)
   const insertResult = await query(
-    `INSERT INTO operators (name, email, phone, password_hash, locker_station_id, status)
-     VALUES ($1, $2, $3, $4, NULL, 'active')
-     RETURNING id, name, email, phone, locker_station_id, status, created_at, updated_at`,
+    `INSERT INTO operators (name, email, phone, password_hash, status)
+     VALUES ($1, $2, $3, $4, 'active')
+     RETURNING id, name, email, phone, status, created_at, updated_at`,
     [cleanName, normalizedEmail, cleanPhone, passwordHash]
   );
 
@@ -80,7 +97,6 @@ export async function registerOperator({ name, email, phone, password }) {
       name: newOperator.name,
       email: newOperator.email,
       phone: newOperator.phone,
-      lockerStationId: newOperator.locker_station_id,
       status: newOperator.status,
       createdAt: newOperator.created_at,
     },
@@ -93,11 +109,12 @@ export async function registerOperator({ name, email, phone, password }) {
  * Throws an Error with code 'UNAUTHORIZED' or 'FORBIDDEN' on failures.
  */
 export async function authenticateOperator(email, password) {
+  await ensureOperatorsSchemaClean();
   const normalizedEmail = email.trim().toLowerCase();
 
   // 1. Query operator by email
   const opResult = await query(
-    `SELECT id, name, email, phone, password_hash, locker_station_id, status, last_login_at
+    `SELECT id, name, email, phone, password_hash, status, last_login_at
      FROM operators
      WHERE LOWER(email) = $1`,
     [normalizedEmail]
@@ -144,7 +161,6 @@ export async function authenticateOperator(email, password) {
       name: operator.name,
       email: operator.email,
       phone: operator.phone,
-      lockerStationId: operator.locker_station_id,
       status: operator.status,
       lastLoginAt: now,
     },
@@ -157,7 +173,7 @@ export async function authenticateOperator(email, password) {
  */
 export async function getOperatorById(operatorId) {
   const opResult = await query(
-    `SELECT id, name, email, phone, locker_station_id, status, last_login_at, created_at
+    `SELECT id, name, email, phone, status, last_login_at, created_at
      FROM operators WHERE id = $1`,
     [operatorId]
   );
@@ -172,7 +188,6 @@ export async function getOperatorById(operatorId) {
     name: op.name,
     email: op.email,
     phone: op.phone,
-    lockerStationId: op.locker_station_id,
     status: op.status,
     lastLoginAt: op.last_login_at,
     createdAt: op.created_at,
@@ -184,7 +199,7 @@ export async function getOperatorById(operatorId) {
  */
 export async function getAllOperators() {
   const result = await query(
-    `SELECT id, name, email, phone, locker_station_id, status, last_login_at, created_at
+    `SELECT id, name, email, phone, status, last_login_at, created_at
      FROM operators
      ORDER BY id ASC`
   );
@@ -194,7 +209,6 @@ export async function getAllOperators() {
     name: row.name,
     email: row.email,
     phone: row.phone,
-    lockerStationId: row.locker_station_id,
     status: row.status,
     lastLoginAt: row.last_login_at,
     createdAt: row.created_at,

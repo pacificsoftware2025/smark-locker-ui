@@ -11,9 +11,14 @@ import { AdminSetupModal } from './AdminSetupModal';
 import { IncomingPairingModal } from './IncomingPairingModal';
 import { openLockerDoor } from '../native/LockerBridge';
 import { submitDropoffOrder, fetchStationAvailability, pollPairingStatus, confirmPairingHandshake } from '../services/api';
-import { loadMachineConfig, saveMachineConfig, getTerminalHardwareId } from '../services/storage';
+import {
+  loadMachineConfig,
+  saveMachineConfig,
+  getTerminalHardwareId,
+  resetMachineConfigToUnbound,
+} from '../services/storage';
 import { COLORS } from '../theme/colors';
-import { ENV, IS_WEB_STATIC_DEMO } from '../config/env';
+import { ENV } from '../config/env';
 
 // ==============================================================================
 // REACT NATIVE COMPONENT: KioskView
@@ -23,13 +28,13 @@ import { ENV, IS_WEB_STATIC_DEMO } from '../config/env';
 //   HOME -> PICKUP_PIN -> DOOR_OPENED -> HOME
 // ==============================================================================
 export function KioskView() {
-  // Dynamic Station Profile (uses temporary static web station ONLY if IS_WEB_STATIC_DEMO is true)
+  // Dynamic Station Profile (persisted across reboots via SharedPreferences/localStorage)
   const [machineConfig, setMachineConfig] = useState({
-    stationId: IS_WEB_STATIC_DEMO ? ENV.webStaticStationId : (ENV.stationId || 'SETUP REQUIRED'),
-    stationName: IS_WEB_STATIC_DEMO ? ENV.webStaticStationName : (ENV.stationName || 'Unprovisioned Locker Station'),
+    stationId: ENV.stationId || 'SETUP REQUIRED',
+    stationName: ENV.stationName || 'Unprovisioned Locker Station',
     totalDoors: 16,
-    hardwareId: IS_WEB_STATIC_DEMO ? ENV.webStaticStationId : getTerminalHardwareId(),
-    bindingStatus: IS_WEB_STATIC_DEMO ? 'BOUND_ACTIVE' : 'UNBOUND',
+    hardwareId: getTerminalHardwareId(),
+    bindingStatus: 'UNBOUND',
   });
 
   const stationId = machineConfig.stationId;
@@ -50,13 +55,14 @@ export function KioskView() {
     });
   }, []);
 
-  // Background polling for remote pairing handshake
+  // Background polling for remote pairing handshake & remote unbind detection
   useEffect(function () {
-    const activeTerminalId = (machineConfig.stationId && machineConfig.stationId !== 'SETUP REQUIRED')
-      ? machineConfig.stationId
-      : (machineConfig.hardwareId || getTerminalHardwareId());
+    const activeTerminalId = machineConfig.stationId;
 
-    if (!activeTerminalId || activeTerminalId === 'SETUP REQUIRED') return;
+    // Only poll when this kiosk has a saved Locker ID (after Generate Locker ID + Save Settings)
+    if (!activeTerminalId || activeTerminalId === 'SETUP REQUIRED') {
+      return;
+    }
 
     let isMounted = true;
 
@@ -64,24 +70,16 @@ export function KioskView() {
       try {
         const res = await pollPairingStatus(activeTerminalId);
         if (isMounted && res && res.success) {
-          // 1. If station was completely deleted/truncated from database, reset kiosk
-          // (Skipped when temporary web static demo mode is enabled)
-          if ((res.exists === false || res.bindingStatus === 'UNREGISTERED') && !IS_WEB_STATIC_DEMO) {
-            if (machineConfig.stationId && machineConfig.stationId !== 'SETUP REQUIRED') {
-              console.log('[KioskView] Station not found in database. Auto-resetting kiosk to SETUP REQUIRED.');
-              const resetConfig = {
-                stationId: 'SETUP REQUIRED',
-                hardwareId: machineConfig.hardwareId || getTerminalHardwareId(),
-                stationName: 'Unprovisioned Station',
-                totalDoors: 16,
-                locationTag: 'Level 1, Main Entrance',
-                doorSizes: null,
-                bindingStatus: 'UNBOUND',
-              };
-              await saveMachineConfig(resetConfig);
-              setMachineConfig(resetConfig);
-              return;
-            }
+          // 1. If station was unbound by Operator or deleted from database, reset kiosk to Generate Locker ID
+          if (res.exists === false || res.bindingStatus === 'UNREGISTERED') {
+            console.log('[KioskView] Station unbound or removed from database. Resetting kiosk to Generate Locker ID.');
+            const resetConfig = await resetMachineConfigToUnbound();
+            setMachineConfig(resetConfig);
+            setIncomingPairingRequest(null);
+            setIsPaymentModalVisible(false);
+            setPendingPaymentOrder(null);
+            setCurrentStep('HOME');
+            return;
           }
 
           // 2. Synchronize live binding status from PostgreSQL
@@ -89,7 +87,7 @@ export function KioskView() {
             const updated = {
               ...machineConfig,
               bindingStatus: 'BOUND_ACTIVE',
-              operatorName: res.operatorName || 'Carlos Test',
+              operatorName: res.operatorName || 'Operator',
             };
             await saveMachineConfig(updated);
             setMachineConfig(updated);
@@ -97,6 +95,7 @@ export function KioskView() {
             const updated = {
               ...machineConfig,
               bindingStatus: 'UNBOUND',
+              operatorName: '',
             };
             await saveMachineConfig(updated);
             setMachineConfig(updated);
@@ -106,11 +105,11 @@ export function KioskView() {
           if (res.bindingStatus === 'PENDING_CONFIRMATION') {
             setIncomingPairingRequest({
               stationId: activeTerminalId,
-              stationName: res.stationName || `Station ${activeTerminalId}`,
+              stationName: res.stationName || 'Station ' + activeTerminalId,
               address: res.address || 'Assigned Branch Location',
               pairingCode: res.pairingCode || '849201',
               totalDoors: res.totalDoors || res.total_compartments || 4,
-              operatorName: res.operatorName || 'Carlos Test',
+              operatorName: res.operatorName || 'Operator',
             });
           }
         }
@@ -126,7 +125,7 @@ export function KioskView() {
       isMounted = false;
       clearInterval(interval);
     };
-  }, [machineConfig.stationId, machineConfig.hardwareId]);
+  }, [machineConfig.stationId, machineConfig.bindingStatus]);
 
   async function handleApprovePairing() {
     if (!incomingPairingRequest || isApprovingPairing) return;
@@ -200,6 +199,9 @@ export function KioskView() {
 
   // Query live box availability whenever customer is on HOME or DROPOFF_PREFERENCE screen
   useEffect(function () {
+    if (!stationId || stationId === 'SETUP REQUIRED') {
+      return;
+    }
     if (currentStep === 'HOME' || currentStep === 'DROPOFF_PREFERENCE') {
       fetchStationAvailability(stationId).then(function (res) {
         if (res && res.success) {

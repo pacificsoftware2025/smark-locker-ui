@@ -122,6 +122,34 @@ export async function handlePairConfirm(req, res, next) {
   }
 }
 
+// POST /api/stations/:stationId/unbind (Operator detaches a bound locker station)
+export async function handleUnbindStation(req, res, next) {
+  try {
+    const { stationId } = req.params;
+    const { operatorId } = req.body || {};
+
+    if (!stationId || !isValidMachineId(stationId)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Valid stationId is required to unbind locker.',
+      });
+    }
+
+    const result = await lockerService.unbindLockerStation(stationId, operatorId);
+
+    return res.status(200).json({
+      success: true,
+      message: `Locker station ${stationId} has been unbound. The kiosk terminal will reset to Generate Locker ID mode.`,
+      data: result,
+    });
+  } catch (err) {
+    if (err.statusCode) {
+      return res.status(err.statusCode).json({ success: false, message: err.message });
+    }
+    next(err);
+  }
+}
+
 // GET /api/stations/:id/availability
 export async function handleGetAvailability(req, res, next) {
   try {

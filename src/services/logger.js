@@ -154,7 +154,7 @@ if (typeof global !== 'undefined' && global.ErrorUtils && typeof global.ErrorUti
   });
 }
 
-if (typeof window !== 'undefined') {
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
   window.addEventListener('error', (event) => {
     LoggerService.addLog('ERROR', 'RUNTIME_ERROR', event.message || 'Script error');
   });

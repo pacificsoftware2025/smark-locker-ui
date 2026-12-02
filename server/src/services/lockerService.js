@@ -147,7 +147,10 @@ export async function syncStationSettings({ stationId, stationName, locationTag,
       address = EXCLUDED.address,
       total_compartments = EXCLUDED.total_compartments,
       status = 'online',
-      binding_status = COALESCE(locker_stations.binding_status, 'UNBOUND'),
+      binding_status = CASE
+        WHEN locker_stations.binding_status = 'UNREGISTERED' THEN 'UNBOUND'
+        ELSE COALESCE(locker_stations.binding_status, 'UNBOUND')
+      END,
       updated_at = CURRENT_TIMESTAMP
     RETURNING *;
   `;
@@ -371,6 +374,59 @@ export async function confirmStationPairing(stationId, pairingCode) {
     binding_status: 'BOUND_ACTIVE',
     status: 'online',
   };
+}
+
+// 3B. Operator unbinds a locker station, detaching it from their account and triggering kiosk reset
+export async function unbindLockerStation(stationId, operatorId) {
+  if (!stationId) {
+    const err = new Error('Station ID is required to unbind.');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const normStationId = String(stationId).trim().toUpperCase();
+
+  // Verify station exists and check operator ownership if operatorId is provided
+  const existingRes = await query(
+    'SELECT id, name, binding_status, operator_id FROM locker_stations WHERE id = $1',
+    [normStationId]
+  );
+
+  if (!existingRes.rows || existingRes.rows.length === 0) {
+    const err = new Error(`Station ${normStationId} not found.`);
+    err.statusCode = 404;
+    throw err;
+  }
+
+  const existing = existingRes.rows[0];
+  if (
+    operatorId &&
+    existing.operator_id &&
+    Number(existing.operator_id) !== Number(operatorId)
+  ) {
+    const err = new Error(`You are not authorized to unbind station ${normStationId}.`);
+    err.statusCode = 403;
+    throw err;
+  }
+
+  // Mark station as UNREGISTERED and detach operator_id so:
+  // 1) Foreign key history in `orders` and `payments` remains intact
+  // 2) Kiosk polling `/pairing-status` receives `UNREGISTERED` and resets to Generate Locker ID
+  const updateRes = await query(
+    `UPDATE locker_stations
+     SET
+       binding_status = 'UNREGISTERED',
+       operator_id = NULL,
+       pairing_code = NULL,
+       pairing_requested_at = NULL,
+       status = 'offline',
+       updated_at = CURRENT_TIMESTAMP
+     WHERE id = $1
+     RETURNING *;`,
+    [normStationId]
+  );
+
+  return updateRes.rows[0];
 }
 
 // 4. Returns all registered fleet locker stations for Operator views
