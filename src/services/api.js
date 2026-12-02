@@ -382,3 +382,36 @@ export async function confirmPairingHandshake(stationId, pairingCode) {
     };
   }
 }
+
+/**
+ * Fetches live operator service rates, compartment kg limits, and soap/softener prices
+ * for a bound kiosk station (`GET /api/pricing/station/:stationId`).
+ */
+export async function fetchStationPricing(stationId) {
+  if (!stationId || stationId === 'SETUP REQUIRED') {
+    return null;
+  }
+
+  const url = `${ENV.apiBaseUrl}/pricing/station/${encodeURIComponent(stationId)}`;
+
+  try {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(function () {
+      controller.abort();
+    }, 6000);
+
+    const response = await fetch(url, { signal: controller.signal });
+    clearTimeout(timeoutId);
+
+    if (response.ok) {
+      const json = await response.json();
+      if (json && json.pricing) {
+        return json.pricing;
+      }
+    }
+  } catch (err) {
+    // Gracefully fall back to built-in default service rates if offline
+  }
+
+  return null;
+}

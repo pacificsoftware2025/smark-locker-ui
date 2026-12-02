@@ -13,6 +13,7 @@ import {
 } from 'react-native';
 import { COLORS } from '../theme';
 import { LAUNDRY_SERVICES, LOAD_SIZES } from '../constants/laundry';
+import { fetchStationPricing } from '../services/api';
 
 // Same Plus Jakarta Sans font family used in OrderSummaryScreen
 const FONT_FAMILY = Platform.select({
@@ -63,8 +64,82 @@ export function ServicePreferenceModal(props) {
   const [fabricSoftener, setFabricSoftener] = useState(initialPreferences.fabricSoftener !== undefined ? initialPreferences.fabricSoftener : true); // true = Yes, false = No
   const [specialInstructions, setSpecialInstructions] = useState(initialPreferences.specialInstructions || '');
   
+  // Dynamic operator service pricing & compartment kg capacities fetched from PostgreSQL
+  const [serviceOptions, setServiceOptions] = useState(LAUNDRY_SERVICES);
+  const [loadSizeOptions, setLoadSizeOptions] = useState(LOAD_SIZES);
+  const [softenerPriceLabel, setSoftenerPriceLabel] = useState('');
+
   // Solenoid door actuation spinner state
   const [isUnlocking, setIsUnlocking] = useState(false);
+
+  // Fetch live operator service rates, compartment max kg, and softener price when modal opens
+  useEffect(function () {
+    if (!visible || !stationId || stationId === 'SETUP REQUIRED') {
+      return;
+    }
+
+    let isMounted = true;
+    fetchStationPricing(stationId).then(function (pricing) {
+      if (!isMounted || !pricing) {
+        return;
+      }
+
+      if (Array.isArray(pricing.services) && pricing.services.length > 0) {
+        const activeList = pricing.services
+          .filter(function (s) {
+            return s.active !== false;
+          })
+          .map(function (s) {
+            return {
+              id: s.id,
+              label: s.label,
+              basePrice: '₱' + Number(s.ratePerKg || 0) + '/kg',
+              description: s.description || '',
+            };
+          });
+
+        if (activeList.length > 0) {
+          setServiceOptions(activeList);
+          setSelectedService(function (prev) {
+            const exists = activeList.some(function (item) {
+              return item.label === prev;
+            });
+            if (exists) {
+              return prev;
+            }
+            return activeList[0].label;
+          });
+        }
+      }
+
+      if (pricing.weightRules) {
+        const wr = pricing.weightRules;
+        const smallVal = Number(wr.smallMaxKg) || 0;
+        const mediumVal = Number(wr.mediumMaxKg) || 0;
+        const largeVal = Number(wr.largeMaxKg) || 0;
+        setLoadSizeOptions([
+          { id: 'Small', label: 'Small', maxKg: smallVal > 0 ? 'Max ' + smallVal + 'kg' : '0 kg' },
+          { id: 'Medium', label: 'Medium', maxKg: mediumVal > 0 ? 'Max ' + mediumVal + 'kg' : '0 kg', default: true },
+          { id: 'Large', label: 'Large', maxKg: largeVal > 0 ? 'Max ' + largeVal + 'kg' : '0 kg' },
+        ]);
+      }
+
+      if (Array.isArray(pricing.addons)) {
+        const soft = pricing.addons.find(function (a) {
+          return a.id === 'fabric_softener' && a.active !== false;
+        });
+        if (soft && Number(soft.price) > 0) {
+          setSoftenerPriceLabel(' (+₱' + Number(soft.price) + ')');
+        } else {
+          setSoftenerPriceLabel('');
+        }
+      }
+    });
+
+    return function () {
+      isMounted = false;
+    };
+  }, [visible, stationId]);
 
   // Sync initialPreferences when modal opens/changes
   useEffect(function () {
@@ -175,7 +250,7 @@ export function ServicePreferenceModal(props) {
               </View>
 
               <View style={styles.serviceStack}>
-                {LAUNDRY_SERVICES.map(function (service) {
+                {serviceOptions.map(function (service) {
                   const isSelected = selectedService === service.label;
                   return (
                     <TouchableOpacity
@@ -212,7 +287,7 @@ export function ServicePreferenceModal(props) {
             <View style={styles.sectionBlock}>
               <Text style={styles.sectionLabel}>SELECT LAUNDRY SERVICE SIZE</Text>
               <View style={styles.sizeGrid}>
-                {LOAD_SIZES.map(function (size) {
+                {loadSizeOptions.map(function (size) {
                   const isSizeActive = selectedSize === size.label;
                   const available = isSizeAvailable(size.label);
 
@@ -307,7 +382,7 @@ export function ServicePreferenceModal(props) {
 
               {/* Fabric Softener */}
               <View style={styles.optionCol}>
-                <Text style={styles.sectionLabel}>FABRIC SOFTENER</Text>
+                <Text style={styles.sectionLabel}>FABRIC SOFTENER{softenerPriceLabel}</Text>
                 <View style={styles.segmentedGroup}>
                   <TouchableOpacity
                     activeOpacity={0.8}

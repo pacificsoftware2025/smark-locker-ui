@@ -123,3 +123,12 @@ CREATE TABLE IF NOT EXISTS riders (
 );
 
 CREATE INDEX IF NOT EXISTS idx_riders_email ON riders(email);
+
+-- 7. Operator Service & Pricing Settings (Per-Operator Rates, Weight Rules, Soap & Surcharges)
+CREATE TABLE IF NOT EXISTS operator_pricing_settings (
+  operator_id INT PRIMARY KEY REFERENCES operators(id) ON DELETE CASCADE,
+  services_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+  weight_rules_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+  addons_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+  updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+);
