@@ -12,7 +12,7 @@ import {
   Platform,
 } from 'react-native';
 import { COLORS } from '../theme';
-import { LAUNDRY_SERVICES, LOAD_SIZES } from '../constants/laundry';
+import { LOAD_SIZES } from '../constants/laundry';
 import { fetchStationPricing } from '../services/api';
 
 // Same Plus Jakarta Sans font family used in OrderSummaryScreen
@@ -50,7 +50,7 @@ export function ServicePreferenceModal(props) {
   }
 
   // Selected Service Options States
-  const [selectedService, setSelectedService] = useState(initialPreferences.serviceTier || 'Wash, Dry & Fold');
+  const [selectedService, setSelectedService] = useState(initialPreferences.serviceTier || '');
   const [selectedSize, setSelectedSize] = useState(function () {
     if (initialPreferences.serviceSize && isSizeAvailable(initialPreferences.serviceSize)) {
       return initialPreferences.serviceSize;
@@ -65,7 +65,9 @@ export function ServicePreferenceModal(props) {
   const [specialInstructions, setSpecialInstructions] = useState(initialPreferences.specialInstructions || '');
   
   // Dynamic operator service pricing & compartment kg capacities fetched from PostgreSQL
-  const [serviceOptions, setServiceOptions] = useState(LAUNDRY_SERVICES);
+  // Starts empty (no pre-filled defaults) and loads live from GET /api/pricing/station/:stationId
+  const [serviceOptions, setServiceOptions] = useState([]);
+  const [isLoadingPricing, setIsLoadingPricing] = useState(false);
   const [loadSizeOptions, setLoadSizeOptions] = useState(LOAD_SIZES);
   const [softenerPriceLabel, setSoftenerPriceLabel] = useState('');
 
@@ -79,62 +81,82 @@ export function ServicePreferenceModal(props) {
     }
 
     let isMounted = true;
-    fetchStationPricing(stationId).then(function (pricing) {
-      if (!isMounted || !pricing) {
-        return;
-      }
+    setIsLoadingPricing(true);
 
-      if (Array.isArray(pricing.services) && pricing.services.length > 0) {
-        const activeList = pricing.services
-          .filter(function (s) {
-            return s.active !== false;
-          })
-          .map(function (s) {
-            return {
-              id: s.id,
-              label: s.label,
-              basePrice: '₱' + Number(s.ratePerKg || 0) + '/kg',
-              description: s.description || '',
-            };
-          });
+    fetchStationPricing(stationId)
+      .then(function (pricing) {
+        if (!isMounted) {
+          return;
+        }
 
-        if (activeList.length > 0) {
-          setServiceOptions(activeList);
-          setSelectedService(function (prev) {
-            const exists = activeList.some(function (item) {
-              return item.label === prev;
+        if (!pricing) {
+          setServiceOptions([]);
+          setSelectedService('');
+          return;
+        }
+
+        if (Array.isArray(pricing.services)) {
+          const activeList = pricing.services
+            .filter(function (s) {
+              return s.active !== false;
+            })
+            .map(function (s) {
+              const svcPrice = s.price !== undefined ? Number(s.price) : Number(s.ratePerKg || 0);
+              return {
+                id: s.id,
+                label: s.label,
+                basePrice: '₱' + (isNaN(svcPrice) ? 0 : svcPrice),
+                description: s.description || '',
+              };
             });
-            if (exists) {
-              return prev;
-            }
-            return activeList[0].label;
-          });
-        }
-      }
 
-      if (pricing.weightRules) {
-        const wr = pricing.weightRules;
-        const smallVal = Number(wr.smallMaxKg) || 0;
-        const mediumVal = Number(wr.mediumMaxKg) || 0;
-        const largeVal = Number(wr.largeMaxKg) || 0;
-        setLoadSizeOptions([
-          { id: 'Small', label: 'Small', maxKg: smallVal > 0 ? 'Max ' + smallVal + 'kg' : '0 kg' },
-          { id: 'Medium', label: 'Medium', maxKg: mediumVal > 0 ? 'Max ' + mediumVal + 'kg' : '0 kg', default: true },
-          { id: 'Large', label: 'Large', maxKg: largeVal > 0 ? 'Max ' + largeVal + 'kg' : '0 kg' },
-        ]);
-      }
-
-      if (Array.isArray(pricing.addons)) {
-        const soft = pricing.addons.find(function (a) {
-          return a.id === 'fabric_softener' && a.active !== false;
-        });
-        if (soft && Number(soft.price) > 0) {
-          setSoftenerPriceLabel(' (+₱' + Number(soft.price) + ')');
+          setServiceOptions(activeList);
+          if (activeList.length > 0) {
+            setSelectedService(function (prev) {
+              const exists = activeList.some(function (item) {
+                return item.label === prev;
+              });
+              if (exists) {
+                return prev;
+              }
+              return activeList[0].label;
+            });
+          } else {
+            setSelectedService('');
+          }
         } else {
-          setSoftenerPriceLabel('');
+          setServiceOptions([]);
+          setSelectedService('');
         }
-      }
-    });
+
+        if (pricing.weightRules) {
+          const wr = pricing.weightRules;
+          const smallVal = Number(wr.smallMaxKg) || 0;
+          const mediumVal = Number(wr.mediumMaxKg) || 0;
+          const largeVal = Number(wr.largeMaxKg) || 0;
+          setLoadSizeOptions([
+            { id: 'Small', label: 'Small', maxKg: smallVal > 0 ? 'Max ' + smallVal + 'kg' : '0 kg' },
+            { id: 'Medium', label: 'Medium', maxKg: mediumVal > 0 ? 'Max ' + mediumVal + 'kg' : '0 kg', default: true },
+            { id: 'Large', label: 'Large', maxKg: largeVal > 0 ? 'Max ' + largeVal + 'kg' : '0 kg' },
+          ]);
+        }
+
+        if (Array.isArray(pricing.addons)) {
+          const soft = pricing.addons.find(function (a) {
+            return a.id === 'fabric_softener' && a.active !== false;
+          });
+          if (soft && Number(soft.price) > 0) {
+            setSoftenerPriceLabel(' (+₱' + Number(soft.price) + ')');
+          } else {
+            setSoftenerPriceLabel('');
+          }
+        }
+      })
+      .finally(function () {
+        if (isMounted) {
+          setIsLoadingPricing(false);
+        }
+      });
 
     return function () {
       isMounted = false;
@@ -166,6 +188,15 @@ export function ServicePreferenceModal(props) {
 
   // Triggered when user taps "Continue to Order Summary"
   function handleUnlockPress() {
+    if (serviceOptions.length === 0 || !selectedService) {
+      Alert.alert(
+        'No Laundry Service Available',
+        'No laundry services are configured for this station yet. Please add a laundry service in the Operator Dashboard.',
+        [{ text: 'OK' }]
+      );
+      return;
+    }
+
     if (!isSizeAvailable(selectedSize)) {
       Alert.alert(
         'Compartment Size Full',
@@ -250,36 +281,50 @@ export function ServicePreferenceModal(props) {
               </View>
 
               <View style={styles.serviceStack}>
-                {serviceOptions.map(function (service) {
-                  const isSelected = selectedService === service.label;
-                  return (
-                    <TouchableOpacity
-                      key={service.id}
-                      activeOpacity={0.8}
-                      onPress={function () { setSelectedService(service.label); }}
-                      style={[
-                        styles.serviceTile,
-                        isSelected && styles.serviceTileSelected,
-                      ]}
-                    >
-                      <View style={styles.tileLeft}>
-                        <View style={[styles.radioCircle, isSelected && styles.radioCircleActive]}>
-                          {isSelected && <Text style={styles.radioCheckmark}>✓</Text>}
+                {isLoadingPricing ? (
+                  <View style={styles.loadingServicesBox}>
+                    <ActivityIndicator size="small" color={COLORS.orange} />
+                    <Text style={styles.loadingServicesText}>Loading laundry services...</Text>
+                  </View>
+                ) : serviceOptions.length === 0 ? (
+                  <View style={styles.emptyServicesCard}>
+                    <Text style={styles.emptyServicesTitle}>Add Laundry Service</Text>
+                    <Text style={styles.emptyServicesSub}>
+                      No laundry services are configured for this station yet. Please add services in the Operator Dashboard.
+                    </Text>
+                  </View>
+                ) : (
+                  serviceOptions.map(function (service) {
+                    const isSelected = selectedService === service.label;
+                    return (
+                      <TouchableOpacity
+                        key={service.id}
+                        activeOpacity={0.8}
+                        onPress={function () { setSelectedService(service.label); }}
+                        style={[
+                          styles.serviceTile,
+                          isSelected && styles.serviceTileSelected,
+                        ]}
+                      >
+                        <View style={styles.tileLeft}>
+                          <View style={[styles.radioCircle, isSelected && styles.radioCircleActive]}>
+                            {isSelected && <Text style={styles.radioCheckmark}>✓</Text>}
+                          </View>
+                          <View style={styles.tileInfo}>
+                            <Text style={styles.tileName}>{service.label}</Text>
+                            <Text style={styles.tileDesc}>{service.description}</Text>
+                          </View>
                         </View>
-                        <View style={styles.tileInfo}>
-                          <Text style={styles.tileName}>{service.label}</Text>
-                          <Text style={styles.tileDesc}>{service.description}</Text>
-                        </View>
-                      </View>
 
-                      <View style={[styles.priceChip, isSelected && styles.priceChipSelected]}>
-                        <Text style={[styles.priceText, isSelected && styles.priceTextSelected]}>
-                          {service.basePrice}
-                        </Text>
-                      </View>
-                    </TouchableOpacity>
-                  );
-                })}
+                        <View style={[styles.priceChip, isSelected && styles.priceChipSelected]}>
+                          <Text style={[styles.priceText, isSelected && styles.priceTextSelected]}>
+                            {service.basePrice}
+                          </Text>
+                        </View>
+                      </TouchableOpacity>
+                    );
+                  })
+                )}
               </View>
             </View>
 
@@ -454,7 +499,11 @@ export function ServicePreferenceModal(props) {
             <TouchableOpacity
               activeOpacity={0.85}
               onPress={handleUnlockPress}
-              style={styles.unlockBtn}
+              disabled={isLoadingPricing || serviceOptions.length === 0 || !selectedService}
+              style={[
+                styles.unlockBtn,
+                (isLoadingPricing || serviceOptions.length === 0 || !selectedService) && styles.unlockBtnDisabled,
+              ]}
             >
               <View style={styles.unlockingRow}>
                 <Text style={styles.unlockBtnText}>Continue to Order Summary</Text>
@@ -603,6 +652,49 @@ const styles = StyleSheet.create({
   },
   serviceStack: {
     gap: 10,
+  },
+  loadingServicesBox: {
+    minHeight: 72,
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: COLORS.slate200,
+    backgroundColor: COLORS.slate50,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 10,
+    paddingHorizontal: 16,
+  },
+  loadingServicesText: {
+    fontFamily: FONT_FAMILY,
+    fontSize: 13,
+    fontWeight: '700',
+    color: COLORS.slate600,
+  },
+  emptyServicesCard: {
+    borderRadius: 16,
+    borderWidth: 1.5,
+    borderStyle: 'dashed',
+    borderColor: COLORS.orangeBorder,
+    backgroundColor: COLORS.orangeSubtle,
+    paddingHorizontal: 18,
+    paddingVertical: 18,
+    alignItems: 'center',
+    gap: 4,
+  },
+  emptyServicesTitle: {
+    fontFamily: FONT_FAMILY,
+    fontSize: 15,
+    fontWeight: '800',
+    color: COLORS.orangeHover,
+  },
+  emptyServicesSub: {
+    fontFamily: FONT_FAMILY,
+    fontSize: 12.5,
+    fontWeight: '500',
+    color: COLORS.slate600,
+    textAlign: 'center',
+    lineHeight: 18,
   },
   serviceTile: {
     minHeight: 64, // Touch target >= 44px

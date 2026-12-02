@@ -92,14 +92,17 @@ function sanitizePricingPayload(raw) {
   let services = defaults.services;
   if (raw && Array.isArray(raw.services) && raw.services.length > 0) {
     services = raw.services.map(function (svc, idx) {
-      let cleanRate = parseFloat(svc.ratePerKg);
-      if (isNaN(cleanRate) || cleanRate < 0) {
-        cleanRate = 0;
+      const rawPrice = svc.price !== undefined ? svc.price : svc.ratePerKg;
+      let cleanPrice = parseFloat(rawPrice);
+      if (isNaN(cleanPrice) || cleanPrice < 0) {
+        cleanPrice = 0;
       }
+      const roundedPrice = Math.round(cleanPrice * 100) / 100;
       return {
         id: String(svc.id || 'service_' + (idx + 1)).trim(),
         label: String(svc.label || 'Laundry Service').trim(),
-        ratePerKg: Math.round(cleanRate * 100) / 100,
+        price: roundedPrice,
+        ratePerKg: roundedPrice,
         description: String(svc.description || '').trim(),
         active: svc.active !== false,
         recommended: Boolean(svc.recommended),
@@ -388,11 +391,13 @@ export async function getOperatorPricing(operatorId) {
   let services = defaults.services;
   if (svcRes.rows && svcRes.rows.length > 0) {
     services = svcRes.rows.map(function (row) {
+      const svcPrice = parseFloat(row.rate_per_kg) || 0;
       return {
         id: row.service_key,
         label: row.label,
         description: row.description || '',
-        ratePerKg: parseFloat(row.rate_per_kg) || 0,
+        price: svcPrice,
+        ratePerKg: svcPrice,
         active: row.active !== false,
         recommended: Boolean(row.recommended),
         isCustom: Boolean(row.is_custom),
