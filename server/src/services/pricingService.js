@@ -1,47 +1,16 @@
-import { query } from '../config/db.js';
+import { pool, query } from '../config/db.js';
 import { ENV } from '../config/env.js';
 
 // ==============================================================================
 // SERVICE: Operator Laundry Services, Weight Rules, Soap & Surcharge Pricing
-// Multi-tenant per operator (`operator_pricing_settings` linked to `operators.id`)
+// Multi-tenant per operator across 3 normalized PostgreSQL tables:
+//   1. operator_services      (services + rate_per_kg)
+//   2. operator_weight_rules  (min_billable_kg, default_scale_kg, compartment max kg)
+//   3. operator_addons        (soaps, softener & surcharge prices)
 // ==============================================================================
 
 export const DEFAULT_PRICING_CONFIG = {
-  services: [
-    {
-      id: 'wash_only',
-      label: 'Wash Only',
-      ratePerKg: 0,
-      description: 'Machine wash only with standard spin',
-      active: true,
-      isCustom: false,
-    },
-    {
-      id: 'wash_dry',
-      label: 'Wash & Dry',
-      ratePerKg: 0,
-      description: 'Complete wash and hot air tumble dry',
-      active: true,
-      isCustom: false,
-    },
-    {
-      id: 'wash_dry_fold',
-      label: 'Wash, Dry & Fold',
-      ratePerKg: 0,
-      description: 'Full service: wash, dry, neatly folded in bag',
-      active: true,
-      recommended: true,
-      isCustom: false,
-    },
-    {
-      id: 'wash_dry_press',
-      label: 'Wash, Dry & Press',
-      ratePerKg: 0,
-      description: 'Full wash, dry, and steam press finish',
-      active: false,
-      isCustom: false,
-    },
-  ],
+  services: [],
   weightRules: {
     minBillableKg: 0,
     defaultScaleKg: 0,
@@ -49,102 +18,68 @@ export const DEFAULT_PRICING_CONFIG = {
     mediumMaxKg: 0,
     largeMaxKg: 0,
   },
-  addons: [
-    {
-      id: 'detergent_soap',
-      label: 'Liquid Detergent / Soap',
-      description: 'Standard laundry detergent soap per load',
-      price: 0,
-      category: 'soap',
-      autoApply: false,
-      active: true,
-      isCustom: false,
-    },
-    {
-      id: 'fabric_softener',
-      label: 'Fabric Softener / Conditioner',
-      description: 'Applied when customer selects Fabric Softener',
-      price: 0,
-      category: 'soap',
-      autoApply: false,
-      active: true,
-      isCustom: false,
-    },
-    {
-      id: 'hypoallergenic_soap',
-      label: 'Hypoallergenic / Baby Soap',
-      description: 'Gentle fragrance-free detergent option',
-      price: 0,
-      category: 'soap',
-      autoApply: false,
-      active: true,
-      isCustom: false,
-    },
-    {
-      id: 'color_safe_bleach',
-      label: 'Color-Safe Bleach / Sanitizer',
-      description: 'Antibacterial and whitening wash booster',
-      price: 0,
-      category: 'soap',
-      autoApply: false,
-      active: true,
-      isCustom: false,
-    },
-    {
-      id: 'stain_treatment',
-      label: 'Extra Stain Pre-Treatment',
-      description: 'Collar and spot enzyme pre-wash treatment',
-      price: 0,
-      category: 'surcharge',
-      autoApply: false,
-      active: true,
-      isCustom: false,
-    },
-    {
-      id: 'heavy_blanket',
-      label: 'Heavy Blanket / Comforter',
-      description: 'Bulky item machine handling surcharge',
-      price: 0,
-      category: 'surcharge',
-      autoApply: false,
-      active: true,
-      isCustom: false,
-    },
-    {
-      id: 'express_rush',
-      label: 'Express Priority Wash',
-      description: 'Expedited priority wash and dry cycle',
-      price: 0,
-      category: 'surcharge',
-      autoApply: false,
-      active: true,
-      isCustom: false,
-    },
-  ],
+  addons: [],
 };
 
 // In-memory fallback for local development without DATABASE_URL
 const inMemoryPricingByOperator = new Map();
 
-let pricingTableEnsured = false;
+let pricingTablesEnsured = false;
 
 /**
- * Ensures `operator_pricing_settings` table exists in PostgreSQL on first request.
+ * Ensures `operator_services`, `operator_weight_rules`, and `operator_addons` exist in PostgreSQL.
  */
-export async function ensurePricingTable() {
-  if (pricingTableEnsured || !ENV.databaseUrl) {
+export async function ensurePricingTables() {
+  if (pricingTablesEnsured || !ENV.databaseUrl) {
     return;
   }
   await query(`
-    CREATE TABLE IF NOT EXISTS operator_pricing_settings (
+    CREATE TABLE IF NOT EXISTS operator_services (
+      id SERIAL PRIMARY KEY,
+      operator_id INT NOT NULL REFERENCES operators(id) ON DELETE CASCADE,
+      service_key VARCHAR(100) NOT NULL,
+      label VARCHAR(150) NOT NULL,
+      description TEXT DEFAULT '',
+      rate_per_kg NUMERIC(10,2) NOT NULL DEFAULT 0,
+      active BOOLEAN NOT NULL DEFAULT TRUE,
+      recommended BOOLEAN NOT NULL DEFAULT FALSE,
+      is_custom BOOLEAN NOT NULL DEFAULT FALSE,
+      sort_order INT NOT NULL DEFAULT 0,
+      updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+      CONSTRAINT unique_operator_service_key UNIQUE (operator_id, service_key)
+    );
+  `);
+  await query(`
+    CREATE TABLE IF NOT EXISTS operator_weight_rules (
       operator_id INT PRIMARY KEY REFERENCES operators(id) ON DELETE CASCADE,
-      services_json JSONB NOT NULL DEFAULT '[]'::jsonb,
-      weight_rules_json JSONB NOT NULL DEFAULT '{}'::jsonb,
-      addons_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+      min_billable_kg NUMERIC(6,2) NOT NULL DEFAULT 0,
+      default_scale_kg NUMERIC(6,2) NOT NULL DEFAULT 0,
+      small_max_kg NUMERIC(6,2) NOT NULL DEFAULT 0,
+      medium_max_kg NUMERIC(6,2) NOT NULL DEFAULT 0,
+      large_max_kg NUMERIC(6,2) NOT NULL DEFAULT 0,
       updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
     );
   `);
-  pricingTableEnsured = true;
+  await query(`
+    CREATE TABLE IF NOT EXISTS operator_addons (
+      id SERIAL PRIMARY KEY,
+      operator_id INT NOT NULL REFERENCES operators(id) ON DELETE CASCADE,
+      addon_key VARCHAR(100) NOT NULL,
+      label VARCHAR(150) NOT NULL,
+      description TEXT DEFAULT '',
+      price NUMERIC(10,2) NOT NULL DEFAULT 0,
+      category VARCHAR(30) NOT NULL DEFAULT 'surcharge',
+      auto_apply BOOLEAN NOT NULL DEFAULT FALSE,
+      active BOOLEAN NOT NULL DEFAULT TRUE,
+      is_custom BOOLEAN NOT NULL DEFAULT FALSE,
+      sort_order INT NOT NULL DEFAULT 0,
+      updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+      CONSTRAINT unique_operator_addon_key UNIQUE (operator_id, addon_key)
+    );
+  `);
+  await query(`CREATE INDEX IF NOT EXISTS idx_operator_services_op ON operator_services(operator_id);`);
+  await query(`CREATE INDEX IF NOT EXISTS idx_operator_addons_op ON operator_addons(operator_id);`);
+  pricingTablesEnsured = true;
 }
 
 function cloneDefaultPricing() {
@@ -229,6 +164,142 @@ function sanitizePricingPayload(raw) {
   };
 }
 
+async function saveNormalizedPricingInDb(numOpId, sanitized) {
+  const client = await pool.connect();
+  let latestUpdatedAt = new Date();
+
+  try {
+    await client.query('BEGIN');
+
+    // 1. Sync operator_services
+    const serviceKeys = sanitized.services.map(function (s) {
+      return s.id;
+    });
+    if (serviceKeys.length > 0) {
+      await client.query(
+        `DELETE FROM operator_services
+         WHERE operator_id = $1 AND NOT (service_key = ANY($2::varchar[]));`,
+        [numOpId, serviceKeys]
+      );
+    } else {
+      await client.query(`DELETE FROM operator_services WHERE operator_id = $1;`, [numOpId]);
+    }
+
+    for (let i = 0; i < sanitized.services.length; i++) {
+      const svc = sanitized.services[i];
+      const svcRes = await client.query(
+        `INSERT INTO operator_services (
+           operator_id, service_key, label, description, rate_per_kg, active, recommended, is_custom, sort_order, updated_at
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, CURRENT_TIMESTAMP)
+         ON CONFLICT (operator_id, service_key) DO UPDATE SET
+           label = EXCLUDED.label,
+           description = EXCLUDED.description,
+           rate_per_kg = EXCLUDED.rate_per_kg,
+           active = EXCLUDED.active,
+           recommended = EXCLUDED.recommended,
+           is_custom = EXCLUDED.is_custom,
+           sort_order = EXCLUDED.sort_order,
+           updated_at = CURRENT_TIMESTAMP
+         RETURNING updated_at;`,
+        [
+          numOpId,
+          svc.id,
+          svc.label,
+          svc.description,
+          svc.ratePerKg,
+          svc.active,
+          svc.recommended,
+          svc.isCustom,
+          i,
+        ]
+      );
+      if (svcRes.rows[0] && svcRes.rows[0].updated_at) {
+        latestUpdatedAt = svcRes.rows[0].updated_at;
+      }
+    }
+
+    // 2. Sync operator_weight_rules
+    const wr = sanitized.weightRules;
+    const wrRes = await client.query(
+      `INSERT INTO operator_weight_rules (
+         operator_id, min_billable_kg, default_scale_kg, small_max_kg, medium_max_kg, large_max_kg, updated_at
+       ) VALUES ($1, $2, $3, $4, $5, $6, CURRENT_TIMESTAMP)
+       ON CONFLICT (operator_id) DO UPDATE SET
+         min_billable_kg = EXCLUDED.min_billable_kg,
+         default_scale_kg = EXCLUDED.default_scale_kg,
+         small_max_kg = EXCLUDED.small_max_kg,
+         medium_max_kg = EXCLUDED.medium_max_kg,
+         large_max_kg = EXCLUDED.large_max_kg,
+         updated_at = CURRENT_TIMESTAMP
+       RETURNING updated_at;`,
+      [numOpId, wr.minBillableKg, wr.defaultScaleKg, wr.smallMaxKg, wr.mediumMaxKg, wr.largeMaxKg]
+    );
+    if (wrRes.rows[0] && wrRes.rows[0].updated_at) {
+      latestUpdatedAt = wrRes.rows[0].updated_at;
+    }
+
+    // 3. Sync operator_addons
+    const addonKeys = sanitized.addons.map(function (a) {
+      return a.id;
+    });
+    if (addonKeys.length > 0) {
+      await client.query(
+        `DELETE FROM operator_addons
+         WHERE operator_id = $1 AND NOT (addon_key = ANY($2::varchar[]));`,
+        [numOpId, addonKeys]
+      );
+    } else {
+      await client.query(`DELETE FROM operator_addons WHERE operator_id = $1;`, [numOpId]);
+    }
+
+    for (let j = 0; j < sanitized.addons.length; j++) {
+      const ad = sanitized.addons[j];
+      const adRes = await client.query(
+        `INSERT INTO operator_addons (
+           operator_id, addon_key, label, description, price, category, auto_apply, active, is_custom, sort_order, updated_at
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, CURRENT_TIMESTAMP)
+         ON CONFLICT (operator_id, addon_key) DO UPDATE SET
+           label = EXCLUDED.label,
+           description = EXCLUDED.description,
+           price = EXCLUDED.price,
+           category = EXCLUDED.category,
+           auto_apply = EXCLUDED.auto_apply,
+           active = EXCLUDED.active,
+           is_custom = EXCLUDED.is_custom,
+           sort_order = EXCLUDED.sort_order,
+           updated_at = CURRENT_TIMESTAMP
+         RETURNING updated_at;`,
+        [
+          numOpId,
+          ad.id,
+          ad.label,
+          ad.description,
+          ad.price,
+          ad.category,
+          ad.autoApply,
+          ad.active,
+          ad.isCustom,
+          j,
+        ]
+      );
+      if (adRes.rows[0] && adRes.rows[0].updated_at) {
+        latestUpdatedAt = adRes.rows[0].updated_at;
+      }
+    }
+
+    await client.query('COMMIT');
+    return {
+      ...sanitized,
+      updatedAt: latestUpdatedAt,
+    };
+  } catch (err) {
+    await client.query('ROLLBACK');
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
 /**
  * Retrieves saved pricing configuration for a specific operator (or default pricing if none saved yet).
  */
@@ -252,37 +323,127 @@ export async function getOperatorPricing(operatorId) {
     };
   }
 
-  await ensurePricingTable();
+  await ensurePricingTables();
 
-  const res = await query(
-    `SELECT services_json, weight_rules_json, addons_json, updated_at
-     FROM operator_pricing_settings
-     WHERE operator_id = $1`,
-    [numOpId]
-  );
+  const [svcRes, wrRes, adRes] = await Promise.all([
+    query(
+      `SELECT service_key, label, description, rate_per_kg, active, recommended, is_custom, updated_at
+       FROM operator_services
+       WHERE operator_id = $1
+       ORDER BY sort_order ASC, id ASC;`,
+      [numOpId]
+    ),
+    query(
+      `SELECT min_billable_kg, default_scale_kg, small_max_kg, medium_max_kg, large_max_kg, updated_at
+       FROM operator_weight_rules
+       WHERE operator_id = $1
+       LIMIT 1;`,
+      [numOpId]
+    ),
+    query(
+      `SELECT addon_key, label, description, price, category, auto_apply, active, is_custom, updated_at
+       FROM operator_addons
+       WHERE operator_id = $1
+       ORDER BY sort_order ASC, id ASC;`,
+      [numOpId]
+    ),
+  ]);
 
-  if (!res.rows || res.rows.length === 0) {
+  const hasNormalizedRows =
+    (svcRes.rows && svcRes.rows.length > 0) ||
+    (wrRes.rows && wrRes.rows.length > 0) ||
+    (adRes.rows && adRes.rows.length > 0);
+
+  // Auto-migrate legacy JSONB row into the 3 normalized tables if present
+  if (!hasNormalizedRows) {
+    try {
+      const legacyRes = await query(
+        `SELECT services_json, weight_rules_json, addons_json, updated_at
+         FROM operator_pricing_settings
+         WHERE operator_id = $1
+         LIMIT 1;`,
+        [numOpId]
+      );
+      if (legacyRes.rows && legacyRes.rows.length > 0) {
+        const legacy = legacyRes.rows[0];
+        const migrated = sanitizePricingPayload({
+          services: legacy.services_json,
+          weightRules: legacy.weight_rules_json,
+          addons: legacy.addons_json,
+        });
+        return await saveNormalizedPricingInDb(numOpId, migrated);
+      }
+    } catch (legacyErr) {
+      // Legacy table may not exist in fresh DBs; ignore safely
+    }
+
     return {
       ...cloneDefaultPricing(),
       updatedAt: null,
     };
   }
 
-  const row = res.rows[0];
-  const sanitized = sanitizePricingPayload({
-    services: row.services_json,
-    weightRules: row.weight_rules_json,
-    addons: row.addons_json,
-  });
+  const defaults = cloneDefaultPricing();
+
+  let services = defaults.services;
+  if (svcRes.rows && svcRes.rows.length > 0) {
+    services = svcRes.rows.map(function (row) {
+      return {
+        id: row.service_key,
+        label: row.label,
+        description: row.description || '',
+        ratePerKg: parseFloat(row.rate_per_kg) || 0,
+        active: row.active !== false,
+        recommended: Boolean(row.recommended),
+        isCustom: Boolean(row.is_custom),
+      };
+    });
+  }
+
+  let weightRules = defaults.weightRules;
+  if (wrRes.rows && wrRes.rows.length > 0) {
+    const wrRow = wrRes.rows[0];
+    weightRules = {
+      minBillableKg: parseFloat(wrRow.min_billable_kg) || 0,
+      defaultScaleKg: parseFloat(wrRow.default_scale_kg) || 0,
+      smallMaxKg: parseFloat(wrRow.small_max_kg) || 0,
+      mediumMaxKg: parseFloat(wrRow.medium_max_kg) || 0,
+      largeMaxKg: parseFloat(wrRow.large_max_kg) || 0,
+    };
+  }
+
+  let addons = defaults.addons;
+  if (adRes.rows && adRes.rows.length > 0) {
+    addons = adRes.rows.map(function (row) {
+      return {
+        id: row.addon_key,
+        label: row.label,
+        description: row.description || '',
+        price: parseFloat(row.price) || 0,
+        category: row.category === 'soap' ? 'soap' : 'surcharge',
+        autoApply: Boolean(row.auto_apply),
+        active: row.active !== false,
+        isCustom: Boolean(row.is_custom),
+      };
+    });
+  }
+
+  const latestUpdatedAt =
+    (wrRes.rows && wrRes.rows[0] && wrRes.rows[0].updated_at) ||
+    (svcRes.rows && svcRes.rows[0] && svcRes.rows[0].updated_at) ||
+    (adRes.rows && adRes.rows[0] && adRes.rows[0].updated_at) ||
+    null;
 
   return {
-    ...sanitized,
-    updatedAt: row.updated_at,
+    services: services,
+    weightRules: weightRules,
+    addons: addons,
+    updatedAt: latestUpdatedAt,
   };
 }
 
 /**
- * Upserts operator service & pricing configuration in PostgreSQL.
+ * Upserts operator service & pricing configuration across the 3 normalized PostgreSQL tables.
  */
 export async function saveOperatorPricing(operatorId, payload) {
   const numOpId = Number(operatorId);
@@ -303,37 +464,8 @@ export async function saveOperatorPricing(operatorId, payload) {
     return record;
   }
 
-  await ensurePricingTable();
-
-  const upsertRes = await query(
-    `INSERT INTO operator_pricing_settings (
-       operator_id,
-       services_json,
-       weight_rules_json,
-       addons_json,
-       updated_at
-     ) VALUES ($1, $2::jsonb, $3::jsonb, $4::jsonb, CURRENT_TIMESTAMP)
-     ON CONFLICT (operator_id) DO UPDATE SET
-       services_json = EXCLUDED.services_json,
-       weight_rules_json = EXCLUDED.weight_rules_json,
-       addons_json = EXCLUDED.addons_json,
-       updated_at = CURRENT_TIMESTAMP
-     RETURNING services_json, weight_rules_json, addons_json, updated_at;`,
-    [
-      numOpId,
-      JSON.stringify(sanitized.services),
-      JSON.stringify(sanitized.weightRules),
-      JSON.stringify(sanitized.addons),
-    ]
-  );
-
-  const savedRow = upsertRes.rows[0];
-  return {
-    services: savedRow.services_json,
-    weightRules: savedRow.weight_rules_json,
-    addons: savedRow.addons_json,
-    updatedAt: savedRow.updated_at,
-  };
+  await ensurePricingTables();
+  return await saveNormalizedPricingInDb(numOpId, sanitized);
 }
 
 /**

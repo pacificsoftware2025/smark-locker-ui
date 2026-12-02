@@ -124,7 +124,52 @@ CREATE TABLE IF NOT EXISTS riders (
 
 CREATE INDEX IF NOT EXISTS idx_riders_email ON riders(email);
 
--- 7. Operator Service & Pricing Settings (Per-Operator Rates, Weight Rules, Soap & Surcharges)
+-- 7. Operator Service & Pricing Tables (Normalized per-operator services, weight rules, and add-ons)
+CREATE TABLE IF NOT EXISTS operator_services (
+  id SERIAL PRIMARY KEY,
+  operator_id INT NOT NULL REFERENCES operators(id) ON DELETE CASCADE,
+  service_key VARCHAR(100) NOT NULL,
+  label VARCHAR(150) NOT NULL,
+  description TEXT DEFAULT '',
+  rate_per_kg NUMERIC(10,2) NOT NULL DEFAULT 0,
+  active BOOLEAN NOT NULL DEFAULT TRUE,
+  recommended BOOLEAN NOT NULL DEFAULT FALSE,
+  is_custom BOOLEAN NOT NULL DEFAULT FALSE,
+  sort_order INT NOT NULL DEFAULT 0,
+  updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT unique_operator_service_key UNIQUE (operator_id, service_key)
+);
+
+CREATE TABLE IF NOT EXISTS operator_weight_rules (
+  operator_id INT PRIMARY KEY REFERENCES operators(id) ON DELETE CASCADE,
+  min_billable_kg NUMERIC(6,2) NOT NULL DEFAULT 0,
+  default_scale_kg NUMERIC(6,2) NOT NULL DEFAULT 0,
+  small_max_kg NUMERIC(6,2) NOT NULL DEFAULT 0,
+  medium_max_kg NUMERIC(6,2) NOT NULL DEFAULT 0,
+  large_max_kg NUMERIC(6,2) NOT NULL DEFAULT 0,
+  updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS operator_addons (
+  id SERIAL PRIMARY KEY,
+  operator_id INT NOT NULL REFERENCES operators(id) ON DELETE CASCADE,
+  addon_key VARCHAR(100) NOT NULL,
+  label VARCHAR(150) NOT NULL,
+  description TEXT DEFAULT '',
+  price NUMERIC(10,2) NOT NULL DEFAULT 0,
+  category VARCHAR(30) NOT NULL DEFAULT 'surcharge',
+  auto_apply BOOLEAN NOT NULL DEFAULT FALSE,
+  active BOOLEAN NOT NULL DEFAULT TRUE,
+  is_custom BOOLEAN NOT NULL DEFAULT FALSE,
+  sort_order INT NOT NULL DEFAULT 0,
+  updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT unique_operator_addon_key UNIQUE (operator_id, addon_key)
+);
+
+CREATE INDEX IF NOT EXISTS idx_operator_services_op ON operator_services(operator_id);
+CREATE INDEX IF NOT EXISTS idx_operator_addons_op ON operator_addons(operator_id);
+
+-- Legacy JSONB table retained only for backward-compatible migration if already created
 CREATE TABLE IF NOT EXISTS operator_pricing_settings (
   operator_id INT PRIMARY KEY REFERENCES operators(id) ON DELETE CASCADE,
   services_json JSONB NOT NULL DEFAULT '[]'::jsonb,
