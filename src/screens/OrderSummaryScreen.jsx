@@ -51,7 +51,6 @@ export function OrderSummaryScreen(props) {
   const serviceTier = orderData.serviceTier || 'Wash, Dry & Fold';
   const serviceSize = orderData.serviceSize || 'Medium';
   const temperature = orderData.temperature || 'Cold';
-  const fabricSoftener = orderData.fabricSoftener ? 'Included (Gentle Care)' : 'None (Fragrance-Free)';
   const specialInstructions = orderData.specialInstructions || 'Standard care';
 
   return (
@@ -129,11 +128,6 @@ export function OrderSummaryScreen(props) {
           <View style={styles.cardRow}>
             <Text style={styles.label}>Water Temperature</Text>
             <Text style={styles.value}>{temperature} Wash</Text>
-          </View>
-
-          <View style={styles.cardRow}>
-            <Text style={styles.label}>Fabric Softener</Text>
-            <Text style={styles.value}>{fabricSoftener}</Text>
           </View>
 
           <View style={[styles.cardRow, styles.noBorder]}>

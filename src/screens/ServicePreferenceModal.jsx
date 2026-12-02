@@ -61,7 +61,6 @@ export function ServicePreferenceModal(props) {
     return 'Medium';
   });
   const [temperature, setTemperature] = useState(initialPreferences.temperature || 'Cold'); // 'Cold' | 'Warm'
-  const [fabricSoftener, setFabricSoftener] = useState(initialPreferences.fabricSoftener !== undefined ? initialPreferences.fabricSoftener : true); // true = Yes, false = No
   const [specialInstructions, setSpecialInstructions] = useState(initialPreferences.specialInstructions || '');
   
   // Dynamic operator service pricing & compartment kg capacities fetched from PostgreSQL
@@ -69,7 +68,6 @@ export function ServicePreferenceModal(props) {
   const [serviceOptions, setServiceOptions] = useState([]);
   const [isLoadingPricing, setIsLoadingPricing] = useState(false);
   const [loadSizeOptions, setLoadSizeOptions] = useState(LOAD_SIZES);
-  const [softenerPriceLabel, setSoftenerPriceLabel] = useState('');
 
   // Solenoid door actuation spinner state
   const [isUnlocking, setIsUnlocking] = useState(false);
@@ -140,17 +138,6 @@ export function ServicePreferenceModal(props) {
             { id: 'Large', label: 'Large', maxKg: largeVal > 0 ? 'Max ' + largeVal + 'kg' : '0 kg' },
           ]);
         }
-
-        if (Array.isArray(pricing.addons)) {
-          const soft = pricing.addons.find(function (a) {
-            return a.id === 'fabric_softener' && a.active !== false;
-          });
-          if (soft && Number(soft.price) > 0) {
-            setSoftenerPriceLabel(' (+₱' + Number(soft.price) + ')');
-          } else {
-            setSoftenerPriceLabel('');
-          }
-        }
       })
       .finally(function () {
         if (isMounted) {
@@ -169,7 +156,6 @@ export function ServicePreferenceModal(props) {
       if (props.initialPreferences.serviceTier) setSelectedService(props.initialPreferences.serviceTier);
       if (props.initialPreferences.serviceSize) setSelectedSize(props.initialPreferences.serviceSize);
       if (props.initialPreferences.temperature) setTemperature(props.initialPreferences.temperature);
-      if (props.initialPreferences.fabricSoftener !== undefined) setFabricSoftener(props.initialPreferences.fabricSoftener);
       if (props.initialPreferences.specialInstructions !== undefined) setSpecialInstructions(props.initialPreferences.specialInstructions);
     }
   }, [visible, props.initialPreferences]);
@@ -211,7 +197,6 @@ export function ServicePreferenceModal(props) {
       serviceTier: selectedService,
       serviceSize: selectedSize,
       temperature: temperature,
-      fabricSoftener: fabricSoftener,
       specialInstructions: specialInstructions.trim() || 'Standard care',
       compartmentNumber: assignedBox, // Explicit locker compartment number
       boxNumber: assignedBox,
@@ -371,98 +356,53 @@ export function ServicePreferenceModal(props) {
                           </View>
                         )}
                       </View>
-                      <Text style={[
-                        styles.sizeKg, 
-                        isSizeActive && styles.sizeKgActive,
-                        !available && styles.sizeKgDisabled
-                      ]}>
-                        {!available ? '0 Available' : size.maxKg}
-                      </Text>
+                      {!available && (
+                        <Text style={[styles.sizeKg, styles.sizeKgDisabled]}>
+                          0 Available
+                        </Text>
+                      )}
                     </TouchableOpacity>
                   );
                 })}
               </View>
             </View>
 
-            {/* 3. WATER TEMP & FABRIC SOFTENER (2 Columns) */}
-            <View style={styles.optionsTwoCol}>
-              
-              {/* Water Temperature */}
-              <View style={styles.optionCol}>
-                <Text style={styles.sectionLabel}>WATER TEMPERATURE</Text>
-                <View style={styles.segmentedGroup}>
-                  <TouchableOpacity
-                    activeOpacity={0.8}
-                    onPress={function () { setTemperature('Cold'); }}
-                    style={[
-                      styles.segmentBtn,
-                      temperature === 'Cold' && styles.segmentBtnSlateActive,
-                    ]}
-                  >
-                    <Text style={[
-                      styles.segmentText,
-                      temperature === 'Cold' && styles.segmentTextActive,
-                    ]}>
-                      Cold
-                    </Text>
-                  </TouchableOpacity>
+            {/* 3. WATER TEMPERATURE */}
+            <View style={styles.sectionBlock}>
+              <Text style={styles.sectionLabel}>WATER TEMPERATURE</Text>
+              <View style={styles.segmentedGroup}>
+                <TouchableOpacity
+                  activeOpacity={0.8}
+                  onPress={function () { setTemperature('Cold'); }}
+                  style={[
+                    styles.segmentBtn,
+                    temperature === 'Cold' && styles.segmentBtnSlateActive,
+                  ]}
+                >
+                  <Text style={[
+                    styles.segmentText,
+                    temperature === 'Cold' && styles.segmentTextActive,
+                  ]}>
+                    Cold
+                  </Text>
+                </TouchableOpacity>
 
-                  <TouchableOpacity
-                    activeOpacity={0.8}
-                    onPress={function () { setTemperature('Warm'); }}
-                    style={[
-                      styles.segmentBtn,
-                      temperature === 'Warm' && styles.segmentBtnOrangeActive,
-                    ]}
-                  >
-                    <Text style={[
-                      styles.segmentText,
-                      temperature === 'Warm' && styles.segmentTextActive,
-                    ]}>
-                      Warm
-                    </Text>
-                  </TouchableOpacity>
-                </View>
+                <TouchableOpacity
+                  activeOpacity={0.8}
+                  onPress={function () { setTemperature('Warm'); }}
+                  style={[
+                    styles.segmentBtn,
+                    temperature === 'Warm' && styles.segmentBtnOrangeActive,
+                  ]}
+                >
+                  <Text style={[
+                    styles.segmentText,
+                    temperature === 'Warm' && styles.segmentTextActive,
+                  ]}>
+                    Warm
+                  </Text>
+                </TouchableOpacity>
               </View>
-
-              {/* Fabric Softener */}
-              <View style={styles.optionCol}>
-                <Text style={styles.sectionLabel}>FABRIC SOFTENER{softenerPriceLabel}</Text>
-                <View style={styles.segmentedGroup}>
-                  <TouchableOpacity
-                    activeOpacity={0.8}
-                    onPress={function () { setFabricSoftener(true); }}
-                    style={[
-                      styles.segmentBtn,
-                      fabricSoftener === true && styles.segmentBtnEmeraldActive,
-                    ]}
-                  >
-                    <Text style={[
-                      styles.segmentText,
-                      fabricSoftener === true && styles.segmentTextActive,
-                    ]}>
-                      Yes
-                    </Text>
-                  </TouchableOpacity>
-
-                  <TouchableOpacity
-                    activeOpacity={0.8}
-                    onPress={function () { setFabricSoftener(false); }}
-                    style={[
-                      styles.segmentBtn,
-                      fabricSoftener === false && styles.segmentBtnSlateActive,
-                    ]}
-                  >
-                    <Text style={[
-                      styles.segmentText,
-                      fabricSoftener === false && styles.segmentTextActive,
-                    ]}>
-                      No
-                    </Text>
-                  </TouchableOpacity>
-                </View>
-              </View>
-
             </View>
 
             {/* 4. SPECIAL INSTRUCTIONS */}

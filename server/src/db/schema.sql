@@ -68,7 +68,6 @@ CREATE TABLE IF NOT EXISTS orders (
   service_tier VARCHAR(100) NOT NULL,           -- 'Wash Only', 'Wash & Dry', 'Wash, Dry & Fold'
   service_size VARCHAR(50) NOT NULL,            -- 'Small', 'Medium', 'Large'
   temperature VARCHAR(20) DEFAULT 'Cold',
-  fabric_softener BOOLEAN DEFAULT TRUE,
   special_instructions TEXT,
   status VARCHAR(30) DEFAULT 'dropped_off',     -- 'dropped_off', 'in_transit', 'in_wash', 'ready_for_pickup', 'completed', 'cancelled'
   claim_pin VARCHAR(10),                        -- 6-digit PIN generated when placed in pickup locker
@@ -83,6 +82,7 @@ ALTER TABLE orders ADD COLUMN IF NOT EXISTS weight_kg NUMERIC(5,2);
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS amount NUMERIC(10,2);
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS is_paid BOOLEAN DEFAULT FALSE;
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS payment_reference VARCHAR(100);
+ALTER TABLE orders DROP COLUMN IF EXISTS fabric_softener;
 
 -- 4. Dedicated Payments & Financial Audit Ledger (For Operator Analytics & KPIs)
 CREATE TABLE IF NOT EXISTS payments (

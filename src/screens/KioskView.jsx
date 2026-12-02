@@ -284,7 +284,6 @@ export function KioskView() {
         serviceTier: orderPreferences.serviceTier,
         serviceSize: orderPreferences.serviceSize,
         temperature: orderPreferences.temperature,
-        fabricSoftener: orderPreferences.fabricSoftener,
         specialInstructions: orderPreferences.specialInstructions,
         compartmentNumber: orderPreferences.compartmentNumber || prev.compartmentNumber || '03',
         assignedBox: orderPreferences.assignedBox || prev.assignedBox || '03',
@@ -312,7 +311,6 @@ export function KioskView() {
       serviceTier: sessionOrder.serviceTier,
       serviceSize: sessionOrder.serviceSize,
       temperature: sessionOrder.temperature,
-      fabricSoftener: sessionOrder.fabricSoftener,
       specialInstructions: sessionOrder.specialInstructions,
       createdAt: new Date().toISOString(),
     };

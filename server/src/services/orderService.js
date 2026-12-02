@@ -24,7 +24,6 @@ export async function createDropoffOrder(data) {
     serviceTier,
     serviceSize,
     temperature,
-    fabricSoftener,
     specialInstructions,
     compartmentNumber,
   } = data;
@@ -48,7 +47,6 @@ export async function createDropoffOrder(data) {
       service_tier: serviceTier,
       service_size: serviceSize,
       temperature: temperature || 'Cold',
-      fabric_softener: fabricSoftener !== undefined ? fabricSoftener : true,
       special_instructions: specialInstructions || 'Standard care',
       status: 'dropped_off',
       claim_pin: '842019',
@@ -68,10 +66,9 @@ export async function createDropoffOrder(data) {
       service_tier,
       service_size,
       temperature,
-      fabric_softener,
       special_instructions,
       status
-    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 'dropped_off')
+    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'dropped_off')
     RETURNING *;
   `;
 
@@ -85,7 +82,6 @@ export async function createDropoffOrder(data) {
     serviceTier,
     serviceSize,
     temperature || 'Cold',
-    fabricSoftener !== undefined ? fabricSoftener : true,
     specialInstructions || 'Standard care',
   ]);
 

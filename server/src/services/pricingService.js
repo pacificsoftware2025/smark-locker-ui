@@ -143,9 +143,10 @@ function sanitizePricingPayload(raw) {
       if (isNaN(cleanPrice) || cleanPrice < 0) {
         cleanPrice = 0;
       }
-      let cleanCategory = 'surcharge';
-      if (item.category === 'soap') {
-        cleanCategory = 'soap';
+      const rawCategory = String(item.category || '').trim();
+      let cleanCategory = 'General';
+      if (rawCategory) {
+        cleanCategory = rawCategory.slice(0, 30);
       }
       return {
         id: String(item.id || 'addon_' + (idx + 1)).trim(),
@@ -425,7 +426,7 @@ export async function getOperatorPricing(operatorId) {
         label: row.label,
         description: row.description || '',
         price: parseFloat(row.price) || 0,
-        category: row.category === 'soap' ? 'soap' : 'surcharge',
+        category: String(row.category || 'General').trim(),
         autoApply: Boolean(row.auto_apply),
         active: row.active !== false,
         isCustom: Boolean(row.is_custom),
