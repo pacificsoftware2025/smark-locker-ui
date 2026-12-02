@@ -21,4 +21,8 @@ router.get('/:id/availability', stationsController.handleGetAvailability);
 // Live full compartment telemetry for Operator Dashboard
 router.get('/:id/compartments', stationsController.handleGetCompartments);
 
+// Activate or deactivate a specific compartment door (maintenance toggle)
+router.patch('/:stationId/compartments/:boxNumber/status', stationsController.handleUpdateCompartmentStatus);
+router.post('/:stationId/compartments/:boxNumber/status', stationsController.handleUpdateCompartmentStatus);
+
 export default router;

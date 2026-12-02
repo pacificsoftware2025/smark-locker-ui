@@ -73,6 +73,48 @@ export async function markCompartmentAvailable(stationId, boxNumber) {
   return result.rows[0];
 }
 
+// Activates ('available') or deactivates ('maintenance') a compartment door from Operator Monitoring
+export async function setCompartmentActiveStatus(stationId, boxNumber, isActive) {
+  const normStationId = String(stationId || '').trim().toUpperCase();
+  const normBox = String(boxNumber || '').trim().padStart(2, '0');
+
+  const existingRes = await query(
+    `SELECT * FROM locker_compartments WHERE station_id = $1 AND box_number = $2 LIMIT 1;`,
+    [normStationId, normBox]
+  );
+
+  if (!existingRes.rows || existingRes.rows.length === 0) {
+    const err = new Error(`Compartment #${normBox} not found at station ${normStationId}.`);
+    err.statusCode = 404;
+    throw err;
+  }
+
+  const existing = existingRes.rows[0];
+
+  if (!isActive && (existing.status === 'occupied' || existing.current_order_id)) {
+    const err = new Error(
+      `Cannot deactivate Box #${normBox} while it is occupied by an active order (${existing.current_order_id || 'in progress'}).`
+    );
+    err.statusCode = 409;
+    throw err;
+  }
+
+  if (isActive && existing.status === 'occupied') {
+    return existing;
+  }
+
+  const nextStatus = isActive ? 'available' : 'maintenance';
+  const updateRes = await query(
+    `UPDATE locker_compartments
+     SET status = $1, updated_at = CURRENT_TIMESTAMP
+     WHERE station_id = $2 AND box_number = $3
+     RETURNING *;`,
+    [nextStatus, normStationId, normBox]
+  );
+
+  return updateRes.rows[0];
+}
+
 // Fetches live full compartment status and active order details for Operator telemetry
 export async function getStationCompartments(stationId) {
   const normStationId = String(stationId).trim().toUpperCase();

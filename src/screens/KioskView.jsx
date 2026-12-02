@@ -504,6 +504,7 @@ export function KioskView() {
           currentConfig={machineConfig}
           onConfigUpdated={(cfg) => {
             setMachineConfig(cfg);
+            handleResetToHome();
           }}
           onClose={() => setIsAdminModalVisible(false)}
         />

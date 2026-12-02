@@ -182,6 +182,51 @@ export async function handleGetCompartments(req, res, next) {
   }
 }
 
+// PATCH / POST /api/stations/:stationId/compartments/:boxNumber/status
+export async function handleUpdateCompartmentStatus(req, res, next) {
+  try {
+    const { stationId, boxNumber } = req.params;
+    const { isActive, status } = req.body || {};
+
+    if (!stationId || !boxNumber) {
+      return res.status(400).json({
+        success: false,
+        message: 'stationId and boxNumber are required.',
+      });
+    }
+
+    let targetActive = null;
+    if (typeof isActive === 'boolean') {
+      targetActive = isActive;
+    } else if (status === 'available') {
+      targetActive = true;
+    } else if (status === 'maintenance' || status === 'deactivated') {
+      targetActive = false;
+    }
+
+    if (targetActive === null) {
+      return res.status(400).json({
+        success: false,
+        message: 'Provide isActive (boolean) or status ("available" | "maintenance").',
+      });
+    }
+
+    const updated = await lockerService.setCompartmentActiveStatus(stationId, boxNumber, targetActive);
+    const label = targetActive ? 'activated' : 'deactivated (maintenance)';
+
+    return res.status(200).json({
+      success: true,
+      message: `Box #${updated.box_number} ${label}.`,
+      compartment: updated,
+    });
+  } catch (err) {
+    if (err.statusCode) {
+      return res.status(err.statusCode).json({ success: false, message: err.message });
+    }
+    next(err);
+  }
+}
+
 // POST /api/stations/sync
 export async function handleSyncSettings(req, res, next) {
   try {

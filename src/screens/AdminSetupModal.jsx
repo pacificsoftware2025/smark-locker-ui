@@ -80,10 +80,16 @@ export function AdminSetupModal(props) {
   });
   const [boundOperatorName, setBoundOperatorName] = useState(currentConfig.operatorName || '');
 
-  // 1. Sync form inputs whenever the modal opens or parent machineConfig updates (e.g. after Unbind)
+  // 1. Sync form inputs whenever the modal opens or parent machineConfig updates (e.g. after Unbind).
+  // When the modal closes (!visible), reset viewState back to 'AUTH' (like resetting a dialog in Vanilla JS)
+  // so reopening the Admin panel always requires the Master PIN again.
   useEffect(
     function () {
       if (!visible) {
+        setViewState('AUTH');
+        setPinInput('');
+        setAuthError('');
+        setActiveTab('identity');
         return;
       }
 
@@ -295,7 +301,7 @@ export function AdminSetupModal(props) {
     }
 
     setIsSavingDb(true);
-    setSaveStatusText('Saving to PostgreSQL Database...');
+    setSaveStatusText('Saving settings...');
 
     const newConfig = {
       stationId: stationId.trim().toUpperCase(),
@@ -321,7 +327,7 @@ export function AdminSetupModal(props) {
       const syncResult = await syncStationConfig(newConfig);
       setIsSavedFeedback(true);
       if (syncResult && syncResult.success) {
-        setSaveStatusText(`Saved to Database (${newConfig.stationId})`);
+        setSaveStatusText('Settings saved');
         LoggerService.addLog(
           'SUCCESS',
           'API_SYNC',
@@ -1310,12 +1316,12 @@ export function AdminSetupModal(props) {
                   <View style={styles.savingRow}>
                     <ActivityIndicator size="small" color={COLORS.white} />
                     <Text style={styles.primarySubmitBtnText}>
-                      Saving to PostgreSQL Database...
+                      Saving settings...
                     </Text>
                   </View>
                 ) : isSavedFeedback ? (
                   <Text style={styles.primarySubmitBtnText}>
-                    {saveStatusText || 'Configuration Saved Successfully'}
+                    {saveStatusText || 'Settings saved'}
                   </Text>
                 ) : (
                   <Text style={styles.primarySubmitBtnText}>
