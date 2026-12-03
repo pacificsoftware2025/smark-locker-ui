@@ -66,6 +66,8 @@ export function ServicePreferenceModal(props) {
   // Dynamic operator service pricing & compartment kg capacities fetched from PostgreSQL
   // Starts empty (no pre-filled defaults) and loads live from GET /api/pricing/station/:stationId
   const [serviceOptions, setServiceOptions] = useState([]);
+  const [addonOptions, setAddonOptions] = useState([]);
+  const [addonQuantities, setAddonQuantities] = useState(initialPreferences.addonQuantities || {});
   const [isLoadingPricing, setIsLoadingPricing] = useState(false);
   const [loadSizeOptions, setLoadSizeOptions] = useState(LOAD_SIZES);
 
@@ -89,6 +91,7 @@ export function ServicePreferenceModal(props) {
 
         if (!pricing) {
           setServiceOptions([]);
+          setAddonOptions([]);
           setSelectedService('');
           return;
         }
@@ -125,6 +128,25 @@ export function ServicePreferenceModal(props) {
         } else {
           setServiceOptions([]);
           setSelectedService('');
+        }
+
+        if (Array.isArray(pricing.addons)) {
+          const activeAddons = pricing.addons
+            .filter(function (a) {
+              return a.active !== false;
+            })
+            .map(function (a) {
+              return {
+                id: a.id,
+                label: a.label,
+                category: a.category || '',
+                price: Number(a.price) || 0,
+                autoApply: Boolean(a.autoApply),
+              };
+            });
+          setAddonOptions(activeAddons);
+        } else {
+          setAddonOptions([]);
         }
 
         if (pricing.weightRules) {
@@ -172,6 +194,30 @@ export function ServicePreferenceModal(props) {
     }
   }, [sizeAvailability]);
 
+  function handleAddonQuantityChange(addonId, nextQty) {
+    let parsed = parseInt(String(nextQty || '0'), 10);
+    if (isNaN(parsed) || parsed < 0) {
+      parsed = 0;
+    }
+    if (parsed > 99) {
+      parsed = 99;
+    }
+    setAddonQuantities(function (prev) {
+      const updated = { ...prev };
+      if (parsed === 0) {
+        delete updated[addonId];
+      } else {
+        updated[addonId] = parsed;
+      }
+      return updated;
+    });
+  }
+
+  function handleAddonStep(addonId, delta) {
+    const currentQty = Number(addonQuantities[addonId] || 0);
+    handleAddonQuantityChange(addonId, currentQty + delta);
+  }
+
   // Triggered when user taps "Continue to Order Summary"
   function handleUnlockPress() {
     if (serviceOptions.length === 0 || !selectedService) {
@@ -192,11 +238,26 @@ export function ServicePreferenceModal(props) {
       return;
     }
 
+    const chosenAddons = [];
+    for (let i = 0; i < addonOptions.length; i += 1) {
+      const item = addonOptions[i];
+      if (item.autoApply) {
+        chosenAddons.push({ ...item, quantity: 1 });
+      } else {
+        const qty = Number(addonQuantities[item.id] || 0);
+        if (qty > 0) {
+          chosenAddons.push({ ...item, quantity: qty });
+        }
+      }
+    }
+
     // Prepare complete order payload
     const orderPreferences = {
       serviceTier: selectedService,
       serviceSize: selectedSize,
       temperature: temperature,
+      addonQuantities: addonQuantities,
+      selectedAddons: chosenAddons,
       specialInstructions: specialInstructions.trim() || 'Standard care',
       compartmentNumber: assignedBox, // Explicit locker compartment number
       boxNumber: assignedBox,
@@ -365,6 +426,100 @@ export function ServicePreferenceModal(props) {
                   );
                 })}
               </View>
+            </View>
+
+            {/* 2B. ADD-ONS (DYNAMIC FROM OPERATOR SERVICE & PRICING) */}
+            <View style={styles.sectionBlock}>
+              <Text style={styles.sectionLabel}>ADD-ONS</Text>
+              {isLoadingPricing && (
+                <View style={styles.addonEmptyBox}>
+                  <Text style={styles.addonEmptyText}>Loading add-ons...</Text>
+                </View>
+              )}
+              {!isLoadingPricing && addonOptions.length === 0 && (
+                <View style={styles.addonEmptyBox}>
+                  <Text style={styles.addonEmptyText}>No add-ons available</Text>
+                </View>
+              )}
+              {!isLoadingPricing && addonOptions.length > 0 && (
+                <View style={styles.addonsList}>
+                  {addonOptions.map(function (addon) {
+                    const qty = addon.autoApply ? 1 : Number(addonQuantities[addon.id] || 0);
+                    const isSelected = qty > 0;
+                    let priceLabel = '+₱' + addon.price;
+                    if (addon.autoApply) {
+                      priceLabel = addon.price > 0 ? '+₱' + addon.price + ' (Included)' : 'Included';
+                    } else if (qty > 1) {
+                      priceLabel = '+₱' + (addon.price * qty);
+                    }
+
+                    return (
+                      <View
+                        key={addon.id}
+                        style={[
+                          styles.addonTile,
+                          isSelected && styles.addonTileSelected,
+                        ]}
+                      >
+                        <TouchableOpacity
+                          activeOpacity={addon.autoApply ? 1 : 0.8}
+                          onPress={function () {
+                            if (!addon.autoApply && qty === 0) {
+                              handleAddonStep(addon.id, 1);
+                            }
+                          }}
+                          style={styles.addonTileInfo}
+                        >
+                          <Text style={[styles.addonTileName, isSelected && styles.addonTileNameSelected]}>
+                            {addon.label}
+                          </Text>
+                          {Boolean(addon.category) && (
+                            <Text style={styles.addonCategoryText}>
+                              {addon.category} • ₱{addon.price} each
+                            </Text>
+                          )}
+                        </TouchableOpacity>
+
+                        {!addon.autoApply && (
+                          <View style={styles.addonQtyBox}>
+                            <TouchableOpacity
+                              activeOpacity={0.75}
+                              onPress={function () { handleAddonStep(addon.id, -1); }}
+                              style={styles.addonQtyBtn}
+                            >
+                              <Text style={styles.addonQtyBtnText}>-</Text>
+                            </TouchableOpacity>
+
+                            <TextInput
+                              value={String(qty)}
+                              onChangeText={function (txt) {
+                                handleAddonQuantityChange(addon.id, txt.replace(/[^0-9]/g, ''));
+                              }}
+                              keyboardType="numeric"
+                              maxLength={2}
+                              style={styles.addonQtyInput}
+                            />
+
+                            <TouchableOpacity
+                              activeOpacity={0.75}
+                              onPress={function () { handleAddonStep(addon.id, 1); }}
+                              style={styles.addonQtyBtn}
+                            >
+                              <Text style={styles.addonQtyBtnText}>+</Text>
+                            </TouchableOpacity>
+                          </View>
+                        )}
+
+                        <View style={[styles.priceChip, isSelected && styles.priceChipSelected]}>
+                          <Text style={[styles.priceText, isSelected && styles.priceTextSelected]}>
+                            {priceLabel}
+                          </Text>
+                        </View>
+                      </View>
+                    );
+                  })}
+                </View>
+              )}
             </View>
 
             {/* 3. WATER TEMPERATURE */}
@@ -715,6 +870,91 @@ const styles = StyleSheet.create({
   },
   priceTextSelected: {
     color: COLORS.orange,
+  },
+  addonsList: {
+    gap: 8,
+  },
+  addonTile: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: COLORS.white,
+    borderWidth: 1.5,
+    borderColor: COLORS.slate200,
+    borderRadius: 14,
+    paddingHorizontal: 14,
+    paddingVertical: 11,
+  },
+  addonTileSelected: {
+    backgroundColor: COLORS.orangeSubtle,
+    borderColor: COLORS.orange,
+  },
+  addonTileInfo: {
+    flex: 1,
+    gap: 2,
+  },
+  addonTileName: {
+    fontFamily: FONT_FAMILY,
+    fontSize: 14,
+    fontWeight: '700',
+    color: COLORS.slate900,
+  },
+  addonTileNameSelected: {
+    color: COLORS.orange,
+  },
+  addonCategoryText: {
+    fontFamily: FONT_FAMILY,
+    fontSize: 11,
+    fontWeight: '600',
+    color: COLORS.slate500,
+  },
+  addonQtyBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: COLORS.slate50,
+    borderWidth: 1,
+    borderColor: COLORS.slate200,
+    borderRadius: 10,
+    marginLeft: 8,
+    overflow: 'hidden',
+  },
+  addonQtyBtn: {
+    width: 30,
+    height: 32,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: COLORS.slate100,
+  },
+  addonQtyBtnText: {
+    fontFamily: FONT_FAMILY,
+    fontSize: 16,
+    fontWeight: '800',
+    color: COLORS.slate900,
+  },
+  addonQtyInput: {
+    width: 34,
+    height: 32,
+    textAlign: 'center',
+    fontFamily: FONT_FAMILY,
+    fontSize: 13,
+    fontWeight: '800',
+    color: COLORS.slate900,
+    padding: 0,
+  },
+  addonEmptyBox: {
+    backgroundColor: COLORS.slate50,
+    borderWidth: 1,
+    borderColor: COLORS.slate200,
+    borderRadius: 14,
+    paddingVertical: 12,
+    paddingHorizontal: 14,
+    alignItems: 'center',
+  },
+  addonEmptyText: {
+    fontFamily: FONT_FAMILY,
+    fontSize: 12.5,
+    fontWeight: '600',
+    color: COLORS.slate500,
   },
   sizeGrid: {
     flexDirection: 'row',

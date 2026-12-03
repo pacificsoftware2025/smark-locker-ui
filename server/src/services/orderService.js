@@ -28,6 +28,13 @@ export async function createDropoffOrder(data) {
     compartmentNumber,
   } = data;
 
+  const customerEmail = String(data.customerEmail || data.email || '').trim();
+  const cleanName = String(customerName || '').trim();
+  const cleanPhone = String(contactNumber || '').trim();
+  const cleanTemp = temperature || 'Cold';
+  const cleanNotes = specialInstructions || 'Standard care';
+  const rawAddons = Array.isArray(data.selectedAddons) ? data.selectedAddons : [];
+
   // Always dynamically allocate the next available locker from database matching load size
   const allocated = await allocateCompartment(stationId, serviceSize);
   const assignedBox = allocated.box_number;
@@ -39,15 +46,17 @@ export async function createDropoffOrder(data) {
     console.log('[OrderService Dev] No DATABASE_URL set. Saving order to in-memory store.');
     const devOrder = {
       id: orderId,
-      customer_name: customerName.trim(),
-      customer_phone: contactNumber.trim(),
+      customer_name: cleanName,
+      customer_phone: cleanPhone,
+      customer_email: customerEmail,
       station_id: stationId,
       compartment_number: assignedBox,
       dropoff_box_number: assignedBox,
       service_tier: serviceTier,
       service_size: serviceSize,
-      temperature: temperature || 'Cold',
-      special_instructions: specialInstructions || 'Standard care',
+      temperature: cleanTemp,
+      special_instructions: cleanNotes,
+      selected_addons: rawAddons,
       status: 'dropped_off',
       claim_pin: '842019',
     };
@@ -55,9 +64,41 @@ export async function createDropoffOrder(data) {
     return devOrder;
   }
 
+  // 1. Upsert/find normalized customer row by phone
+  let customerId = null;
+  const existingCustomerRes = await query(
+    `SELECT id FROM customers WHERE phone = $1 ORDER BY id DESC LIMIT 1;`,
+    [cleanPhone]
+  );
+  if (existingCustomerRes.rows.length > 0) {
+    customerId = existingCustomerRes.rows[0].id;
+    await query(
+      `UPDATE customers SET name = $1, email = COALESCE(NULLIF($2, ''), email), updated_at = CURRENT_TIMESTAMP WHERE id = $3;`,
+      [cleanName, customerEmail, customerId]
+    );
+  } else {
+    const newCustomerRes = await query(
+      `INSERT INTO customers (name, phone, email) VALUES ($1, $2, $3) RETURNING id;`,
+      [cleanName, cleanPhone, customerEmail || null]
+    );
+    customerId = newCustomerRes.rows[0].id;
+  }
+
+  // 2. Insert normalized laundry preferences row
+  const prefRes = await query(
+    `INSERT INTO order_preferences (service_tier, service_size, temperature, special_instructions)
+     VALUES ($1, $2, $3, $4)
+     RETURNING id;`,
+    [serviceTier, serviceSize, cleanTemp, cleanNotes]
+  );
+  const preferenceId = prefRes.rows[0].id;
+
+  // 3. Insert order junction record (linking customer_id, preference_id, station_id)
   const insertSql = `
     INSERT INTO orders (
       id,
+      customer_id,
+      preference_id,
       customer_name,
       customer_phone,
       station_id,
@@ -68,27 +109,58 @@ export async function createDropoffOrder(data) {
       temperature,
       special_instructions,
       status
-    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'dropped_off')
+    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 'dropped_off')
     RETURNING *;
   `;
 
   const orderResult = await query(insertSql, [
     orderId,
-    customerName.trim(),
-    contactNumber.trim(),
+    customerId,
+    preferenceId,
+    cleanName,
+    cleanPhone,
     stationId,
     assignedBox,
     assignedBox,
     serviceTier,
     serviceSize,
-    temperature || 'Cold',
-    specialInstructions || 'Standard care',
+    cleanTemp,
+    cleanNotes,
   ]);
+
+  // 4. Insert selected add-ons & quantities into order_addons
+  const savedAddons = [];
+  for (let i = 0; i < rawAddons.length; i += 1) {
+    const addon = rawAddons[i];
+    if (!addon || !addon.label) continue;
+    const qty = Math.max(1, parseInt(addon.quantity || 1, 10) || 1);
+    const unitPrice = Number(addon.price) || 0;
+    const lineTotal = Math.round(unitPrice * qty * 100) / 100;
+
+    const addonInsert = await query(
+      `INSERT INTO order_addons (order_id, addon_id, addon_name, category, unit_price, quantity, line_total)
+       VALUES ($1, $2, $3, $4, $5, $6, $7)
+       RETURNING *;`,
+      [
+        orderId,
+        addon.id ? String(addon.id) : null,
+        String(addon.label).slice(0, 120),
+        addon.category ? String(addon.category).slice(0, 50) : null,
+        unitPrice,
+        qty,
+        lineTotal,
+      ]
+    );
+    savedAddons.push(addonInsert.rows[0]);
+  }
 
   // Mark the compartment occupied
   await markCompartmentOccupied(stationId, assignedBox, orderId);
 
-  return orderResult.rows[0];
+  const createdOrder = orderResult.rows[0];
+  createdOrder.customer_email = customerEmail || null;
+  createdOrder.selected_addons = savedAddons;
+  return createdOrder;
 }
 
 // Verifies a 6-digit Claim PIN for customer pickup
@@ -230,19 +302,57 @@ export async function getPaymentAnalytics(stationId) {
   };
 }
 
-// Fetches order by ID
+// Fetches order by ID (joining normalized customers, order_preferences, and order_addons)
 export async function getOrderById(orderId) {
-  const sql = `SELECT * FROM orders WHERE id = $1 LIMIT 1;`;
+  const sql = `
+    SELECT
+      o.*,
+      COALESCE(c.name, o.customer_name) AS customer_name,
+      COALESCE(c.phone, o.customer_phone) AS customer_phone,
+      c.email AS customer_email,
+      COALESCE(p.service_tier, o.service_tier) AS service_tier,
+      COALESCE(p.service_size, o.service_size) AS service_size,
+      COALESCE(p.temperature, o.temperature) AS temperature,
+      COALESCE(p.special_instructions, o.special_instructions) AS special_instructions
+    FROM orders o
+    LEFT JOIN customers c ON c.id = o.customer_id
+    LEFT JOIN order_preferences p ON p.id = o.preference_id
+    WHERE o.id = $1
+    LIMIT 1;
+  `;
   const result = await query(sql, [orderId]);
-  return result.rows[0] || null;
+  const order = result.rows[0] || null;
+  if (!order) {
+    return null;
+  }
+
+  const addonsRes = await query(
+    `SELECT id, order_id, addon_id, addon_name, category, unit_price, quantity, line_total
+     FROM order_addons
+     WHERE order_id = $1
+     ORDER BY id ASC;`,
+    [order.id]
+  );
+  order.selected_addons = addonsRes.rows || [];
+  return order;
 }
 
 // Lists orders with optional status and multi-tenant operator filter
 export async function listOrders(statusFilter, operatorId) {
   let sql = `
-    SELECT o.* 
+    SELECT
+      o.*,
+      COALESCE(c.name, o.customer_name) AS customer_name,
+      COALESCE(c.phone, o.customer_phone) AS customer_phone,
+      c.email AS customer_email,
+      COALESCE(p.service_tier, o.service_tier) AS service_tier,
+      COALESCE(p.service_size, o.service_size) AS service_size,
+      COALESCE(p.temperature, o.temperature) AS temperature,
+      COALESCE(p.special_instructions, o.special_instructions) AS special_instructions
     FROM orders o
     JOIN locker_stations s ON s.id = o.station_id
+    LEFT JOIN customers c ON c.id = o.customer_id
+    LEFT JOIN order_preferences p ON p.id = o.preference_id
   `;
   const conditions = [];
   const params = [];
@@ -263,7 +373,31 @@ export async function listOrders(statusFilter, operatorId) {
 
   sql += ' ORDER BY o.created_at DESC LIMIT 100;';
   const result = await query(sql, params);
-  return result.rows;
+  const rows = result.rows || [];
+
+  if (rows.length > 0) {
+    const orderIds = rows.map(function (r) { return r.id; });
+    const addonsRes = await query(
+      `SELECT id, order_id, addon_id, addon_name, category, unit_price, quantity, line_total
+       FROM order_addons
+       WHERE order_id = ANY($1)
+       ORDER BY id ASC;`,
+      [orderIds]
+    );
+    const addonsByOrder = {};
+    for (let i = 0; i < addonsRes.rows.length; i += 1) {
+      const a = addonsRes.rows[i];
+      if (!addonsByOrder[a.order_id]) {
+        addonsByOrder[a.order_id] = [];
+      }
+      addonsByOrder[a.order_id].push(a);
+    }
+    for (let j = 0; j < rows.length; j += 1) {
+      rows[j].selected_addons = addonsByOrder[rows[j].id] || [];
+    }
+  }
+
+  return rows;
 }
 
 // Driver collects dirty laundry from locker compartment

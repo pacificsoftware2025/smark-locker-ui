@@ -56,9 +56,31 @@ CREATE TABLE IF NOT EXISTS locker_compartments (
   CONSTRAINT unique_station_box UNIQUE (station_id, box_number)
 );
 
--- 3. Laundry Orders
+-- 2B. Customers (Normalized Customer Directory)
+CREATE TABLE IF NOT EXISTS customers (
+  id SERIAL PRIMARY KEY,
+  name VARCHAR(150) NOT NULL,
+  phone VARCHAR(20) NOT NULL,
+  email VARCHAR(150),
+  created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+);
+
+-- 2C. Order Preferences (Normalized Laundry Preferences per Order)
+CREATE TABLE IF NOT EXISTS order_preferences (
+  id SERIAL PRIMARY KEY,
+  service_tier VARCHAR(100) NOT NULL,
+  service_size VARCHAR(50) NOT NULL,
+  temperature VARCHAR(20) DEFAULT 'Cold',
+  special_instructions TEXT,
+  created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+);
+
+-- 3. Laundry Orders (Central Junction & Fulfillment State)
 CREATE TABLE IF NOT EXISTS orders (
   id VARCHAR(50) PRIMARY KEY,                    -- e.g. 'ORD-1001'
+  customer_id INTEGER REFERENCES customers(id) ON DELETE SET NULL,
+  preference_id INTEGER REFERENCES order_preferences(id) ON DELETE SET NULL,
   customer_name VARCHAR(150) NOT NULL,
   customer_phone VARCHAR(20) NOT NULL,          -- e.g. '+639171234567'
   station_id VARCHAR(50) NOT NULL REFERENCES locker_stations(id),
@@ -78,11 +100,30 @@ CREATE TABLE IF NOT EXISTS orders (
 );
 
 -- Migration helpers for existing tables
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS customer_id INTEGER REFERENCES customers(id) ON DELETE SET NULL;
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS preference_id INTEGER REFERENCES order_preferences(id) ON DELETE SET NULL;
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS weight_kg NUMERIC(5,2);
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS amount NUMERIC(10,2);
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS is_paid BOOLEAN DEFAULT FALSE;
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS payment_reference VARCHAR(100);
 ALTER TABLE orders DROP COLUMN IF EXISTS fabric_softener;
+
+-- 3B. Order Add-ons (1-to-Many Selected Add-ons & Quantities per Order)
+CREATE TABLE IF NOT EXISTS order_addons (
+  id SERIAL PRIMARY KEY,
+  order_id VARCHAR(50) NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
+  addon_id VARCHAR(80),
+  addon_name VARCHAR(120) NOT NULL,
+  category VARCHAR(50),
+  unit_price NUMERIC(10,2) NOT NULL DEFAULT 0.00,
+  quantity INTEGER NOT NULL DEFAULT 1,
+  line_total NUMERIC(10,2) NOT NULL DEFAULT 0.00,
+  created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_customers_phone ON customers(phone);
+CREATE INDEX IF NOT EXISTS idx_orders_customer_id ON orders(customer_id);
+CREATE INDEX IF NOT EXISTS idx_order_addons_order_id ON order_addons(order_id);
 
 -- 4. Dedicated Payments & Financial Audit Ledger (For Operator Analytics & KPIs)
 CREATE TABLE IF NOT EXISTS payments (

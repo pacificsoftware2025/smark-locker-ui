@@ -130,6 +130,18 @@ export function OrderSummaryScreen(props) {
             <Text style={styles.value}>{temperature} Wash</Text>
           </View>
 
+          {Array.isArray(orderData.selectedAddons) && orderData.selectedAddons.length > 0 && (
+            <View style={styles.cardRow}>
+              <Text style={styles.label}>Selected Add-ons</Text>
+              <Text style={styles.value}>
+                {orderData.selectedAddons.map(function (a) {
+                  const qty = Number(a.quantity || 1);
+                  return qty + 'x ' + a.label;
+                }).join(', ')}
+              </Text>
+            </View>
+          )}
+
           <View style={[styles.cardRow, styles.noBorder]}>
             <Text style={styles.label}>Special Instructions</Text>
             <Text style={styles.valueItalic}>{specialInstructions}</Text>
