@@ -28,4 +28,7 @@ export const ENV = {
 
   // 5. Customer Service & Support Hotline
   supportHotline: (typeof process !== 'undefined' && process.env && process.env.SUPPORT_HOTLINE) || '(02) 8923-4567',
+
+  // 6. Customer Web Tracker URL (Netlify)
+  smartLockerWebUrl: (typeof process !== 'undefined' && process.env && process.env.SMART_LOCKER_WEB_URL) || 'https://smart-locker-test.netlify.app',
 };

@@ -10,6 +10,7 @@
     "android": "react-native run-android"
   },
   "dependencies": {
+    "qrcode-generator": "^2.0.4",
     "react": "18.3.1",
     "react-dom": "18.3.1",
     "react-native": "0.76.1",

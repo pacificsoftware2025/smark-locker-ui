@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   View,
   Text,
@@ -8,29 +8,34 @@ import {
 } from 'react-native';
 import { COLORS, FONTS } from '../theme';
 import { ENV } from '../config/env';
+import { isLockerBoxOpen } from '../native/LockerBridge';
+import { QrCodeMatrix } from '../components/QrCodeMatrix';
 import grabNGoLogo from '../assets/images/grabngo_logo.png';
 
 // ==============================================================================
 // REACT NATIVE COMPONENT: DoorOpenScreen (GEMINI.md Rules 1, 2, 3 & 4)
 // Minimalist, user-friendly confirmation screen shown once the locker opens.
-// Retains the project's 3-color theme (Safety Orange, Slate, Emerald) on a
-// clean white canvas with zero visual clutter and zero emojis.
-//
-// In Vanilla JS:
-//   let secondsRemaining = 30;
-//   const timerId = setInterval(() => {
-//     secondsRemaining--;
-//     if (secondsRemaining <= 0) onFinish();
-//   }, 1000);
+// For drop-off orders, once the door closes (via hardware sensor or button),
+// transitions to the local "SCAN TO TRACK YOUR LAUNDRY" QR code screen.
 // ==============================================================================
 
 export function DoorOpenScreen(props) {
   const assignedBox = String(props.assignedBox || '03').padStart(2, '0');
   const orderId = props.orderId || '';
+  const flowType = props.flowType || 'dropoff';
   const onFinish = props.onFinish;
 
-  // useState stores the countdown seconds in memory and refreshes the text each second
+  // useState stores the countdown seconds and whether we are showing the Tracking QR
   const [secondsRemaining, setSecondsRemaining] = useState(ENV.doorOpenTimeout);
+  const [showTrackingQr, setShowTrackingQr] = useState(false);
+
+  // Tracks whether the magnetic door sensor observed the door open before closing
+  // (Prevents premature auto-advance when running on a phone/emulator without sensors)
+  const hasObservedDoorOpenRef = useRef(false);
+
+  const trackingUrl = orderId
+    ? `${ENV.smartLockerWebUrl}/?track=${encodeURIComponent(orderId)}`
+    : ENV.smartLockerWebUrl;
 
   // useEffect starts a 1-second timer when this screen appears and clears it on exit
   useEffect(function () {
@@ -52,8 +57,46 @@ export function DoorOpenScreen(props) {
     };
   }, [onFinish]);
 
+  // Poll hardware magnetic door sensor during drop-off while waiting for door close
+  useEffect(function () {
+    if (flowType !== 'dropoff' || showTrackingQr || !orderId) {
+      return undefined;
+    }
+
+    const boxNumber = parseInt(assignedBox, 10);
+    if (isNaN(boxNumber) || boxNumber <= 0) {
+      return undefined;
+    }
+
+    let isCancelled = false;
+    const sensorTimer = setInterval(async function () {
+      try {
+        const isOpen = await isLockerBoxOpen(1, boxNumber);
+        if (isCancelled) return;
+        if (isOpen) {
+          hasObservedDoorOpenRef.current = true;
+        } else if (hasObservedDoorOpenRef.current) {
+          setShowTrackingQr(true);
+          setSecondsRemaining(ENV.doorOpenTimeout);
+        }
+      } catch (err) {
+        // Ignore transient sensor read errors; manual CTA remains available
+      }
+    }, 1000);
+
+    return function () {
+      isCancelled = true;
+      clearInterval(sensorTimer);
+    };
+  }, [flowType, showTrackingQr, orderId, assignedBox]);
+
   // Acts like button.addEventListener('click', ...) in Vanilla JS
   function handleDoneClick() {
+    if (flowType === 'dropoff' && !showTrackingQr && orderId) {
+      setShowTrackingQr(true);
+      setSecondsRemaining(ENV.doorOpenTimeout);
+      return;
+    }
     if (onFinish) {
       onFinish();
     }
@@ -75,40 +118,63 @@ export function DoorOpenScreen(props) {
       </View>
 
       {/* 2. Clean Centered Content */}
-      <View style={styles.centerContent}>
-        {/* Minimalist Compartment Number Tile */}
-        <View style={styles.doorBadge}>
-          <Text style={styles.doorNumber}>{assignedBox}</Text>
-        </View>
-
-        <Text style={styles.title}>Door #{assignedBox} is Open</Text>
-        <Text style={styles.subtitle}>
-          Place or collect your laundry, then push the door shut.
-        </Text>
-
-        {/* Simple 2-Step Guide */}
-        <View style={styles.stepsBox}>
-          <View style={styles.stepRow}>
-            <View style={styles.stepNum}>
-              <Text style={styles.stepNumText}>1</Text>
-            </View>
-            <Text style={styles.stepText}>Place your laundry bag neatly inside</Text>
+      {showTrackingQr ? (
+        <View style={styles.centerContent}>
+          <View style={styles.qrBadgePill}>
+            <Text style={styles.qrBadgeText}>
+              Door #{assignedBox} Closed • {orderId}
+            </Text>
           </View>
 
-          <View style={styles.divider} />
+          <Text style={styles.qrTitle}>SCAN TO TRACK YOUR LAUNDRY</Text>
+          <Text style={styles.qrSubtitle}>
+            Point your phone camera at this QR code to view live order updates on Smart Locker.
+          </Text>
 
-          <View style={styles.stepRow}>
-            <View style={styles.stepNum}>
-              <Text style={styles.stepNumText}>2</Text>
-            </View>
-            <Text style={styles.stepText}>Push the door firmly until it clicks shut</Text>
+          <View style={styles.qrWrapper}>
+            <QrCodeMatrix value={trackingUrl} size={200} />
           </View>
-        </View>
 
-        {Boolean(orderId) && (
-          <Text style={styles.helperNote}>Order {orderId}</Text>
-        )}
-      </View>
+          <Text style={styles.helperNote}>
+            Your drop-off is confirmed and waiting for rider collection.
+          </Text>
+        </View>
+      ) : (
+        <View style={styles.centerContent}>
+          {/* Minimalist Compartment Number Tile */}
+          <View style={styles.doorBadge}>
+            <Text style={styles.doorNumber}>{assignedBox}</Text>
+          </View>
+
+          <Text style={styles.title}>Door #{assignedBox} is Open</Text>
+          <Text style={styles.subtitle}>
+            Place or collect your laundry, then push the door shut.
+          </Text>
+
+          {/* Simple 2-Step Guide */}
+          <View style={styles.stepsBox}>
+            <View style={styles.stepRow}>
+              <View style={styles.stepNum}>
+                <Text style={styles.stepNumText}>1</Text>
+              </View>
+              <Text style={styles.stepText}>Place your laundry bag neatly inside</Text>
+            </View>
+
+            <View style={styles.divider} />
+
+            <View style={styles.stepRow}>
+              <View style={styles.stepNum}>
+                <Text style={styles.stepNumText}>2</Text>
+              </View>
+              <Text style={styles.stepText}>Push the door firmly until it clicks shut</Text>
+            </View>
+          </View>
+
+          {Boolean(orderId) && (
+            <Text style={styles.helperNote}>Order {orderId}</Text>
+          )}
+        </View>
+      )}
 
       {/* 3. Primary Theme CTA Button */}
       <View style={styles.footer}>
@@ -117,7 +183,9 @@ export function DoorOpenScreen(props) {
           onPress={handleDoneClick}
           style={styles.doneBtn}
         >
-          <Text style={styles.doneBtnText}>{"I've Closed the Door"}</Text>
+          <Text style={styles.doneBtnText}>
+            {showTrackingQr ? 'Done' : "I've Closed the Door"}
+          </Text>
           <View style={styles.arrowCircle}>
             <Text style={styles.arrowText}>→</Text>
           </View>
@@ -251,6 +319,46 @@ const styles = StyleSheet.create({
     fontWeight: '500',
     color: COLORS.slate400,
     textAlign: 'center',
+  },
+  qrBadgePill: {
+    backgroundColor: COLORS.emeraldSubtle || '#ecfdf5',
+    borderWidth: 1,
+    borderColor: COLORS.emerald,
+    paddingHorizontal: 14,
+    paddingVertical: 6,
+    borderRadius: 9999,
+    marginBottom: 14,
+  },
+  qrBadgeText: {
+    fontFamily: FONTS.family,
+    fontSize: 12,
+    fontWeight: '800',
+    color: COLORS.emerald,
+    letterSpacing: 0.4,
+  },
+  qrTitle: {
+    fontFamily: FONTS.family,
+    fontSize: 22,
+    fontWeight: '900',
+    color: COLORS.slate900,
+    letterSpacing: 0.3,
+    textAlign: 'center',
+    marginBottom: 6,
+  },
+  qrSubtitle: {
+    fontFamily: FONTS.family,
+    fontSize: 13.5,
+    fontWeight: '500',
+    color: COLORS.slate500,
+    textAlign: 'center',
+    lineHeight: 19,
+    maxWidth: 310,
+    marginBottom: 18,
+  },
+  qrWrapper: {
+    marginBottom: 14,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
 
   // Bottom CTA Button

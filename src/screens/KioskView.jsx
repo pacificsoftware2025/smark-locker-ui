@@ -349,6 +349,7 @@ export function KioskView() {
           orderId: apiResponse?.orderId || 'ORD-NEW',
           assignedBox: assignedCompartment,
           compartmentNumber: assignedCompartment,
+          flowType: 'dropoff',
         };
       });
 
@@ -401,6 +402,7 @@ export function KioskView() {
         orderId: orderData.orderId || prev.orderId || '',
         assignedBox: orderData.assignedBox || '05',
         customerName: orderData.customerName || 'Customer',
+        flowType: 'pickup',
       };
     });
 
@@ -476,6 +478,7 @@ export function KioskView() {
             assignedBox={sessionOrder.assignedBox}
             orderId={sessionOrder.orderId}
             customerName={sessionOrder.customerName}
+            flowType={sessionOrder.flowType || 'dropoff'}
             onFinish={handleResetToHome}
           />
         )}

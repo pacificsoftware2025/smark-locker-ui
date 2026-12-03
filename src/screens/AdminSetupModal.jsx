@@ -1373,7 +1373,7 @@ const styles = StyleSheet.create({
     height: 560,
   },
   cardAuthMobile: {
-    height: 'auto',
+    height: 540,
     maxHeight: '94%',
   },
   topBar: {
