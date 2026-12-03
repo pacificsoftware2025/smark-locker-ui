@@ -423,7 +423,7 @@ export async function collectOrderByDriver(orderId) {
   return updatedOrder.rows[0];
 }
 
-// Facility updates laundry weight & price, marks in_wash
+// Facility updates laundry weight & price, marks in_wash, and ensures drop-off box is freed
 export async function updateOrderIntake(orderId, weightKg, amount) {
   const updated = await query(
     `UPDATE orders 
@@ -435,7 +435,11 @@ export async function updateOrderIntake(orderId, weightKg, amount) {
      RETURNING *`,
     [weightKg, amount, orderId]
   );
-  return updated.rows[0];
+  const order = updated.rows[0];
+  if (order && order.station_id && order.dropoff_box_number) {
+    await markCompartmentAvailable(order.station_id, order.dropoff_box_number);
+  }
+  return order;
 }
 
 // Facility marks washed laundry as ready for rider delivery
