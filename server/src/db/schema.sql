@@ -85,7 +85,7 @@ CREATE TABLE IF NOT EXISTS orders (
   compartment_number VARCHAR(10) NOT NULL,      -- e.g. '03'
   dropoff_box_number VARCHAR(10) NOT NULL,
   pickup_box_number VARCHAR(10),
-  status VARCHAR(30) DEFAULT 'dropped_off',     -- 'dropped_off', 'in_transit', 'in_wash', 'ready_for_pickup', 'completed', 'cancelled'
+  status VARCHAR(30) DEFAULT 'dropped_off',     -- 'dropped_off', 'in_transit', 'in_wash', 'ready_for_delivery', 'ready_for_pickup', 'completed', 'cancelled'
   claim_pin VARCHAR(10),                        -- 6-digit PIN generated when placed in pickup locker
   weight_kg NUMERIC(5,2),                       -- Measured weight at laundry facility
   amount NUMERIC(10,2),                         -- Billed price in PHP

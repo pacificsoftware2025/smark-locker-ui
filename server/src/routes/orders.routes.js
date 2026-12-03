@@ -28,6 +28,9 @@ router.post('/:id/collect', ordersController.handleDriverCollect);
 // Facility operator updates laundry weight & price, marks in_wash
 router.post('/:id/intake', ordersController.handleOrderIntake);
 
+// Facility operator marks washed laundry ready for rider delivery
+router.post('/:id/ready-for-delivery', ordersController.handleMarkReadyForDelivery);
+
 // Rider delivers clean laundry back to locker compartment
 router.post('/:id/deliver', ordersController.handleDriverDeliver);
 

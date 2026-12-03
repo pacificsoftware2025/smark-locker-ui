@@ -438,6 +438,22 @@ export async function updateOrderIntake(orderId, weightKg, amount) {
   return updated.rows[0];
 }
 
+// Facility marks washed laundry as ready for rider delivery
+export async function markOrderReadyForDelivery(orderId) {
+  const updated = await query(
+    `UPDATE orders
+     SET status = 'ready_for_delivery',
+         updated_at = CURRENT_TIMESTAMP
+     WHERE id = $1
+     RETURNING *`,
+    [orderId]
+  );
+  if (updated.rows.length === 0) {
+    throw new Error('Order not found');
+  }
+  return updated.rows[0];
+}
+
 // Driver delivers clean laundry back to a locker compartment
 export async function deliverCleanOrder(orderId, stationId, boxNumber) {
   // Generate 6-digit claim PIN

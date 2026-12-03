@@ -170,6 +170,22 @@ export async function handleOrderIntake(req, res, next) {
   }
 }
 
+// POST /api/orders/:id/ready-for-delivery (Facility marks order ready for rider delivery)
+export async function handleMarkReadyForDelivery(req, res, next) {
+  try {
+    const { id } = req.params;
+    const order = await orderService.markOrderReadyForDelivery(id);
+
+    return res.status(200).json({
+      success: true,
+      message: `Order ${id} is now ready for delivery.`,
+      data: order,
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
 // POST /api/orders/:id/deliver (Driver delivers clean laundry back to locker)
 export async function handleDriverDeliver(req, res, next) {
   try {
