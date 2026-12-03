@@ -81,16 +81,10 @@ CREATE TABLE IF NOT EXISTS orders (
   id VARCHAR(50) PRIMARY KEY,                    -- e.g. 'ORD-1001'
   customer_id INTEGER REFERENCES customers(id) ON DELETE SET NULL,
   preference_id INTEGER REFERENCES order_preferences(id) ON DELETE SET NULL,
-  customer_name VARCHAR(150) NOT NULL,
-  customer_phone VARCHAR(20) NOT NULL,          -- e.g. '+639171234567'
   station_id VARCHAR(50) NOT NULL REFERENCES locker_stations(id),
   compartment_number VARCHAR(10) NOT NULL,      -- e.g. '03'
   dropoff_box_number VARCHAR(10) NOT NULL,
   pickup_box_number VARCHAR(10),
-  service_tier VARCHAR(100) NOT NULL,           -- 'Wash Only', 'Wash & Dry', 'Wash, Dry & Fold'
-  service_size VARCHAR(50) NOT NULL,            -- 'Small', 'Medium', 'Large'
-  temperature VARCHAR(20) DEFAULT 'Cold',
-  special_instructions TEXT,
   status VARCHAR(30) DEFAULT 'dropped_off',     -- 'dropped_off', 'in_transit', 'in_wash', 'ready_for_pickup', 'completed', 'cancelled'
   claim_pin VARCHAR(10),                        -- 6-digit PIN generated when placed in pickup locker
   weight_kg NUMERIC(5,2),                       -- Measured weight at laundry facility
@@ -107,6 +101,12 @@ ALTER TABLE orders ADD COLUMN IF NOT EXISTS amount NUMERIC(10,2);
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS is_paid BOOLEAN DEFAULT FALSE;
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS payment_reference VARCHAR(100);
 ALTER TABLE orders DROP COLUMN IF EXISTS fabric_softener;
+ALTER TABLE orders DROP COLUMN IF EXISTS customer_name;
+ALTER TABLE orders DROP COLUMN IF EXISTS customer_phone;
+ALTER TABLE orders DROP COLUMN IF EXISTS service_tier;
+ALTER TABLE orders DROP COLUMN IF EXISTS service_size;
+ALTER TABLE orders DROP COLUMN IF EXISTS temperature;
+ALTER TABLE orders DROP COLUMN IF EXISTS special_instructions;
 
 -- 3B. Order Add-ons (1-to-Many Selected Add-ons & Quantities per Order)
 CREATE TABLE IF NOT EXISTS order_addons (
@@ -141,7 +141,7 @@ CREATE TABLE IF NOT EXISTS payments (
 
 -- Indexes for lightning-fast queries
 CREATE INDEX IF NOT EXISTS idx_compartments_station_status ON locker_compartments(station_id, status);
-CREATE INDEX IF NOT EXISTS idx_orders_phone ON orders(customer_phone);
+DROP INDEX IF EXISTS idx_orders_phone;
 CREATE INDEX IF NOT EXISTS idx_orders_claim_pin ON orders(claim_pin);
 CREATE INDEX IF NOT EXISTS idx_orders_status ON orders(status);
 CREATE INDEX IF NOT EXISTS idx_payments_station_id ON payments(station_id);

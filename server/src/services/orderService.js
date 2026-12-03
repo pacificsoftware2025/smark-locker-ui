@@ -99,17 +99,11 @@ export async function createDropoffOrder(data) {
       id,
       customer_id,
       preference_id,
-      customer_name,
-      customer_phone,
       station_id,
       compartment_number,
       dropoff_box_number,
-      service_tier,
-      service_size,
-      temperature,
-      special_instructions,
       status
-    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 'dropped_off')
+    ) VALUES ($1, $2, $3, $4, $5, $6, 'dropped_off')
     RETURNING *;
   `;
 
@@ -117,15 +111,9 @@ export async function createDropoffOrder(data) {
     orderId,
     customerId,
     preferenceId,
-    cleanName,
-    cleanPhone,
     stationId,
     assignedBox,
     assignedBox,
-    serviceTier,
-    serviceSize,
-    cleanTemp,
-    cleanNotes,
   ]);
 
   // 4. Insert selected add-ons & quantities into order_addons
@@ -158,7 +146,13 @@ export async function createDropoffOrder(data) {
   await markCompartmentOccupied(stationId, assignedBox, orderId);
 
   const createdOrder = orderResult.rows[0];
+  createdOrder.customer_name = cleanName;
+  createdOrder.customer_phone = cleanPhone;
   createdOrder.customer_email = customerEmail || null;
+  createdOrder.service_tier = serviceTier;
+  createdOrder.service_size = serviceSize;
+  createdOrder.temperature = cleanTemp;
+  createdOrder.special_instructions = cleanNotes;
   createdOrder.selected_addons = savedAddons;
   return createdOrder;
 }
@@ -185,9 +179,16 @@ export async function verifyClaimPin(pin) {
   }
 
   const sql = `
-    SELECT * 
-    FROM orders
-    WHERE claim_pin = $1 AND status = 'ready_for_pickup'
+    SELECT
+      o.*,
+      c.name AS customer_name,
+      c.phone AS customer_phone,
+      p.service_tier AS service_tier,
+      p.service_size AS service_size
+    FROM orders o
+    LEFT JOIN customers c ON c.id = o.customer_id
+    LEFT JOIN order_preferences p ON p.id = o.preference_id
+    WHERE o.claim_pin = $1 AND o.status = 'ready_for_pickup'
     LIMIT 1;
   `;
   const result = await query(sql, [cleanPin]);
@@ -307,13 +308,13 @@ export async function getOrderById(orderId) {
   const sql = `
     SELECT
       o.*,
-      COALESCE(c.name, o.customer_name) AS customer_name,
-      COALESCE(c.phone, o.customer_phone) AS customer_phone,
+      c.name AS customer_name,
+      c.phone AS customer_phone,
       c.email AS customer_email,
-      COALESCE(p.service_tier, o.service_tier) AS service_tier,
-      COALESCE(p.service_size, o.service_size) AS service_size,
-      COALESCE(p.temperature, o.temperature) AS temperature,
-      COALESCE(p.special_instructions, o.special_instructions) AS special_instructions
+      p.service_tier AS service_tier,
+      p.service_size AS service_size,
+      p.temperature AS temperature,
+      p.special_instructions AS special_instructions
     FROM orders o
     LEFT JOIN customers c ON c.id = o.customer_id
     LEFT JOIN order_preferences p ON p.id = o.preference_id
@@ -342,13 +343,13 @@ export async function listOrders(statusFilter, operatorId) {
   let sql = `
     SELECT
       o.*,
-      COALESCE(c.name, o.customer_name) AS customer_name,
-      COALESCE(c.phone, o.customer_phone) AS customer_phone,
+      c.name AS customer_name,
+      c.phone AS customer_phone,
       c.email AS customer_email,
-      COALESCE(p.service_tier, o.service_tier) AS service_tier,
-      COALESCE(p.service_size, o.service_size) AS service_size,
-      COALESCE(p.temperature, o.temperature) AS temperature,
-      COALESCE(p.special_instructions, o.special_instructions) AS special_instructions
+      p.service_tier AS service_tier,
+      p.service_size AS service_size,
+      p.temperature AS temperature,
+      p.special_instructions AS special_instructions
     FROM orders o
     JOIN locker_stations s ON s.id = o.station_id
     LEFT JOIN customers c ON c.id = o.customer_id
