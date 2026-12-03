@@ -124,13 +124,15 @@ export async function getStationCompartments(stationId) {
       c.size,
       c.status,
       c.current_order_id,
-      o.customer_name,
-      o.customer_phone,
-      o.service_tier,
-      o.service_size,
+      cust.name AS customer_name,
+      cust.phone AS customer_phone,
+      pref.service_tier AS service_tier,
+      pref.service_size AS service_size,
       o.created_at AS dropped_time
     FROM locker_compartments c
     LEFT JOIN orders o ON c.current_order_id = o.id
+    LEFT JOIN customers cust ON o.customer_id = cust.id
+    LEFT JOIN order_preferences pref ON o.preference_id = pref.id
     WHERE c.station_id = $1
     ORDER BY c.box_number ASC;
   `;

@@ -287,9 +287,11 @@ export async function getPaymentAnalytics(stationId) {
 
   // 3. Recent 10 confirmed payments
   const recentSql = `
-    SELECT p.*, o.customer_name, o.service_tier
+    SELECT p.*, cust.name AS customer_name, pref.service_tier AS service_tier
     FROM payments p
     LEFT JOIN orders o ON p.order_id = o.id
+    LEFT JOIN customers cust ON o.customer_id = cust.id
+    LEFT JOIN order_preferences pref ON o.preference_id = pref.id
     ${whereClause ? whereClause.replace('station_id', 'p.station_id') : ''}
     ORDER BY p.paid_at DESC
     LIMIT 10;
