@@ -28,6 +28,7 @@ export function DoorOpenScreen(props) {
   // useState stores the countdown seconds and whether we are showing the Tracking QR
   const [secondsRemaining, setSecondsRemaining] = useState(ENV.doorOpenTimeout);
   const [showTrackingQr, setShowTrackingQr] = useState(false);
+  const [isFinishing, setIsFinishing] = useState(false);
 
   // Tracks whether the magnetic door sensor observed the door open before closing
   // (Prevents premature auto-advance when running on a phone/emulator without sensors)
@@ -92,11 +93,15 @@ export function DoorOpenScreen(props) {
 
   // Acts like button.addEventListener('click', ...) in Vanilla JS
   function handleDoneClick() {
+    if (isFinishing) {
+      return;
+    }
     if (flowType === 'dropoff' && !showTrackingQr && orderId) {
       setShowTrackingQr(true);
       setSecondsRemaining(ENV.doorOpenTimeout);
       return;
     }
+    setIsFinishing(true);
     if (onFinish) {
       onFinish();
     }
@@ -181,6 +186,7 @@ export function DoorOpenScreen(props) {
         <TouchableOpacity
           activeOpacity={0.85}
           onPress={handleDoneClick}
+          disabled={isFinishing}
           style={styles.doneBtn}
         >
           <Text style={styles.doneBtnText}>

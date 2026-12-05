@@ -61,7 +61,7 @@ export function OrderSummaryScreen(props) {
       <View style={styles.topBar}>
         <View style={styles.stationBadge}>
           <View style={styles.livePulseDot} />
-          <Text style={styles.stationText}>Smart Locker / {stationId}</Text>
+          <Text style={styles.stationText}>Smart Locker</Text>
         </View>
 
         <TouchableOpacity
