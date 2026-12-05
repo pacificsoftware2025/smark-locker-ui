@@ -278,11 +278,29 @@ export function AdminSetupModal(props) {
     LoggerService.addLog('INFO', 'SYSTEM', `New Locker ID generated: ${generatedId}`);
   }
 
+  // Cycle individual door size: small -> medium -> large -> small
+  function handleCycleDoorSize(doorNum) {
+    const current = doorSizes[doorNum] || 'medium';
+    const nextSize = current === 'small' ? 'medium' : current === 'medium' ? 'large' : 'small';
+    handleSetDoorSize(doorNum, nextSize);
+  }
+
   // Set individual door size
   function handleSetDoorSize(doorNum, size) {
     setDoorSizes(function(prev) {
       const next = { ...prev };
       next[doorNum] = size;
+      return next;
+    });
+  }
+
+  // Apply one size across all active doors
+  function handleSetAllDoorSizes(size) {
+    setDoorSizes(function(prev) {
+      const next = { ...prev };
+      for (let i = 1; i <= totalDoors; i++) {
+        next[i] = size;
+      }
       return next;
     });
   }
@@ -895,142 +913,131 @@ export function AdminSetupModal(props) {
                 {/* ----------------------------------------------------- */}
                 {/* TAB 2: CAPACITY & COMPARTMENT DOOR SIZES              */}
                 {/* ----------------------------------------------------- */}
-                {activeTab === 'capacity' && (
-                  <View style={styles.settingsGroup}>
-                    
-                    {/* Total Physical Doors Selector */}
-                    <View style={styles.fieldBlock}>
-                      <Text style={styles.fieldLabel}>Total Compartments Connected</Text>
-                      <View style={styles.doorCountRow}>
-                        {[4, 8, 12, 16, 20, 24].map((count) => (
-                          <TouchableOpacity
-                            key={count}
-                            style={[
-                              styles.doorCountPill,
-                              totalDoors === count && styles.doorCountPillActive,
-                            ]}
-                            onPress={() => setTotalDoors(count)}
-                          >
-                            <Text
-                              style={[
-                                styles.doorCountPillText,
-                                totalDoors === count && styles.doorCountPillTextActive,
-                              ]}
-                            >
-                              {count} Doors
-                            </Text>
-                          </TouchableOpacity>
-                        ))}
-                      </View>
-                    </View>
+                {activeTab === 'capacity' && (() => {
+                  let smallCount = 0;
+                  let mediumCount = 0;
+                  let largeCount = 0;
+                  for (let i = 1; i <= totalDoors; i++) {
+                    const sz = doorSizes[i] || 'medium';
+                    if (sz === 'small') smallCount++;
+                    else if (sz === 'large') largeCount++;
+                    else mediumCount++;
+                  }
 
-                    {/* Interactive Compartment Doors Grid (Directly under Total Doors) */}
-                    <View style={styles.compartmentsGrid}>
-                      {Array.from({ length: totalDoors }, (_, i) => i + 1).map((doorNum) => {
-                        const currentSize = doorSizes[doorNum] || 'medium';
-                        return (
-                          <View key={doorNum} style={styles.compartmentCard}>
-                            <View style={styles.compartmentCardTop}>
-                              <Text style={styles.compartmentDoorName}>
-                                Door {doorNum < 10 ? `0${doorNum}` : doorNum}
-                              </Text>
-                              <View
-                                style={[
-                                  styles.activeSizeBadge,
-                                  currentSize === 'small' && styles.activeSizeBadgeSmall,
-                                  currentSize === 'medium' && styles.activeSizeBadgeMedium,
-                                  currentSize === 'large' && styles.activeSizeBadgeLarge,
-                                ]}
+                  return (
+                    <View style={styles.settingsGroup}>
+
+                      {/* Minimalist Capacity Selector Bar */}
+                      <View style={styles.capTopBar}>
+                        <View style={styles.capTopHeader}>
+                          <Text style={styles.capSectionLabel}>CONNECTED DOORS</Text>
+                          <Text style={styles.capSummaryInline}>
+                            Small {smallCount}  •  Medium {mediumCount}  •  Large {largeCount}
+                          </Text>
+                        </View>
+
+                        <View style={styles.capCountRow}>
+                          {[4, 8, 12, 16, 20, 24].map((count) => {
+                            const active = totalDoors === count;
+                            return (
+                              <TouchableOpacity
+                                key={count}
+                                style={[styles.capCountBtn, active && styles.capCountBtnActive]}
+                                onPress={() => setTotalDoors(count)}
+                                activeOpacity={0.8}
                               >
+                                <Text style={[styles.capCountText, active && styles.capCountTextActive]}>
+                                  {count}
+                                </Text>
+                              </TouchableOpacity>
+                            );
+                          })}
+                        </View>
+                      </View>
+
+                      {/* Grid Header + Quick Reset */}
+                      <View style={styles.capGridHeader}>
+                        <Text style={styles.capSectionLabel}>TAP ANY DOOR TO CYCLE SIZE (S → M → L)</Text>
+                        <View style={styles.capQuickRow}>
+                          {['small', 'medium', 'large'].map((sz) => (
+                            <TouchableOpacity
+                              key={sz}
+                              style={styles.capQuickBtn}
+                              onPress={() => handleSetAllDoorSizes(sz)}
+                              activeOpacity={0.75}
+                            >
+                              <Text style={styles.capQuickBtnText}>
+                                All {sz === 'small' ? 'S' : sz === 'medium' ? 'M' : 'L'}
+                              </Text>
+                            </TouchableOpacity>
+                          ))}
+                        </View>
+                      </View>
+
+                      {/* Cohesive Slate & Orange Locker Matrix */}
+                      <View style={styles.capMatrix}>
+                        {Array.from({ length: totalDoors }, (_, i) => i + 1).map((doorNum) => {
+                          const currentSize = doorSizes[doorNum] || 'medium';
+                          const isSmall = currentSize === 'small';
+                          const isMedium = currentSize === 'medium';
+                          const isLarge = currentSize === 'large';
+
+                          return (
+                            <TouchableOpacity
+                              key={doorNum}
+                              style={[
+                                styles.capCell,
+                                isMedium && styles.capCellMedium,
+                                isLarge && styles.capCellLarge,
+                              ]}
+                              onPress={() => handleCycleDoorSize(doorNum)}
+                              activeOpacity={0.75}
+                            >
+                              <View style={styles.capCellTop}>
+                                <Text style={[styles.capCellNum, isLarge && styles.capCellNumLarge]}>
+                                  {doorNum < 10 ? `0${doorNum}` : doorNum}
+                                </Text>
                                 <Text
                                   style={[
-                                    styles.activeSizeBadgeText,
-                                    currentSize === 'small' && styles.activeSizeBadgeTextSmall,
-                                    currentSize === 'medium' && styles.activeSizeBadgeTextMedium,
-                                    currentSize === 'large' && styles.activeSizeBadgeTextLarge,
+                                    styles.capCellTag,
+                                    isMedium && styles.capCellTagMedium,
+                                    isLarge && styles.capCellTagLarge,
                                   ]}
                                 >
-                                  {currentSize.toUpperCase()}
+                                  {isSmall ? 'S' : isMedium ? 'M' : 'L'}
                                 </Text>
                               </View>
-                            </View>
 
-                            {/* 3-Segment Size Button Pill */}
-                            <View style={styles.sizeSegmentGroup}>
-                              <TouchableOpacity
+                              <Text
                                 style={[
-                                  styles.sizeSegmentBtn,
-                                  currentSize === 'small' && styles.sizeSegmentBtnActive,
+                                  styles.capCellSizeName,
+                                  isMedium && styles.capCellSizeNameMedium,
+                                  isLarge && styles.capCellSizeNameLarge,
                                 ]}
-                                onPress={() => handleSetDoorSize(doorNum, 'small')}
-                                activeOpacity={0.8}
                               >
-                                <Text
-                                  style={[
-                                    styles.sizeSegmentBtnText,
-                                    currentSize === 'small' && styles.sizeSegmentBtnTextActive,
-                                  ]}
-                                >
-                                  Small
-                                </Text>
-                              </TouchableOpacity>
+                                {isSmall ? 'Small' : isMedium ? 'Medium' : 'Large'}
+                              </Text>
+                            </TouchableOpacity>
+                          );
+                        })}
+                      </View>
 
-                              <TouchableOpacity
-                                style={[
-                                  styles.sizeSegmentBtn,
-                                  currentSize === 'medium' && styles.sizeSegmentBtnActive,
-                                ]}
-                                onPress={() => handleSetDoorSize(doorNum, 'medium')}
-                                activeOpacity={0.8}
-                              >
-                                <Text
-                                  style={[
-                                    styles.sizeSegmentBtnText,
-                                    currentSize === 'medium' && styles.sizeSegmentBtnTextActive,
-                                  ]}
-                                >
-                                  Medium
-                                </Text>
-                              </TouchableOpacity>
-
-                              <TouchableOpacity
-                                style={[
-                                  styles.sizeSegmentBtn,
-                                  currentSize === 'large' && styles.sizeSegmentBtnActive,
-                                ]}
-                                onPress={() => handleSetDoorSize(doorNum, 'large')}
-                                activeOpacity={0.8}
-                              >
-                                <Text
-                                  style={[
-                                    styles.sizeSegmentBtnText,
-                                    currentSize === 'large' && styles.sizeSegmentBtnTextActive,
-                                  ]}
-                                >
-                                  Large
-                                </Text>
-                              </TouchableOpacity>
-                            </View>
-                          </View>
-                        );
-                      })}
                     </View>
-
-                  </View>
-                )}
+                  );
+                })()}
 
                 {/* ----------------------------------------------------- */}
                 {/* TAB 3: RELAY DIAGNOSTICS                              */}
                 {/* ----------------------------------------------------- */}
                 {activeTab === 'relays' && (
                   <View style={styles.settingsGroup}>
-                    
+
                     {/* Technician Test Utility Bar */}
                     <View style={styles.relayUtilityBar}>
                       <View style={styles.relayUtilityLeft}>
-                        <Text style={styles.relaySectionTitle}>Door Solenoid Actuation Matrix</Text>
+                        <Text style={styles.relaySectionTitle}>SOLENOID RELAY MATRIX</Text>
                         <Text style={styles.relaySectionSub}>
-                          Click any door button below to pop lock or run a sequential cycle test.
+                          Tap any door to pop its lock or run a sequential cycle test.
                         </Text>
                       </View>
 
@@ -1064,70 +1071,42 @@ export function AdminSetupModal(props) {
                       </View>
                     )}
 
-                    {/* High-Tech Door Relay Matrix Cards */}
+                    {/* Clean 4-Column Tap-to-Pop Relay Grid */}
                     <View style={styles.relayMatrixGrid}>
                       {Array.from({ length: totalDoors }, (_, i) => i + 1).map((doorNum) => {
                         const isThisTesting = testingDoor === doorNum;
                         const doorSize = doorSizes[doorNum] || 'medium';
+                        const sizeTag = doorSize === 'small' ? 'S' : doorSize === 'large' ? 'L' : 'M';
+
                         return (
-                          <View
+                          <TouchableOpacity
                             key={doorNum}
                             style={[
-                              styles.relayCard,
-                              isThisTesting && styles.relayCardActive,
+                              styles.relayCell,
+                              isThisTesting && styles.relayCellActive,
                             ]}
+                            onPress={() => handleTestDoor(doorNum)}
+                            disabled={testingDoor !== null || isCycleTesting}
+                            activeOpacity={0.75}
                           >
-                            <View style={styles.relayCardHeader}>
-                              <View style={styles.relayDoorNumBadge}>
-                                <Text style={styles.relayDoorNumText}>
-                                  Door {doorNum < 10 ? `0${doorNum}` : doorNum}
-                                </Text>
-                              </View>
-                              <View
-                                style={[
-                                  styles.activeSizeBadge,
-                                  doorSize === 'small' && styles.activeSizeBadgeSmall,
-                                  doorSize === 'medium' && styles.activeSizeBadgeMedium,
-                                  doorSize === 'large' && styles.activeSizeBadgeLarge,
-                                ]}
-                              >
-                                <Text
-                                  style={[
-                                    styles.activeSizeBadgeText,
-                                    doorSize === 'small' && styles.activeSizeBadgeTextSmall,
-                                    doorSize === 'medium' && styles.activeSizeBadgeTextMedium,
-                                    doorSize === 'large' && styles.activeSizeBadgeTextLarge,
-                                  ]}
-                                >
-                                  {doorSize.toUpperCase()}
-                                </Text>
-                              </View>
+                            <View style={styles.relayCellTop}>
+                              <Text style={[styles.relayCellNum, isThisTesting && styles.relayCellNumActive]}>
+                                {doorNum < 10 ? `0${doorNum}` : doorNum}
+                              </Text>
+                              <Text style={[styles.relayCellSize, isThisTesting && styles.relayCellSizeActive]}>
+                                {sizeTag}
+                              </Text>
                             </View>
 
-                            <View style={styles.relayCardBody}>
-                              <Text style={styles.relayChannelLabel}>Channel: Relay 0x01-{doorNum}</Text>
-                              <Text style={styles.relayCmdHex}>CMD: 0x8A 0x01 {doorNum < 10 ? `0x0${doorNum}` : `0x${doorNum}`}</Text>
-                            </View>
-
-                            <TouchableOpacity
-                              style={[
-                                styles.popLockBtn,
-                                isThisTesting && styles.popLockBtnActive,
-                              ]}
-                              onPress={() => handleTestDoor(doorNum)}
-                              disabled={testingDoor !== null || isCycleTesting}
-                              activeOpacity={0.8}
-                            >
-                              {isThisTesting ? (
-                                <View style={styles.actuatingRow}>
-                                  <ActivityIndicator size="small" color={COLORS.white} />
-                                  <Text style={styles.popLockBtnTextActive}>Actuating...</Text>
-                                </View>
-                              ) : (
-                                <Text style={styles.popLockBtnText}>Pop Lock</Text>
-                              )}
-                            </TouchableOpacity>
-                          </View>
+                            {isThisTesting ? (
+                              <View style={styles.actuatingRow}>
+                                <ActivityIndicator size="small" color={COLORS.white} />
+                                <Text style={styles.relayCellActionActive}>Popping...</Text>
+                              </View>
+                            ) : (
+                              <Text style={styles.relayCellAction}>Pop Lock</Text>
+                            )}
+                          </TouchableOpacity>
                         );
                       })}
                     </View>
@@ -1140,14 +1119,15 @@ export function AdminSetupModal(props) {
                 {/* ----------------------------------------------------- */}
                 {activeTab === 'logs' && (
                   <View style={styles.settingsGroup}>
-                    
-                    {/* Log Filter and Actions Bar */}
+
+                    {/* Filter & Action Toolbar */}
                     <View style={styles.logsControlBar}>
                       <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.filterScroll}>
                         <View style={styles.filterGroup}>
                           <TouchableOpacity
                             style={[styles.filterChip, logFilter === 'ALL' && styles.filterChipActive]}
                             onPress={() => setLogFilter('ALL')}
+                            activeOpacity={0.8}
                           >
                             <Text style={[styles.filterChipText, logFilter === 'ALL' && styles.filterChipTextActive]}>
                               ALL ({systemLogs.length})
@@ -1157,6 +1137,7 @@ export function AdminSetupModal(props) {
                           <TouchableOpacity
                             style={[styles.filterChip, logFilter === 'ERROR' && styles.filterChipActive]}
                             onPress={() => setLogFilter('ERROR')}
+                            activeOpacity={0.8}
                           >
                             <Text style={[styles.filterChipText, logFilter === 'ERROR' && styles.filterChipTextActive]}>
                               ERRORS ({errorCount})
@@ -1166,6 +1147,7 @@ export function AdminSetupModal(props) {
                           <TouchableOpacity
                             style={[styles.filterChip, logFilter === 'HARDWARE' && styles.filterChipActive]}
                             onPress={() => setLogFilter('HARDWARE')}
+                            activeOpacity={0.8}
                           >
                             <Text style={[styles.filterChipText, logFilter === 'HARDWARE' && styles.filterChipTextActive]}>
                               HARDWARE ({hardwareCount})
@@ -1175,6 +1157,7 @@ export function AdminSetupModal(props) {
                           <TouchableOpacity
                             style={[styles.filterChip, logFilter === 'API' && styles.filterChipActive]}
                             onPress={() => setLogFilter('API')}
+                            activeOpacity={0.8}
                           >
                             <Text style={[styles.filterChipText, logFilter === 'API' && styles.filterChipTextActive]}>
                               API & CLOUD ({apiCount})
@@ -1184,6 +1167,7 @@ export function AdminSetupModal(props) {
                           <TouchableOpacity
                             style={[styles.filterChip, logFilter === 'SYSTEM' && styles.filterChipActive]}
                             onPress={() => setLogFilter('SYSTEM')}
+                            activeOpacity={0.8}
                           >
                             <Text style={[styles.filterChipText, logFilter === 'SYSTEM' && styles.filterChipTextActive]}>
                               SYSTEM ({systemCount})
@@ -1225,26 +1209,18 @@ export function AdminSetupModal(props) {
                       </View>
                     </View>
 
-                    {/* Dark High-Contrast Terminal / Console Window */}
+                    {/* Clean Structured Event Log Feed */}
                     <View style={styles.terminalContainer}>
-                      {/* Terminal Header */}
                       <View style={styles.terminalHeader}>
-                        <View style={styles.terminalDotsRow}>
-                          <View style={[styles.terminalDot, { backgroundColor: '#ef4444' }]} />
-                          <View style={[styles.terminalDot, { backgroundColor: '#f59e0b' }]} />
-                          <View style={[styles.terminalDot, { backgroundColor: '#10b981' }]} />
-                        </View>
-                        <Text style={styles.terminalTitle}>
-                          KIOSK TELEMETRY CONSOLE • /dev/ttyS3 & render-api
-                        </Text>
+                        <Text style={styles.terminalTitle}>SYSTEM & HARDWARE EVENT LOG</Text>
                         <View style={styles.terminalStatusBadge}>
+                          <View style={styles.terminalLiveDot} />
                           <Text style={styles.terminalStatusText}>
-                            LIVE BUFFER • {filteredLogs.length} EVENTS
+                            {filteredLogs.length} EVENTS
                           </Text>
                         </View>
                       </View>
 
-                      {/* Log Stream */}
                       <ScrollView style={styles.terminalStream} nestedScrollEnabled={true}>
                         {filteredLogs.length === 0 ? (
                           <View style={styles.emptyLogsView}>
@@ -1253,38 +1229,43 @@ export function AdminSetupModal(props) {
                             </Text>
                           </View>
                         ) : (
-                          filteredLogs.map((entry) => (
-                            <View key={entry.id} style={styles.logRow}>
-                              <Text style={styles.logTimestamp}>{entry.timestamp}</Text>
-                              
-                              <View
-                                style={[
-                                  styles.levelBadge,
-                                  entry.level === 'ERROR' && styles.levelBadgeError,
-                                  entry.level === 'WARN' && styles.levelBadgeWarn,
-                                  entry.level === 'HARDWARE' && styles.levelBadgeHardware,
-                                  entry.level === 'INFO' && styles.levelBadgeInfo,
-                                  entry.level === 'SUCCESS' && styles.levelBadgeSuccess,
-                                ]}
-                              >
-                                <Text
-                                  style={[
-                                    styles.levelBadgeText,
-                                    entry.level === 'ERROR' && styles.levelBadgeTextError,
-                                    entry.level === 'WARN' && styles.levelBadgeTextWarn,
-                                    entry.level === 'HARDWARE' && styles.levelBadgeTextHardware,
-                                    entry.level === 'INFO' && styles.levelBadgeTextInfo,
-                                    entry.level === 'SUCCESS' && styles.levelBadgeTextSuccess,
-                                  ]}
-                                >
-                                  {entry.level}
-                                </Text>
-                              </View>
+                          filteredLogs.map((entry, idx) => {
+                            const isLast = idx === filteredLogs.length - 1;
+                            return (
+                              <View key={entry.id} style={[styles.logRow, isLast && styles.logRowLast]}>
+                                <View style={styles.logRowMeta}>
+                                  <View
+                                    style={[
+                                      styles.levelBadge,
+                                      entry.level === 'ERROR' && styles.levelBadgeError,
+                                      entry.level === 'WARN' && styles.levelBadgeWarn,
+                                      entry.level === 'HARDWARE' && styles.levelBadgeHardware,
+                                      entry.level === 'INFO' && styles.levelBadgeInfo,
+                                      entry.level === 'SUCCESS' && styles.levelBadgeSuccess,
+                                    ]}
+                                  >
+                                    <Text
+                                      style={[
+                                        styles.levelBadgeText,
+                                        entry.level === 'ERROR' && styles.levelBadgeTextError,
+                                        entry.level === 'WARN' && styles.levelBadgeTextWarn,
+                                        entry.level === 'HARDWARE' && styles.levelBadgeTextHardware,
+                                        entry.level === 'INFO' && styles.levelBadgeTextInfo,
+                                        entry.level === 'SUCCESS' && styles.levelBadgeTextSuccess,
+                                      ]}
+                                    >
+                                      {entry.level}
+                                    </Text>
+                                  </View>
 
-                              <Text style={styles.logComponent}>[{entry.component}]</Text>
-                              <Text style={styles.logMessage}>{entry.message}</Text>
-                            </View>
-                          ))
+                                  <Text style={styles.logComponent}>{entry.component}</Text>
+                                  <Text style={styles.logTimestamp}>{entry.timestamp}</Text>
+                                </View>
+
+                                <Text style={styles.logMessage}>{entry.message}</Text>
+                              </View>
+                            );
+                          })
                         )}
                       </ScrollView>
                     </View>
@@ -1937,110 +1918,149 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     color: COLORS.slate900,
   },
-  doorCountRow: {
+  capTopBar: {
+    backgroundColor: COLORS.white,
+    borderWidth: 1,
+    borderColor: COLORS.slate200,
+    borderRadius: 4,
+    padding: 12,
+    gap: 8,
+  },
+  capTopHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 6,
+  },
+  capSectionLabel: {
+    fontFamily: FONT_FAMILY,
+    fontSize: 10,
+    fontWeight: '800',
+    color: COLORS.slate500,
+    letterSpacing: 0.6,
+  },
+  capSummaryInline: {
+    fontFamily: FONT_FAMILY,
+    fontSize: 11,
+    fontWeight: '700',
+    color: COLORS.slate700,
+  },
+  capCountRow: {
+    flexDirection: 'row',
+    gap: 6,
+  },
+  capCountBtn: {
+    flex: 1,
+    paddingVertical: 9,
+    borderRadius: 3,
+    backgroundColor: COLORS.slate50,
+    borderWidth: 1,
+    borderColor: COLORS.slate200,
+    alignItems: 'center',
+  },
+  capCountBtnActive: {
+    backgroundColor: COLORS.orange,
+    borderColor: COLORS.orange,
+  },
+  capCountText: {
+    fontFamily: FONT_FAMILY,
+    fontSize: 13,
+    fontWeight: '800',
+    color: COLORS.slate700,
+  },
+  capCountTextActive: {
+    color: COLORS.white,
+  },
+  capGridHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 6,
+    paddingHorizontal: 2,
+  },
+  capQuickRow: {
+    flexDirection: 'row',
+    gap: 4,
+  },
+  capQuickBtn: {
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 2,
+    backgroundColor: COLORS.white,
+    borderWidth: 1,
+    borderColor: COLORS.slate200,
+  },
+  capQuickBtnText: {
+    fontFamily: FONT_FAMILY,
+    fontSize: 10,
+    fontWeight: '700',
+    color: COLORS.slate700,
+  },
+  capMatrix: {
     flexDirection: 'row',
     flexWrap: 'wrap',
     gap: 8,
   },
-  doorCountPill: {
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    borderRadius: 8,
-    backgroundColor: COLORS.slate50,
+  capCell: {
+    flexBasis: '23%',
+    flexGrow: 1,
+    minWidth: 105,
+    backgroundColor: COLORS.white,
     borderWidth: 1,
     borderColor: COLORS.slate200,
+    borderRadius: 3,
+    padding: 10,
+    gap: 8,
   },
-  doorCountPillActive: {
-    backgroundColor: COLORS.orange,
-    borderColor: COLORS.orange,
+  capCellMedium: {
+    backgroundColor: COLORS.orangeSubtle,
+    borderColor: '#fdba74',
   },
-  doorCountPillText: {
+  capCellLarge: {
+    backgroundColor: COLORS.slate900,
+    borderColor: COLORS.slate900,
+  },
+  capCellTop: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  capCellNum: {
+    fontFamily: FONT_FAMILY,
+    fontSize: 15,
+    fontWeight: '800',
+    color: COLORS.slate900,
+  },
+  capCellNumLarge: {
+    color: COLORS.white,
+  },
+  capCellTag: {
+    fontFamily: FONT_FAMILY,
+    fontSize: 11,
+    fontWeight: '800',
+    color: COLORS.slate400,
+  },
+  capCellTagMedium: {
+    color: COLORS.orange,
+  },
+  capCellTagLarge: {
+    color: '#fdba74',
+  },
+  capCellSizeName: {
     fontFamily: FONT_FAMILY,
     fontSize: 12,
     fontWeight: '700',
     color: COLORS.slate600,
   },
-  doorCountPillTextActive: {
-    color: COLORS.white,
-  },
-  compartmentsGrid: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 10,
-    paddingTop: 4,
-  },
-  compartmentCard: {
-    flexBasis: '48%',
-    flexGrow: 1,
-    minWidth: 200,
-    backgroundColor: COLORS.white,
-    borderWidth: 1.5,
-    borderColor: COLORS.slate200,
-    borderRadius: 12,
-    padding: 10,
-    gap: 8,
-  },
-  compartmentCardTop: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-  },
-  compartmentDoorName: {
-    fontFamily: FONT_FAMILY,
-    fontSize: 13,
-    fontWeight: '800',
-    color: COLORS.slate900,
-  },
-  activeSizeBadge: {
-    paddingHorizontal: 7,
-    paddingVertical: 2,
-    borderRadius: 5,
-  },
-  activeSizeBadgeSmall: {
-    backgroundColor: '#eff6ff',
-  },
-  activeSizeBadgeMedium: {
-    backgroundColor: COLORS.orangeSubtle,
-  },
-  activeSizeBadgeLarge: {
-    backgroundColor: '#faf5ff',
-  },
-  activeSizeBadgeText: {
-    fontFamily: FONT_FAMILY,
-    fontSize: 9,
-    fontWeight: '800',
-  },
-  activeSizeBadgeTextSmall: {
-    color: '#1d4ed8',
-  },
-  activeSizeBadgeTextMedium: {
+  capCellSizeNameMedium: {
     color: COLORS.orange,
+    fontWeight: '800',
   },
-  activeSizeBadgeTextLarge: {
-    color: '#7e22ce',
-  },
-  sizeSegmentGroup: {
-    flexDirection: 'row',
-    backgroundColor: COLORS.slate100,
-    borderRadius: 8,
-    padding: 2,
-    gap: 3,
-  },
-  sizeSegmentBtn: {
-    flex: 1,
-    paddingVertical: 6,
-    borderRadius: 6,
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: 'transparent',
-  },
-  sizeSegmentBtnActive: {
-    backgroundColor: COLORS.orange,
-    shadowColor: COLORS.orange,
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.25,
-    shadowRadius: 2,
-    elevation: 2,
+  capCellSizeNameLarge: {
+    color: COLORS.slate200,
+    fontWeight: '800',
   },
   sizeSegmentBtnText: {
     fontFamily: FONT_FAMILY,
@@ -2057,46 +2077,52 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    paddingVertical: 4,
+    backgroundColor: COLORS.white,
+    borderWidth: 1,
+    borderColor: COLORS.slate200,
+    borderRadius: 4,
+    padding: 12,
+    gap: 10,
+    flexWrap: 'wrap',
   },
   relayUtilityLeft: {
     flex: 1,
+    minWidth: 180,
   },
   relaySectionTitle: {
     fontFamily: FONT_FAMILY,
-    fontSize: 13,
+    fontSize: 10,
     fontWeight: '800',
-    color: COLORS.slate900,
+    color: COLORS.slate500,
+    letterSpacing: 0.6,
   },
   relaySectionSub: {
     fontFamily: FONT_FAMILY,
     fontSize: 11,
-    color: COLORS.slate500,
-    marginTop: 1,
+    color: COLORS.slate600,
+    marginTop: 2,
   },
   relayUtilityRight: {
     flexDirection: 'row',
     gap: 8,
   },
   cycleTestBtn: {
-    backgroundColor: COLORS.white,
-    borderWidth: 1.5,
-    borderColor: COLORS.orange,
+    backgroundColor: COLORS.slate900,
     paddingHorizontal: 12,
-    paddingVertical: 7,
-    borderRadius: 8,
+    paddingVertical: 8,
+    borderRadius: 3,
   },
   cycleTestBtnText: {
     fontFamily: FONT_FAMILY,
     fontSize: 11,
     fontWeight: '800',
-    color: COLORS.orange,
+    color: COLORS.white,
   },
   cycleStopBtn: {
     backgroundColor: '#ef4444',
     paddingHorizontal: 12,
-    paddingVertical: 7,
-    borderRadius: 8,
+    paddingVertical: 8,
+    borderRadius: 3,
   },
   cycleStopBtnText: {
     fontFamily: FONT_FAMILY,
@@ -2112,12 +2138,12 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: COLORS.emeraldBorder,
     padding: 10,
-    borderRadius: 10,
+    borderRadius: 3,
   },
   statusBannerDot: {
     width: 6,
     height: 6,
-    borderRadius: 3,
+    borderRadius: 2,
     backgroundColor: COLORS.emerald,
   },
   statusBannerText: {
@@ -2126,81 +2152,66 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     color: COLORS.emeraldDark,
   },
-  // Relay Matrix Grid
+  // Relay Matrix Grid (4-Column Slate & Orange)
   relayMatrixGrid: {
     flexDirection: 'row',
     flexWrap: 'wrap',
-    gap: 10,
+    gap: 8,
   },
-  relayCard: {
-    flexBasis: '31%',
+  relayCell: {
+    flexBasis: '23%',
     flexGrow: 1,
-    minWidth: 160,
+    minWidth: 105,
     backgroundColor: COLORS.white,
-    borderWidth: 1.5,
+    borderWidth: 1,
     borderColor: COLORS.slate200,
-    borderRadius: 12,
+    borderRadius: 3,
     padding: 10,
     gap: 8,
   },
-  relayCardActive: {
+  relayCellActive: {
+    backgroundColor: COLORS.orange,
     borderColor: COLORS.orange,
-    backgroundColor: COLORS.orangeSubtle,
   },
-  relayCardHeader: {
+  relayCellTop: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
   },
-  relayDoorNumBadge: {
-    paddingHorizontal: 6,
-    paddingVertical: 2,
-    borderRadius: 4,
-    backgroundColor: COLORS.slate100,
-  },
-  relayDoorNumText: {
+  relayCellNum: {
     fontFamily: FONT_FAMILY,
-    fontSize: 12,
+    fontSize: 15,
     fontWeight: '800',
     color: COLORS.slate900,
   },
-  relayCardBody: {
-    gap: 2,
+  relayCellNumActive: {
+    color: COLORS.white,
   },
-  relayChannelLabel: {
+  relayCellSize: {
     fontFamily: FONT_FAMILY,
-    fontSize: 10,
-    fontWeight: '600',
-    color: COLORS.slate600,
-  },
-  relayCmdHex: {
-    fontFamily: MONO_FONT,
-    fontSize: 9,
+    fontSize: 11,
+    fontWeight: '800',
     color: COLORS.slate400,
   },
-  popLockBtn: {
-    height: 34,
-    backgroundColor: COLORS.white,
-    borderWidth: 1.5,
-    borderColor: COLORS.orange,
-    borderRadius: 8,
-    alignItems: 'center',
-    justifyContent: 'center',
+  relayCellSizeActive: {
+    color: COLORS.white,
   },
-  popLockBtnActive: {
-    backgroundColor: COLORS.orange,
-    borderColor: COLORS.orange,
+  relayCellAction: {
+    fontFamily: FONT_FAMILY,
+    fontSize: 12,
+    fontWeight: '800',
+    color: COLORS.orange,
+  },
+  relayCellActionActive: {
+    fontFamily: FONT_FAMILY,
+    fontSize: 12,
+    fontWeight: '800',
+    color: COLORS.white,
   },
   actuatingRow: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-  },
-  popLockBtnText: {
-    fontFamily: FONT_FAMILY,
-    fontSize: 11,
-    fontWeight: '800',
-    color: COLORS.orange,
   },
   popLockBtnTextActive: {
     fontFamily: FONT_FAMILY,
@@ -2210,20 +2221,25 @@ const styles = StyleSheet.create({
   },
   // Logs Control Bar
   logsControlBar: {
-    gap: 10,
+    backgroundColor: COLORS.white,
+    borderWidth: 1,
+    borderColor: COLORS.slate200,
+    borderRadius: 4,
+    padding: 10,
+    gap: 8,
   },
   filterScroll: {
     flexGrow: 0,
   },
   filterGroup: {
     flexDirection: 'row',
-    gap: 6,
+    gap: 5,
   },
   filterChip: {
     paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: 6,
-    backgroundColor: COLORS.slate100,
+    paddingVertical: 6,
+    borderRadius: 3,
+    backgroundColor: COLORS.slate50,
     borderWidth: 1,
     borderColor: COLORS.slate200,
   },
@@ -2242,15 +2258,18 @@ const styles = StyleSheet.create({
   },
   logActionsRow: {
     flexDirection: 'row',
-    gap: 8,
+    gap: 6,
+    paddingTop: 6,
+    borderTopWidth: 1,
+    borderTopColor: COLORS.slate100,
   },
   logActionBtn: {
     paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: 6,
+    paddingVertical: 6,
+    borderRadius: 3,
     backgroundColor: COLORS.slate50,
     borderWidth: 1,
-    borderColor: COLORS.slate300,
+    borderColor: COLORS.slate200,
   },
   logActionBtnText: {
     fontFamily: FONT_FAMILY,
@@ -2258,139 +2277,148 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     color: COLORS.slate700,
   },
-  // Terminal Container
+  // Clean Structured Event Log Feed
   terminalContainer: {
-    backgroundColor: '#090d16',
-    borderRadius: 12,
+    backgroundColor: COLORS.white,
+    borderRadius: 4,
     borderWidth: 1,
-    borderColor: '#1e293b',
+    borderColor: COLORS.slate200,
     overflow: 'hidden',
-    height: 340,
+    height: 330,
     flexDirection: 'column',
   },
   terminalHeader: {
-    height: 34,
-    backgroundColor: '#0f172a',
+    height: 36,
+    backgroundColor: COLORS.slate50,
     borderBottomWidth: 1,
-    borderBottomColor: '#1e293b',
+    borderBottomColor: COLORS.slate200,
     paddingHorizontal: 12,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
   },
-  terminalDotsRow: {
-    flexDirection: 'row',
-    gap: 6,
-  },
-  terminalDot: {
-    width: 8,
-    height: 8,
-    borderRadius: 4,
-  },
   terminalTitle: {
-    fontFamily: MONO_FONT,
+    fontFamily: FONT_FAMILY,
     fontSize: 10,
-    fontWeight: '700',
-    color: '#94a3b8',
+    fontWeight: '800',
+    color: COLORS.slate500,
+    letterSpacing: 0.5,
   },
   terminalStatusBadge: {
-    backgroundColor: 'rgba(56, 189, 248, 0.1)',
-    paddingHorizontal: 6,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: COLORS.white,
+    borderWidth: 1,
+    borderColor: COLORS.slate200,
+    paddingHorizontal: 7,
     paddingVertical: 2,
-    borderRadius: 4,
+    borderRadius: 2,
+  },
+  terminalLiveDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 2,
+    backgroundColor: COLORS.emerald,
   },
   terminalStatusText: {
-    fontFamily: MONO_FONT,
+    fontFamily: FONT_FAMILY,
     fontSize: 9,
     fontWeight: '800',
-    color: '#38bdf8',
+    color: COLORS.slate700,
   },
   terminalStream: {
     flex: 1,
-    padding: 12,
   },
   emptyLogsView: {
-    padding: 24,
+    padding: 28,
     alignItems: 'center',
     justifyContent: 'center',
   },
   emptyLogsText: {
-    fontFamily: MONO_FONT,
-    fontSize: 11,
-    color: '#64748b',
+    fontFamily: FONT_FAMILY,
+    fontSize: 12,
+    color: COLORS.slate400,
   },
   logRow: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: 8,
-    paddingVertical: 4,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
     borderBottomWidth: 1,
-    borderBottomColor: 'rgba(255, 255, 255, 0.03)',
+    borderBottomColor: COLORS.slate100,
+    gap: 4,
+  },
+  logRowLast: {
+    borderBottomWidth: 0,
+  },
+  logRowMeta: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
   },
   logTimestamp: {
-    fontFamily: MONO_FONT,
+    fontFamily: FONT_FAMILY,
     fontSize: 10,
-    color: '#64748b',
-    width: 140,
+    color: COLORS.slate400,
+    marginLeft: 'auto',
   },
   levelBadge: {
-    paddingHorizontal: 5,
-    paddingVertical: 1,
-    borderRadius: 4,
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 2,
     borderWidth: 1,
   },
   levelBadgeError: {
-    backgroundColor: '#450a0a',
-    borderColor: '#991b1b',
+    backgroundColor: '#fef2f2',
+    borderColor: '#fecaca',
   },
   levelBadgeWarn: {
-    backgroundColor: '#451a03',
-    borderColor: '#92400e',
+    backgroundColor: '#fffbeb',
+    borderColor: '#fde68a',
   },
   levelBadgeHardware: {
-    backgroundColor: '#431407',
-    borderColor: '#9a3412',
+    backgroundColor: COLORS.orangeSubtle,
+    borderColor: '#fed7aa',
   },
   levelBadgeInfo: {
-    backgroundColor: '#082f49',
-    borderColor: '#0369a1',
+    backgroundColor: '#eff6ff',
+    borderColor: '#bfdbfe',
   },
   levelBadgeSuccess: {
-    backgroundColor: '#022c22',
-    borderColor: '#065f46',
+    backgroundColor: COLORS.emeraldSubtle,
+    borderColor: COLORS.emeraldBorder,
   },
   levelBadgeText: {
-    fontFamily: MONO_FONT,
+    fontFamily: FONT_FAMILY,
     fontSize: 9,
     fontWeight: '800',
   },
   levelBadgeTextError: {
-    color: '#f87171',
+    color: '#dc2626',
   },
   levelBadgeTextWarn: {
-    color: '#fbbf24',
+    color: '#d97706',
   },
   levelBadgeTextHardware: {
-    color: '#fb923c',
+    color: COLORS.orange,
   },
   levelBadgeTextInfo: {
-    color: '#38bdf8',
+    color: '#2563eb',
   },
   levelBadgeTextSuccess: {
-    color: '#34d399',
+    color: COLORS.emeraldDark,
   },
   logComponent: {
-    fontFamily: MONO_FONT,
+    fontFamily: FONT_FAMILY,
     fontSize: 10,
-    fontWeight: '700',
-    color: '#94a3b8',
+    fontWeight: '800',
+    color: COLORS.slate700,
   },
   logMessage: {
-    fontFamily: MONO_FONT,
-    fontSize: 10,
-    color: '#f1f5f9',
-    flex: 1,
-    lineHeight: 14,
+    fontFamily: FONT_FAMILY,
+    fontSize: 12,
+    fontWeight: '500',
+    color: COLORS.slate800,
+    lineHeight: 17,
   },
   bottomBar: {
     paddingHorizontal: 22,

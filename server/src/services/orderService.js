@@ -181,11 +181,13 @@ export async function verifyClaimPin(pin) {
   const sql = `
     SELECT
       o.*,
+      s.name AS station_name,
       c.name AS customer_name,
       c.phone AS customer_phone,
       p.service_tier AS service_tier,
       p.service_size AS service_size
     FROM orders o
+    LEFT JOIN locker_stations s ON s.id = o.station_id
     LEFT JOIN customers c ON c.id = o.customer_id
     LEFT JOIN order_preferences p ON p.id = o.preference_id
     WHERE o.claim_pin = $1 AND o.status = 'ready_for_pickup'
@@ -310,6 +312,7 @@ export async function getOrderById(orderId) {
   const sql = `
     SELECT
       o.*,
+      s.name AS station_name,
       c.name AS customer_name,
       c.phone AS customer_phone,
       c.email AS customer_email,
@@ -318,6 +321,7 @@ export async function getOrderById(orderId) {
       p.temperature AS temperature,
       p.special_instructions AS special_instructions
     FROM orders o
+    LEFT JOIN locker_stations s ON s.id = o.station_id
     LEFT JOIN customers c ON c.id = o.customer_id
     LEFT JOIN order_preferences p ON p.id = o.preference_id
     WHERE o.id = $1
@@ -345,6 +349,7 @@ export async function listOrders(statusFilter, operatorId) {
   let sql = `
     SELECT
       o.*,
+      s.name AS station_name,
       c.name AS customer_name,
       c.phone AS customer_phone,
       c.email AS customer_email,
