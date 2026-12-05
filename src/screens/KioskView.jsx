@@ -10,7 +10,7 @@ import { PickupPaymentModal } from './PickupPaymentModal';
 import { AdminSetupModal } from './AdminSetupModal';
 import { IncomingPairingModal } from './IncomingPairingModal';
 import { openLockerDoor } from '../native/LockerBridge';
-import { submitDropoffOrder, fetchStationAvailability, pollPairingStatus, confirmPairingHandshake } from '../services/api';
+import { submitDropoffOrder, fetchStationAvailability, pollPairingStatus, confirmPairingHandshake, pollRemoteCommands } from '../services/api';
 import {
   loadMachineConfig,
   saveMachineConfig,
@@ -111,6 +111,21 @@ export function KioskView() {
               totalDoors: res.totalDoors || res.total_compartments || 4,
               operatorName: res.operatorName || 'Operator',
             });
+          }
+        }
+
+        // 3. Poll and execute any remote door-open commands via the native SDK bridge
+        const remoteCmds = await pollRemoteCommands(activeTerminalId);
+        if (isMounted && Array.isArray(remoteCmds) && remoteCmds.length > 0) {
+          for (let i = 0; i < remoteCmds.length; i += 1) {
+            const boxNum = parseInt(remoteCmds[i].box_number, 10);
+            if (!Number.isNaN(boxNum) && boxNum > 0) {
+              try {
+                await openLockerDoor(1, boxNum);
+              } catch (openErr) {
+                console.error('[KioskView] Remote openLockerDoor failed:', openErr);
+              }
+            }
           }
         }
       } catch (err) {

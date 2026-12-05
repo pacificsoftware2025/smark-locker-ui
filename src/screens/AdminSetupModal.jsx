@@ -1335,7 +1335,7 @@ const styles = StyleSheet.create({
     maxWidth: 920,
     height: 640,
     backgroundColor: COLORS.white,
-    borderRadius: 20,
+    borderRadius: 8,
     overflow: 'hidden',
     shadowColor: '#000',
     shadowOffset: { width: 0, height: 10 },
@@ -1347,7 +1347,7 @@ const styles = StyleSheet.create({
   cardMobile: {
     height: '95%',
     maxHeight: '95%',
-    borderRadius: 16,
+    borderRadius: 6,
   },
   cardAuth: {
     maxWidth: 480,
@@ -1395,7 +1395,7 @@ const styles = StyleSheet.create({
   closeBtn: {
     width: 34,
     height: 34,
-    borderRadius: 17,
+    borderRadius: 6,
     backgroundColor: COLORS.slate100,
     alignItems: 'center',
     justifyContent: 'center',
@@ -1431,7 +1431,7 @@ const styles = StyleSheet.create({
     borderColor: 'rgba(234, 88, 12, 0.35)',
     paddingHorizontal: 10,
     paddingVertical: 4,
-    borderRadius: 20,
+    borderRadius: 8,
     alignSelf: 'flex-start',
   },
   securityPulseDot: {
@@ -1466,7 +1466,7 @@ const styles = StyleSheet.create({
   },
   authTelemetryBox: {
     backgroundColor: '#0f172a',
-    borderRadius: 12,
+    borderRadius: 6,
     borderWidth: 1,
     borderColor: '#1e293b',
     padding: 14,
@@ -1496,7 +1496,7 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: 'rgba(255, 255, 255, 0.06)',
     padding: 10,
-    borderRadius: 8,
+    borderRadius: 4,
   },
   authNoticeText: {
     fontFamily: FONT_FAMILY,
@@ -1560,7 +1560,7 @@ const styles = StyleSheet.create({
   pinSlot: {
     width: 40,
     height: 44,
-    borderRadius: 10,
+    borderRadius: 4,
     backgroundColor: COLORS.slate50,
     borderWidth: 1.5,
     borderColor: COLORS.slate200,
@@ -1591,7 +1591,7 @@ const styles = StyleSheet.create({
   keypadBtn: {
     width: 76,
     height: 44,
-    borderRadius: 10,
+    borderRadius: 4,
     backgroundColor: COLORS.slate50,
     borderWidth: 1,
     borderColor: COLORS.slate200,
@@ -1624,7 +1624,7 @@ const styles = StyleSheet.create({
     width: 252,
     height: 44,
     backgroundColor: COLORS.orange,
-    borderRadius: 10,
+    borderRadius: 4,
     alignItems: 'center',
     justifyContent: 'center',
     marginTop: 8,
@@ -1661,7 +1661,7 @@ const styles = StyleSheet.create({
   mobileNavItem: {
     paddingVertical: 7,
     paddingHorizontal: 13,
-    borderRadius: 10,
+    borderRadius: 4,
     backgroundColor: COLORS.slate100,
     borderWidth: 1,
     borderColor: COLORS.slate200,
@@ -1695,7 +1695,7 @@ const styles = StyleSheet.create({
   navItem: {
     paddingVertical: 11,
     paddingHorizontal: 12,
-    borderRadius: 10,
+    borderRadius: 4,
   },
   navItemActive: {
     backgroundColor: COLORS.orangeSubtle,
@@ -1721,7 +1721,7 @@ const styles = StyleSheet.create({
     backgroundColor: '#ef4444',
     paddingHorizontal: 6,
     paddingVertical: 1,
-    borderRadius: 10,
+    borderRadius: 4,
   },
   navErrorBadgeText: {
     fontFamily: FONT_FAMILY,
@@ -1732,7 +1732,7 @@ const styles = StyleSheet.create({
   sessionCard: {
     padding: 12,
     backgroundColor: COLORS.slate50,
-    borderRadius: 10,
+    borderRadius: 4,
     borderWidth: 1,
     borderColor: COLORS.slate100,
   },
@@ -1805,7 +1805,7 @@ const styles = StyleSheet.create({
     backgroundColor: COLORS.white,
     borderWidth: 1.5,
     borderColor: COLORS.slate900,
-    borderRadius: 10,
+    borderRadius: 4,
     paddingHorizontal: 14,
     fontSize: 15,
     fontWeight: '800',
@@ -1819,7 +1819,7 @@ const styles = StyleSheet.create({
   idGenerateBtn: {
     backgroundColor: COLORS.orange,
     paddingHorizontal: 16,
-    borderRadius: 10,
+    borderRadius: 4,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -1846,7 +1846,7 @@ const styles = StyleSheet.create({
     borderColor: 'rgba(34, 197, 94, 0.3)',
     paddingHorizontal: 8,
     paddingVertical: 2,
-    borderRadius: 12,
+    borderRadius: 6,
   },
   boundDotGreen: {
     width: 6,
@@ -1868,7 +1868,7 @@ const styles = StyleSheet.create({
     backgroundColor: '#f0fdf4',
     borderWidth: 1.5,
     borderColor: '#bbf7d0',
-    borderRadius: 10,
+    borderRadius: 4,
     paddingHorizontal: 14,
     paddingVertical: 10,
     marginTop: 8,
@@ -1876,7 +1876,7 @@ const styles = StyleSheet.create({
   boundOperatorIconWrap: {
     width: 20,
     height: 20,
-    borderRadius: 10,
+    borderRadius: 4,
     backgroundColor: '#dcfce7',
     alignItems: 'center',
     justifyContent: 'center',
@@ -1912,7 +1912,7 @@ const styles = StyleSheet.create({
     backgroundColor: COLORS.white,
     borderWidth: 1.5,
     borderColor: COLORS.slate200,
-    borderRadius: 10,
+    borderRadius: 4,
     paddingHorizontal: 14,
     fontSize: 13,
     fontWeight: '600',
@@ -2434,7 +2434,7 @@ const styles = StyleSheet.create({
   primarySubmitBtn: {
     width: '100%',
     height: 48,
-    borderRadius: 12,
+    borderRadius: 6,
     backgroundColor: COLORS.orange,
     alignItems: 'center',
     justifyContent: 'center',

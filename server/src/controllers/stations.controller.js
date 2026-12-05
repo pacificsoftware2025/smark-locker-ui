@@ -256,3 +256,41 @@ export async function handleSyncSettings(req, res, next) {
     next(err);
   }
 }
+
+// POST /api/stations/:stationId/remote-open
+export async function handleRemoteOpenDoor(req, res, next) {
+  try {
+    const { stationId } = req.params;
+    const { boxNumber, orderId } = req.body || {};
+
+    if (!stationId || !boxNumber) {
+      return res.status(400).json({
+        success: false,
+        message: 'stationId and boxNumber are required.',
+      });
+    }
+
+    const command = await lockerService.enqueueRemoteOpenDoor(stationId, boxNumber, orderId);
+    return res.status(201).json({
+      success: true,
+      message: `Unlock command queued for Box #${command.box_number}.`,
+      command,
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
+// GET /api/stations/:stationId/remote-commands
+export async function handlePollRemoteCommands(req, res, next) {
+  try {
+    const { stationId } = req.params;
+    const commands = await lockerService.consumePendingOpenDoors(stationId);
+    return res.status(200).json({
+      success: true,
+      commands,
+    });
+  } catch (err) {
+    next(err);
+  }
+}

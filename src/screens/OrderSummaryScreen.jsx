@@ -237,7 +237,7 @@ const styles = StyleSheet.create({
   cancelBtn: {
     paddingHorizontal: 12,
     paddingVertical: 6,
-    borderRadius: 8,
+    borderRadius: 4,
     backgroundColor: '#f1f5f9',
   },
   cancelBtnText: {
@@ -279,7 +279,7 @@ const styles = StyleSheet.create({
   // Cards
   card: {
     backgroundColor: '#ffffff',
-    borderRadius: 16,
+    borderRadius: 6,
     padding: 18,
     borderWidth: 1,
     borderColor: '#e2e8f0',
@@ -310,7 +310,7 @@ const styles = StyleSheet.create({
     backgroundColor: '#fff7ed',
     paddingHorizontal: 10,
     paddingVertical: 4,
-    borderRadius: 20,
+    borderRadius: 8,
     borderWidth: 1,
     borderColor: '#ffedd5',
   },
@@ -369,7 +369,7 @@ const styles = StyleSheet.create({
   // Notice card
   noticeCard: {
     backgroundColor: '#eff6ff',
-    borderRadius: 14,
+    borderRadius: 6,
     padding: 16,
     borderWidth: 1,
     borderColor: '#bfdbfe',
@@ -415,7 +415,7 @@ const styles = StyleSheet.create({
   },
   confirmBtn: {
     backgroundColor: COLORS.orange,
-    borderRadius: 14,
+    borderRadius: 6,
     minHeight: 56,
     alignItems: 'center',
     justifyContent: 'center',

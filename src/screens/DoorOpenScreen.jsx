@@ -225,7 +225,7 @@ const styles = StyleSheet.create({
     backgroundColor: COLORS.slate100,
     paddingHorizontal: 12,
     paddingVertical: 6,
-    borderRadius: 9999,
+    borderRadius: 4,
   },
   timerText: {
     fontFamily: FONTS.family,
@@ -242,7 +242,7 @@ const styles = StyleSheet.create({
   doorBadge: {
     width: 92,
     height: 92,
-    borderRadius: 26,
+    borderRadius: 8,
     backgroundColor: COLORS.orangeSubtle,
     borderWidth: 2,
     borderColor: COLORS.orange,
@@ -281,7 +281,7 @@ const styles = StyleSheet.create({
   stepsBox: {
     width: '100%',
     backgroundColor: COLORS.slate50,
-    borderRadius: 18,
+    borderRadius: 6,
     paddingVertical: 16,
     paddingHorizontal: 18,
     borderWidth: 1,
@@ -296,7 +296,7 @@ const styles = StyleSheet.create({
   stepNum: {
     width: 24,
     height: 24,
-    borderRadius: 12,
+    borderRadius: 6,
     backgroundColor: COLORS.orange,
     alignItems: 'center',
     justifyContent: 'center',
@@ -332,7 +332,7 @@ const styles = StyleSheet.create({
     borderColor: COLORS.emerald,
     paddingHorizontal: 14,
     paddingVertical: 6,
-    borderRadius: 9999,
+    borderRadius: 4,
     marginBottom: 14,
   },
   qrBadgeText: {
@@ -373,7 +373,7 @@ const styles = StyleSheet.create({
   },
   doneBtn: {
     minHeight: 56,
-    borderRadius: 16,
+    borderRadius: 6,
     backgroundColor: COLORS.orange,
     flexDirection: 'row',
     alignItems: 'center',
@@ -394,7 +394,7 @@ const styles = StyleSheet.create({
   arrowCircle: {
     width: 26,
     height: 26,
-    borderRadius: 13,
+    borderRadius: 6,
     backgroundColor: 'rgba(255, 255, 255, 0.24)',
     alignItems: 'center',
     justifyContent: 'center',

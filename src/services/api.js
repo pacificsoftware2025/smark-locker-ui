@@ -347,6 +347,34 @@ export async function pollPairingStatus(stationId) {
 }
 
 /**
+ * Polls pending remote door-open commands queued by Rider/Operator apps.
+ * @param {string} stationId Machine ID
+ */
+export async function pollRemoteCommands(stationId) {
+  if (!stationId || stationId === 'SETUP REQUIRED') {
+    return [];
+  }
+
+  const url = `${ENV.apiBaseUrl}/stations/${encodeURIComponent(stationId)}/remote-commands`;
+  try {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 6000);
+    const response = await fetch(url, { signal: controller.signal });
+    clearTimeout(timeoutId);
+
+    if (response.ok) {
+      const result = await response.json();
+      if (result && result.success && Array.isArray(result.commands)) {
+        return result.commands;
+      }
+    }
+  } catch (err) {
+    // Quiet fail on network hiccups during polling
+  }
+  return [];
+}
+
+/**
  * Confirms pairing handshake when technician approves on-screen dialog.
  * @param {string} stationId Machine ID
  * @param {string} pairingCode 6-digit verification code

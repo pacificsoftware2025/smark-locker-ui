@@ -476,7 +476,7 @@ const styles = StyleSheet.create({
     gap: 5,
     paddingHorizontal: 8,
     paddingVertical: 4,
-    borderRadius: 14,
+    borderRadius: 6,
     backgroundColor: '#f8fafc',
     borderWidth: 1,
     borderColor: '#e2e8f0',
@@ -500,7 +500,7 @@ const styles = StyleSheet.create({
   infoBtn: {
     width: 28,
     height: 28,
-    borderRadius: 14,
+    borderRadius: 6,
     borderWidth: 1,
     borderColor: '#cbd5e1',
     backgroundColor: '#ffffff',
@@ -557,7 +557,7 @@ const styles = StyleSheet.create({
   actionCard: {
     flex: 1,
     minHeight: 180,
-    borderRadius: 22,
+    borderRadius: 8,
     padding: 20,
     justifyContent: 'space-between',
     position: 'relative',
@@ -571,7 +571,7 @@ const styles = StyleSheet.create({
   actionCardCompact: {
     padding: 14,
     minHeight: 160,
-    borderRadius: 18,
+    borderRadius: 6,
   },
   dropoffCard: {
     backgroundColor: '#ea580c', // Safety Orange
@@ -602,7 +602,7 @@ const styles = StyleSheet.create({
   cardIconBox: {
     width: 40,
     height: 40,
-    borderRadius: 12,
+    borderRadius: 6,
     backgroundColor: 'rgba(255, 255, 255, 0.2)',
     alignItems: 'center',
     justifyContent: 'center',
@@ -701,7 +701,7 @@ const styles = StyleSheet.create({
   circleArrowBtn: {
     width: 32,
     height: 32,
-    borderRadius: 16,
+    borderRadius: 6,
     backgroundColor: 'rgba(255, 255, 255, 0.25)',
     alignItems: 'center',
     justifyContent: 'center',
@@ -755,7 +755,7 @@ const styles = StyleSheet.create({
   stepCard: {
     flex: 1,
     backgroundColor: '#ffffff',
-    borderRadius: 18,
+    borderRadius: 6,
     borderWidth: 1,
     borderColor: '#e2e8f0',
     overflow: 'hidden',

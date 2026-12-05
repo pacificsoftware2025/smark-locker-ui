@@ -77,7 +77,7 @@ const styles = StyleSheet.create({
   frame: {
     padding: 14,
     backgroundColor: COLORS.white,
-    borderRadius: 18,
+    borderRadius: 6,
     borderWidth: 1.5,
     borderColor: COLORS.slate200,
     alignItems: 'center',

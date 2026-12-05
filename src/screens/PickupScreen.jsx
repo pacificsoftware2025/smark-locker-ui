@@ -240,7 +240,7 @@ const styles = StyleSheet.create({
     backgroundColor: COLORS.slate100,
     borderWidth: 1,
     borderColor: COLORS.slate200,
-    borderRadius: 12,
+    borderRadius: 6,
   },
   backBtnArrow: {
     fontSize: 16,
@@ -260,7 +260,7 @@ const styles = StyleSheet.create({
     borderColor: COLORS.slate200,
     paddingHorizontal: 12,
     paddingVertical: 6,
-    borderRadius: 9999,
+    borderRadius: 4,
   },
   headerBadgeText: {
     fontFamily: FONTS.family,
@@ -301,7 +301,7 @@ const styles = StyleSheet.create({
     borderColor: COLORS.orangeBorder,
     paddingHorizontal: 14,
     paddingVertical: 8,
-    borderRadius: 12,
+    borderRadius: 6,
     gap: 8,
     width: '100%',
     maxWidth: 320,
@@ -327,7 +327,7 @@ const styles = StyleSheet.create({
   pinDigitBox: {
     width: 46,
     height: 56,
-    borderRadius: 14,
+    borderRadius: 6,
     borderWidth: 2,
     borderColor: COLORS.slate200,
     backgroundColor: COLORS.slate50,
@@ -355,7 +355,7 @@ const styles = StyleSheet.create({
   numpadKey: {
     width: '30%',
     minHeight: 58, // Touch target >= 44px
-    borderRadius: 16,
+    borderRadius: 6,
     backgroundColor: COLORS.white,
     borderWidth: 1.5,
     borderColor: COLORS.slate200,
@@ -391,7 +391,7 @@ const styles = StyleSheet.create({
   },
   claimBtn: {
     minHeight: 58,
-    borderRadius: 18,
+    borderRadius: 6,
     backgroundColor: COLORS.orange,
     borderWidth: 1,
     borderColor: COLORS.orangeHover,

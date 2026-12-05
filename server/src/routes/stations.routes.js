@@ -25,4 +25,8 @@ router.get('/:id/compartments', stationsController.handleGetCompartments);
 router.patch('/:stationId/compartments/:boxNumber/status', stationsController.handleUpdateCompartmentStatus);
 router.post('/:stationId/compartments/:boxNumber/status', stationsController.handleUpdateCompartmentStatus);
 
+// Remote door open command queue (Rider / Operator -> Kiosk SDK)
+router.post('/:stationId/remote-open', stationsController.handleRemoteOpenDoor);
+router.get('/:stationId/remote-commands', stationsController.handlePollRemoteCommands);
+
 export default router;

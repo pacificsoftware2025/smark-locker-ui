@@ -513,3 +513,60 @@ export async function getAllLockerStations(operatorId) {
   }
   return [];
 }
+
+let remoteCmdTableEnsured = false;
+
+async function ensureRemoteCommandsTable() {
+  if (remoteCmdTableEnsured) return;
+  await query(`
+    CREATE TABLE IF NOT EXISTS locker_remote_commands (
+      id SERIAL PRIMARY KEY,
+      station_id VARCHAR(50) NOT NULL,
+      box_number VARCHAR(10) NOT NULL,
+      order_id VARCHAR(50),
+      status VARCHAR(20) DEFAULT 'PENDING',
+      created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+    );
+  `);
+  remoteCmdTableEnsured = true;
+}
+
+// Queues a remote door-open command for the physical kiosk terminal to execute via LockerModule.openBox
+export async function enqueueRemoteOpenDoor(stationId, boxNumber, orderId) {
+  const normStationId = String(stationId || '').trim().toUpperCase();
+  const normBox = String(boxNumber || '').trim().padStart(2, '0');
+  if (!normStationId || !normBox) {
+    throw new Error('stationId and boxNumber are required.');
+  }
+
+  await ensureRemoteCommandsTable();
+  const res = await query(
+    `INSERT INTO locker_remote_commands (station_id, box_number, order_id, status)
+     VALUES ($1, $2, $3, 'PENDING')
+     RETURNING id, station_id, box_number, order_id, status, created_at;`,
+    [normStationId, normBox, orderId || null]
+  );
+  return res.rows[0];
+}
+
+// Atomically fetches and marks pending remote open commands as DISPATCHED for a kiosk station
+export async function consumePendingOpenDoors(stationId) {
+  const normStationId = String(stationId || '').trim().toUpperCase();
+  if (!normStationId) return [];
+
+  await ensureRemoteCommandsTable();
+  const res = await query(
+    `UPDATE locker_remote_commands
+     SET status = 'DISPATCHED'
+     WHERE id IN (
+       SELECT id FROM locker_remote_commands
+       WHERE UPPER(station_id) = $1
+         AND status = 'PENDING'
+         AND created_at >= NOW() - INTERVAL '5 minutes'
+       ORDER BY id ASC
+     )
+     RETURNING id, station_id, box_number, order_id, created_at;`,
+    [normStationId]
+  );
+  return res.rows || [];
+}

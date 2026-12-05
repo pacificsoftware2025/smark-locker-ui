@@ -469,7 +469,7 @@ const styles = StyleSheet.create({
     backgroundColor: COLORS.slate100,
     borderWidth: 1,
     borderColor: COLORS.slate200,
-    borderRadius: 12,
+    borderRadius: 6,
   },
   backBtnArrow: {
     fontSize: 16,
@@ -489,7 +489,7 @@ const styles = StyleSheet.create({
     borderColor: COLORS.slate200,
     paddingHorizontal: 12,
     paddingVertical: 6,
-    borderRadius: 9999,
+    borderRadius: 4,
   },
   stepBadgeText: {
     fontFamily: FONT_FAMILY,
@@ -530,7 +530,7 @@ const styles = StyleSheet.create({
     borderColor: COLORS.orangeBorder,
     paddingHorizontal: 14,
     paddingVertical: 10,
-    borderRadius: 12,
+    borderRadius: 6,
     gap: 8,
   },
   alertDot: {
@@ -563,7 +563,7 @@ const styles = StyleSheet.create({
     backgroundColor: COLORS.white,
     borderWidth: 2,
     borderColor: COLORS.slate200,
-    borderRadius: 16,
+    borderRadius: 6,
     paddingHorizontal: 14,
   },
   fieldBoxWarning: {
@@ -621,7 +621,7 @@ const styles = StyleSheet.create({
   cancelBtn: {
     flex: 1,
     minHeight: 56,
-    borderRadius: 16,
+    borderRadius: 6,
     backgroundColor: COLORS.slate100,
     borderWidth: 1,
     borderColor: COLORS.slate200,
@@ -637,7 +637,7 @@ const styles = StyleSheet.create({
   nextBtn: {
     flex: 2,
     minHeight: 56,
-    borderRadius: 16,
+    borderRadius: 6,
     backgroundColor: '#ea580c', // Exact Image 1 Drop Off Safety Orange
     borderWidth: 0,
     flexDirection: 'row',
@@ -660,7 +660,7 @@ const styles = StyleSheet.create({
   nextBtnArrowCircle: {
     width: 28,
     height: 28,
-    borderRadius: 14,
+    borderRadius: 6,
     backgroundColor: 'rgba(255, 255, 255, 0.25)', // Circular arrow badge matching Image 1
     alignItems: 'center',
     justifyContent: 'center',
@@ -690,7 +690,7 @@ const styles = StyleSheet.create({
     backgroundColor: '#0f172a',
     paddingHorizontal: 14,
     paddingVertical: 10,
-    borderRadius: 12,
+    borderRadius: 6,
     gap: 10,
     shadowColor: '#000000',
     shadowOffset: { width: 0, height: 6 },
@@ -701,7 +701,7 @@ const styles = StyleSheet.create({
   tooltipIconBadge: {
     width: 20,
     height: 20,
-    borderRadius: 10,
+    borderRadius: 4,
     backgroundColor: '#ea580c',
     alignItems: 'center',
     justifyContent: 'center',
@@ -737,7 +737,7 @@ const styles = StyleSheet.create({
     gap: 12,
     paddingVertical: 12,
     paddingHorizontal: 14,
-    borderRadius: 14,
+    borderRadius: 6,
     borderWidth: 1.5,
     borderColor: COLORS.slate200,
     backgroundColor: COLORS.slate50,
@@ -802,7 +802,7 @@ const styles = StyleSheet.create({
     maxWidth: 420,
     maxHeight: '80%',
     backgroundColor: COLORS.white,
-    borderRadius: 20,
+    borderRadius: 8,
     padding: 24,
     shadowColor: '#000000',
     shadowOffset: { width: 0, height: 10 },
@@ -828,7 +828,7 @@ const styles = StyleSheet.create({
   modalCloseBtn: {
     width: 36,
     height: 36,
-    borderRadius: 18,
+    borderRadius: 6,
     backgroundColor: COLORS.slate100,
     alignItems: 'center',
     justifyContent: 'center',
@@ -848,7 +848,7 @@ const styles = StyleSheet.create({
     borderColor: COLORS.orangeBorder,
     paddingHorizontal: 10,
     paddingVertical: 4,
-    borderRadius: 8,
+    borderRadius: 4,
     marginBottom: 12,
   },
   modalNoticeBadgeText: {
@@ -882,7 +882,7 @@ const styles = StyleSheet.create({
   modalActionBtn: {
     minHeight: 50,
     backgroundColor: '#ea580c',
-    borderRadius: 14,
+    borderRadius: 6,
     alignItems: 'center',
     justifyContent: 'center',
     marginTop: 10,
