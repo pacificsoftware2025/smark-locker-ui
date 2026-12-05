@@ -93,7 +93,7 @@ export async function enrollTestFace({ personName, cameraSource, embedding, door
   return res.rows[0];
 }
 
-const FIXED_MATCH_THRESHOLD = 0.72;
+const FIXED_MATCH_THRESHOLD = 0.65;
 
 export async function verifyTestFace({ embedding, doorNumber }) {
   const threshold = FIXED_MATCH_THRESHOLD;
