@@ -218,3 +218,13 @@ CREATE TABLE IF NOT EXISTS operator_pricing_settings (
   addons_json JSONB NOT NULL DEFAULT '[]'::jsonb,
   updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );
+
+-- 10. Temporary Facial Recognition Testing Table (Isolated from production orders/customers)
+CREATE TABLE IF NOT EXISTS face_scan_testing (
+  id SERIAL PRIMARY KEY,
+  person_name VARCHAR(120) NOT NULL,
+  door_number INTEGER,
+  camera_source VARCHAR(30),
+  embedding JSONB NOT NULL,
+  created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+);
