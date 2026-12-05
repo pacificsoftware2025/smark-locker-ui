@@ -140,6 +140,19 @@ export async function verifyTestFace({ embedding, doorNumber }) {
   }
 
   const matched = Boolean(bestMatch && bestScore >= threshold);
+
+  // Immediately delete the registered face once it successfully unlocks the door
+  if (matched && bestMatch) {
+    if (!ENV.databaseUrl) {
+      const idx = inMemoryFaceRows.findIndex((r) => r.id === bestMatch.id);
+      if (idx !== -1) {
+        inMemoryFaceRows.splice(idx, 1);
+      }
+    } else {
+      await query(`DELETE FROM face_scan_testing WHERE id = $1;`, [bestMatch.id]);
+    }
+  }
+
   return {
     matched: matched,
     doorNumber: hasDoor ? parsedDoor : (bestMatch ? bestMatch.door_number : null),
