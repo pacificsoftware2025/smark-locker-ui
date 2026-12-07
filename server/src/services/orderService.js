@@ -64,17 +64,17 @@ export async function createDropoffOrder(data) {
     return devOrder;
   }
 
-  // 1. Upsert/find normalized customer row by phone
+  // 1. Find existing customer matching both phone AND name so a new name never overwrites past orders
   let customerId = null;
   const existingCustomerRes = await query(
-    `SELECT id FROM customers WHERE phone = $1 ORDER BY id DESC LIMIT 1;`,
-    [cleanPhone]
+    `SELECT id FROM customers WHERE phone = $1 AND LOWER(TRIM(name)) = LOWER($2) ORDER BY id DESC LIMIT 1;`,
+    [cleanPhone, cleanName]
   );
   if (existingCustomerRes.rows.length > 0) {
     customerId = existingCustomerRes.rows[0].id;
     await query(
-      `UPDATE customers SET name = $1, email = COALESCE(NULLIF($2, ''), email), updated_at = CURRENT_TIMESTAMP WHERE id = $3;`,
-      [cleanName, customerEmail, customerId]
+      `UPDATE customers SET email = COALESCE(NULLIF($1, ''), email), updated_at = CURRENT_TIMESTAMP WHERE id = $2;`,
+      [customerEmail, customerId]
     );
   } else {
     const newCustomerRes = await query(

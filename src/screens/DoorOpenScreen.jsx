@@ -25,10 +25,10 @@ export function DoorOpenScreen(props) {
   const flowType = props.flowType || 'dropoff';
   const onFinish = props.onFinish;
 
-  // useState stores the countdown seconds and whether we are showing the Tracking QR
+  // useState stores the countdown seconds
   const [secondsRemaining, setSecondsRemaining] = useState(ENV.doorOpenTimeout);
-  const [showTrackingQr, setShowTrackingQr] = useState(false);
   const [isFinishing, setIsFinishing] = useState(false);
+  const showQrOnPage = flowType === 'dropoff' && Boolean(orderId);
 
   // Tracks whether the magnetic door sensor observed the door open before closing
   // (Prevents premature auto-advance when running on a phone/emulator without sensors)
@@ -60,7 +60,7 @@ export function DoorOpenScreen(props) {
 
   // Poll hardware magnetic door sensor during drop-off while waiting for door close
   useEffect(function () {
-    if (flowType !== 'dropoff' || showTrackingQr || !orderId) {
+    if (flowType !== 'dropoff' || !orderId) {
       return undefined;
     }
 
@@ -77,8 +77,9 @@ export function DoorOpenScreen(props) {
         if (isOpen) {
           hasObservedDoorOpenRef.current = true;
         } else if (hasObservedDoorOpenRef.current) {
-          setShowTrackingQr(true);
-          setSecondsRemaining(ENV.doorOpenTimeout);
+          if (onFinish) {
+            onFinish();
+          }
         }
       } catch (err) {
         // Ignore transient sensor read errors; manual CTA remains available
@@ -89,16 +90,11 @@ export function DoorOpenScreen(props) {
       isCancelled = true;
       clearInterval(sensorTimer);
     };
-  }, [flowType, showTrackingQr, orderId, assignedBox]);
+  }, [flowType, orderId, assignedBox, onFinish]);
 
   // Acts like button.addEventListener('click', ...) in Vanilla JS
   function handleDoneClick() {
     if (isFinishing) {
-      return;
-    }
-    if (flowType === 'dropoff' && !showTrackingQr && orderId) {
-      setShowTrackingQr(true);
-      setSecondsRemaining(ENV.doorOpenTimeout);
       return;
     }
     setIsFinishing(true);
@@ -122,64 +118,67 @@ export function DoorOpenScreen(props) {
         </View>
       </View>
 
-      {/* 2. Clean Centered Content */}
-      {showTrackingQr ? (
-        <View style={styles.centerContent}>
-          <View style={styles.qrBadgePill}>
-            <Text style={styles.qrBadgeText}>
-              Door #{assignedBox} Closed • {orderId}
-            </Text>
-          </View>
-
-          <Text style={styles.qrTitle}>SCAN TO TRACK YOUR LAUNDRY</Text>
-          <Text style={styles.qrSubtitle}>
-            Point your phone camera at this QR code to view live order updates on Smart Locker.
-          </Text>
-
-          <View style={styles.qrWrapper}>
-            <QrCodeMatrix value={trackingUrl} size={200} />
-          </View>
-
-          <Text style={styles.helperNote}>
-            Your drop-off is confirmed and waiting for rider collection.
-          </Text>
-        </View>
-      ) : (
-        <View style={styles.centerContent}>
-          {/* Minimalist Compartment Number Tile */}
+      {/* 2. Combined 1-Page Content: Door Open + Steps + Tracking QR */}
+      <View style={styles.centerContent}>
+        <View style={styles.doorHeroRow}>
           <View style={styles.doorBadge}>
             <Text style={styles.doorNumber}>{assignedBox}</Text>
           </View>
+          <View style={styles.doorHeroText}>
+            <Text style={styles.title}>Door #{assignedBox} is Open</Text>
+            <Text style={styles.subtitle}>
+              {flowType === 'pickup'
+                ? 'Collect your laundry inside, then push the door shut.'
+                : 'Place your laundry inside, scan the QR to track, and close the door.'}
+            </Text>
+          </View>
+        </View>
 
-          <Text style={styles.title}>Door #{assignedBox} is Open</Text>
-          <Text style={styles.subtitle}>
-            Place or collect your laundry, then push the door shut.
-          </Text>
-
-          {/* Simple 2-Step Guide */}
-          <View style={styles.stepsBox}>
-            <View style={styles.stepRow}>
-              <View style={styles.stepNum}>
-                <Text style={styles.stepNumText}>1</Text>
-              </View>
-              <Text style={styles.stepText}>Place your laundry bag neatly inside</Text>
+        {/* Compact 2-Step Guide */}
+        <View style={styles.stepsBox}>
+          <View style={styles.stepRow}>
+            <View style={styles.stepNum}>
+              <Text style={styles.stepNumText}>1</Text>
             </View>
-
-            <View style={styles.divider} />
-
-            <View style={styles.stepRow}>
-              <View style={styles.stepNum}>
-                <Text style={styles.stepNumText}>2</Text>
-              </View>
-              <Text style={styles.stepText}>Push the door firmly until it clicks shut</Text>
-            </View>
+            <Text style={styles.stepText}>
+              {flowType === 'pickup'
+                ? 'Take your clean laundry bag from the compartment'
+                : 'Place your laundry bag neatly inside'}
+            </Text>
           </View>
 
-          {Boolean(orderId) && (
-            <Text style={styles.helperNote}>Order {orderId}</Text>
-          )}
+          <View style={styles.divider} />
+
+          <View style={styles.stepRow}>
+            <View style={styles.stepNum}>
+              <Text style={styles.stepNumText}>2</Text>
+            </View>
+            <Text style={styles.stepText}>Push the door firmly until it clicks shut</Text>
+          </View>
         </View>
-      )}
+
+        {/* Combined Tracking QR Card for Drop-off */}
+        {showQrOnPage ? (
+          <View style={styles.qrCard}>
+            <View style={styles.qrCardHeader}>
+              <Text style={styles.qrTitle}>SCAN TO TRACK ORDER</Text>
+              <Text style={styles.qrOrderTag}>{orderId}</Text>
+            </View>
+
+            <View style={styles.qrWrapper}>
+              <QrCodeMatrix value={trackingUrl} size={150} />
+            </View>
+
+            <Text style={styles.qrSubtitle}>
+              Scan with your phone camera to view live laundry updates.
+            </Text>
+          </View>
+        ) : (
+          Boolean(orderId) && (
+            <Text style={styles.helperNote}>Order {orderId}</Text>
+          )
+        )}
+      </View>
 
       {/* 3. Primary Theme CTA Button */}
       <View style={styles.footer}>
@@ -189,12 +188,7 @@ export function DoorOpenScreen(props) {
           disabled={isFinishing}
           style={styles.doneBtn}
         >
-          <Text style={styles.doneBtnText}>
-            {showTrackingQr ? 'Done' : "I've Closed the Door"}
-          </Text>
-          <View style={styles.arrowCircle}>
-            <Text style={styles.arrowText}>→</Text>
-          </View>
+          <Text style={styles.doneBtnText}>Done • I've Closed the Door</Text>
         </TouchableOpacity>
       </View>
     </View>
@@ -234,137 +228,154 @@ const styles = StyleSheet.create({
     color: COLORS.slate600,
   },
 
-  // Centered Hero & Minimal Steps
+  // Centered Hero & Minimal Steps + QR
   centerContent: {
+    width: '100%',
+    gap: 12,
+  },
+  doorHeroRow: {
+    flexDirection: 'row',
     alignItems: 'center',
-    paddingHorizontal: 4,
+    gap: 14,
+    backgroundColor: COLORS.slate50,
+    borderWidth: 1,
+    borderColor: COLORS.slate200,
+    borderRadius: 6,
+    padding: 12,
   },
   doorBadge: {
-    width: 92,
-    height: 92,
-    borderRadius: 8,
+    width: 60,
+    height: 60,
+    borderRadius: 6,
     backgroundColor: COLORS.orangeSubtle,
-    borderWidth: 2,
+    borderWidth: 1.5,
     borderColor: COLORS.orange,
     alignItems: 'center',
     justifyContent: 'center',
-    marginBottom: 18,
   },
   doorNumber: {
     fontFamily: FONTS.family,
-    fontSize: 36,
+    fontSize: 24,
     fontWeight: '900',
     color: COLORS.orange,
-    letterSpacing: -1,
+    letterSpacing: -0.5,
+  },
+  doorHeroText: {
+    flex: 1,
+    gap: 2,
   },
   title: {
     fontFamily: FONTS.family,
-    fontSize: 26,
+    fontSize: 20,
     fontWeight: '800',
     color: COLORS.emerald,
-    letterSpacing: -0.5,
-    textAlign: 'center',
-    marginBottom: 6,
+    letterSpacing: -0.3,
   },
   subtitle: {
     fontFamily: FONTS.family,
-    fontSize: 14,
+    fontSize: 12.5,
     fontWeight: '500',
     color: COLORS.slate500,
-    textAlign: 'center',
-    lineHeight: 20,
-    maxWidth: 300,
-    marginBottom: 28,
+    lineHeight: 17,
   },
 
   // Minimal 2-Step Card
   stepsBox: {
     width: '100%',
-    backgroundColor: COLORS.slate50,
+    backgroundColor: COLORS.white,
     borderRadius: 6,
-    paddingVertical: 16,
-    paddingHorizontal: 18,
+    paddingVertical: 12,
+    paddingHorizontal: 14,
     borderWidth: 1,
     borderColor: COLORS.slate200,
-    marginBottom: 16,
   },
   stepRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 12,
+    gap: 10,
   },
   stepNum: {
-    width: 24,
-    height: 24,
-    borderRadius: 6,
+    width: 22,
+    height: 22,
+    borderRadius: 4,
     backgroundColor: COLORS.orange,
     alignItems: 'center',
     justifyContent: 'center',
   },
   stepNumText: {
     fontFamily: FONTS.family,
-    fontSize: 12,
+    fontSize: 11,
     fontWeight: '800',
     color: COLORS.white,
   },
   stepText: {
     fontFamily: FONTS.family,
     flex: 1,
-    fontSize: 14,
+    fontSize: 13,
     fontWeight: '600',
     color: COLORS.slate800,
   },
   divider: {
     height: 1,
-    backgroundColor: COLORS.slate200,
-    marginVertical: 12,
+    backgroundColor: COLORS.slate100,
+    marginVertical: 9,
   },
   helperNote: {
     fontFamily: FONTS.family,
     fontSize: 12,
-    fontWeight: '500',
+    fontWeight: '600',
     color: COLORS.slate400,
     textAlign: 'center',
   },
-  qrBadgePill: {
-    backgroundColor: COLORS.emeraldSubtle || '#ecfdf5',
+  qrCard: {
+    width: '100%',
+    backgroundColor: COLORS.slate50,
     borderWidth: 1,
-    borderColor: COLORS.emerald,
-    paddingHorizontal: 14,
-    paddingVertical: 6,
-    borderRadius: 4,
-    marginBottom: 14,
+    borderColor: COLORS.slate200,
+    borderRadius: 6,
+    paddingVertical: 14,
+    paddingHorizontal: 16,
+    alignItems: 'center',
+    gap: 10,
   },
-  qrBadgeText: {
-    fontFamily: FONTS.family,
-    fontSize: 12,
-    fontWeight: '800',
-    color: COLORS.emerald,
-    letterSpacing: 0.4,
+  qrCardHeader: {
+    width: '100%',
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
   },
   qrTitle: {
     fontFamily: FONTS.family,
-    fontSize: 22,
-    fontWeight: '900',
-    color: COLORS.slate900,
-    letterSpacing: 0.3,
-    textAlign: 'center',
-    marginBottom: 6,
+    fontSize: 11,
+    fontWeight: '800',
+    color: COLORS.slate700,
+    letterSpacing: 0.5,
+  },
+  qrOrderTag: {
+    fontFamily: FONTS.family,
+    fontSize: 11,
+    fontWeight: '800',
+    color: COLORS.orange,
+    backgroundColor: COLORS.orangeSubtle,
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: 4,
   },
   qrSubtitle: {
     fontFamily: FONTS.family,
-    fontSize: 13.5,
+    fontSize: 12,
     fontWeight: '500',
     color: COLORS.slate500,
     textAlign: 'center',
-    lineHeight: 19,
-    maxWidth: 310,
-    marginBottom: 18,
   },
   qrWrapper: {
-    marginBottom: 14,
     alignItems: 'center',
     justifyContent: 'center',
+    backgroundColor: COLORS.white,
+    padding: 8,
+    borderRadius: 4,
+    borderWidth: 1,
+    borderColor: COLORS.slate200,
   },
 
   // Bottom CTA Button
