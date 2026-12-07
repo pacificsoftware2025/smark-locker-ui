@@ -590,22 +590,42 @@ export function ServicePreferenceModal(props) {
           {/* ----------------------------------------------------------- */}
           {/* PRIMARY UNLOCK CTA BUTTON (Min 56px height)                 */}
           {/* ----------------------------------------------------------- */}
-          <View style={styles.modalFooter}>
-            <TouchableOpacity
-              activeOpacity={0.85}
-              onPress={handleUnlockPress}
-              disabled={isLoadingPricing || serviceOptions.length === 0 || !selectedService}
-              style={[
-                styles.unlockBtn,
-                (isLoadingPricing || serviceOptions.length === 0 || !selectedService) && styles.unlockBtnDisabled,
-              ]}
-            >
-              <View style={styles.unlockingRow}>
-                <Text style={styles.unlockBtnText}>Continue to Order Summary</Text>
-                <Text style={styles.unlockBtnArrow}>→</Text>
+          {(() => {
+            const hasAnyAvailableLocker =
+              isSizeAvailable('small') || isSizeAvailable('medium') || isSizeAvailable('large');
+            const isSelectedSizeFull = !isSizeAvailable(selectedSize);
+            const isContinueDisabled =
+              isLoadingPricing ||
+              serviceOptions.length === 0 ||
+              !selectedService ||
+              !hasAnyAvailableLocker ||
+              isSelectedSizeFull;
+
+            return (
+              <View style={styles.modalFooter}>
+                <TouchableOpacity
+                  activeOpacity={0.85}
+                  onPress={handleUnlockPress}
+                  disabled={isContinueDisabled}
+                  style={[
+                    styles.unlockBtn,
+                    isContinueDisabled && styles.unlockBtnDisabled,
+                  ]}
+                >
+                  <View style={styles.unlockingRow}>
+                    <Text style={styles.unlockBtnText}>
+                      {!hasAnyAvailableLocker
+                        ? 'No Available Lockers'
+                        : isSelectedSizeFull
+                          ? 'Selected Size Full'
+                          : 'Continue to Order Summary'}
+                    </Text>
+                    {!isContinueDisabled && <Text style={styles.unlockBtnArrow}>→</Text>}
+                  </View>
+                </TouchableOpacity>
               </View>
-            </TouchableOpacity>
-          </View>
+            );
+          })()}
 
         </View>
       </View>
@@ -1133,7 +1153,11 @@ const styles = StyleSheet.create({
     elevation: 4,
   },
   unlockBtnDisabled: {
-    opacity: 0.65,
+    backgroundColor: '#94a3b8',
+    borderColor: '#94a3b8',
+    shadowOpacity: 0,
+    elevation: 0,
+    opacity: 0.85,
   },
   unlockingRow: {
     flexDirection: 'row',
