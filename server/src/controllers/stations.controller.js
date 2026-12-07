@@ -277,6 +277,9 @@ export async function handleRemoteOpenDoor(req, res, next) {
       command,
     });
   } catch (err) {
+    if (err.statusCode) {
+      return res.status(err.statusCode).json({ success: false, message: err.message });
+    }
     next(err);
   }
 }

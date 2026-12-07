@@ -540,9 +540,50 @@ async function ensureRemoteCommandsTable() {
 // Queues a remote door-open command for the physical kiosk terminal to execute via LockerModule.openBox
 export async function enqueueRemoteOpenDoor(stationId, boxNumber, orderId) {
   const normStationId = String(stationId || '').trim().toUpperCase();
+  const parsedBoxNum = parseInt(boxNumber, 10);
   const normBox = String(boxNumber || '').trim().padStart(2, '0');
-  if (!normStationId || !normBox) {
-    throw new Error('stationId and boxNumber are required.');
+  if (!normStationId || !normBox || Number.isNaN(parsedBoxNum) || parsedBoxNum < 1) {
+    const err = new Error('stationId and a valid boxNumber are required.');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  // Validate dynamically against the doors that actually exist on this locker
+  const stationRes = await query(
+    'SELECT id, total_compartments FROM locker_stations WHERE UPPER(id) = $1',
+    [normStationId]
+  );
+  if (!stationRes.rows || stationRes.rows.length === 0) {
+    const err = new Error(`Locker ${normStationId} was not found.`);
+    err.statusCode = 404;
+    throw err;
+  }
+
+  const compsRes = await query(
+    'SELECT box_number FROM locker_compartments WHERE UPPER(station_id) = $1',
+    [normStationId]
+  );
+
+  if (compsRes.rows && compsRes.rows.length > 0) {
+    const hasDoor = compsRes.rows.some(
+      (c) => String(c.box_number).padStart(2, '0') === normBox || Number(c.box_number) === parsedBoxNum
+    );
+    if (!hasDoor) {
+      const err = new Error(
+        `Door #${normBox} does not exist on locker ${normStationId} (${compsRes.rows.length} doors).`
+      );
+      err.statusCode = 400;
+      throw err;
+    }
+  } else {
+    const maxDoors = Number(stationRes.rows[0].total_compartments) || 0;
+    if (maxDoors > 0 && parsedBoxNum > maxDoors) {
+      const err = new Error(
+        `Door #${normBox} exceeds locker ${normStationId} capacity (${maxDoors} doors).`
+      );
+      err.statusCode = 400;
+      throw err;
+    }
   }
 
   await ensureRemoteCommandsTable();
