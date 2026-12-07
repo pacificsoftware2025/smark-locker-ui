@@ -249,7 +249,7 @@ export async function requestStationPairing({ stationId, stationName, address, b
   const displayName = String(stationName || `Station ${normStationId}`).trim();
   const displayAddress = String(address || branchTag || 'Provisioned Branch Location').trim();
 
-  // Multi-tenant check: Check if station is already bound to a different operator
+  // Validation: Block pairing requests if station is already bound and active
   try {
     const existingCheck = await query(
       'SELECT id, binding_status, operator_id FROM locker_stations WHERE id = $1',
@@ -257,14 +257,20 @@ export async function requestStationPairing({ stationId, stationName, address, b
     );
     if (existingCheck.rows && existingCheck.rows.length > 0) {
       const existing = existingCheck.rows[0];
-      if (
-        existing.binding_status === 'BOUND_ACTIVE' &&
-        existing.operator_id &&
-        operatorId &&
-        Number(existing.operator_id) !== Number(operatorId)
-      ) {
-        const err = new Error(`Station ${normStationId} is already bound to another operator.`);
-        err.statusCode = 403;
+      if (existing.binding_status === 'BOUND_ACTIVE') {
+        if (
+          existing.operator_id &&
+          operatorId &&
+          Number(existing.operator_id) !== Number(operatorId)
+        ) {
+          const err = new Error(`Station ${normStationId} is already bound to another operator.`);
+          err.statusCode = 403;
+          throw err;
+        }
+        const err = new Error(
+          `Station ${normStationId} is already bound and active. Unbind it first before sending a new pairing request.`
+        );
+        err.statusCode = 409;
         throw err;
       }
     }

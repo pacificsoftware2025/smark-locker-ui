@@ -24,7 +24,7 @@ export async function handleGetOperatorPricing(req, res, next) {
 // PUT /api/pricing
 export async function handleSaveOperatorPricing(req, res, next) {
   try {
-    const { operatorId, services, weightRules, addons } = req.body || {};
+    const { operatorId, services, addons } = req.body || {};
 
     if (!operatorId) {
       return res.status(400).json({
@@ -35,7 +35,6 @@ export async function handleSaveOperatorPricing(req, res, next) {
 
     const saved = await pricingService.saveOperatorPricing(operatorId, {
       services,
-      weightRules,
       addons,
     });
 

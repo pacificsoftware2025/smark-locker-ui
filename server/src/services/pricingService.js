@@ -2,22 +2,14 @@ import { pool, query } from '../config/db.js';
 import { ENV } from '../config/env.js';
 
 // ==============================================================================
-// SERVICE: Operator Laundry Services, Weight Rules, Soap & Surcharge Pricing
-// Multi-tenant per operator across 3 normalized PostgreSQL tables:
-//   1. operator_services      (services + rate_per_kg)
-//   2. operator_weight_rules  (min_billable_kg, default_scale_kg, compartment max kg)
-//   3. operator_addons        (soaps, softener & surcharge prices)
+// SERVICE: Operator Laundry Services, Soap & Surcharge Pricing
+// Multi-tenant per operator across 2 normalized PostgreSQL tables:
+//   1. operator_services      (services + fixed price)
+//   2. operator_addons        (soaps, softener & surcharge prices)
 // ==============================================================================
 
 export const DEFAULT_PRICING_CONFIG = {
   services: [],
-  weightRules: {
-    minBillableKg: 0,
-    defaultScaleKg: 0,
-    smallMaxKg: 0,
-    mediumMaxKg: 0,
-    largeMaxKg: 0,
-  },
   addons: [],
 };
 
@@ -27,7 +19,7 @@ const inMemoryPricingByOperator = new Map();
 let pricingTablesEnsured = false;
 
 /**
- * Ensures `operator_services`, `operator_weight_rules`, and `operator_addons` exist in PostgreSQL.
+ * Ensures `operator_services` and `operator_addons` exist in PostgreSQL.
  */
 export async function ensurePricingTables() {
   if (pricingTablesEnsured || !ENV.databaseUrl) {
@@ -47,17 +39,6 @@ export async function ensurePricingTables() {
       sort_order INT NOT NULL DEFAULT 0,
       updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
       CONSTRAINT unique_operator_service_key UNIQUE (operator_id, service_key)
-    );
-  `);
-  await query(`
-    CREATE TABLE IF NOT EXISTS operator_weight_rules (
-      operator_id INT PRIMARY KEY REFERENCES operators(id) ON DELETE CASCADE,
-      min_billable_kg NUMERIC(6,2) NOT NULL DEFAULT 0,
-      default_scale_kg NUMERIC(6,2) NOT NULL DEFAULT 0,
-      small_max_kg NUMERIC(6,2) NOT NULL DEFAULT 0,
-      medium_max_kg NUMERIC(6,2) NOT NULL DEFAULT 0,
-      large_max_kg NUMERIC(6,2) NOT NULL DEFAULT 0,
-      updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
     );
   `);
   await query(`
@@ -119,23 +100,6 @@ function sanitizePricingPayload(raw) {
     services[0].active = true;
   }
 
-  const rawWeight = (raw && raw.weightRules) || {};
-  function cleanNonNegativeNumber(val) {
-    const num = parseFloat(val);
-    if (isNaN(num) || num < 0) {
-      return 0;
-    }
-    return Math.round(num * 10) / 10;
-  }
-
-  const weightRules = {
-    minBillableKg: cleanNonNegativeNumber(rawWeight.minBillableKg),
-    defaultScaleKg: cleanNonNegativeNumber(rawWeight.defaultScaleKg),
-    smallMaxKg: cleanNonNegativeNumber(rawWeight.smallMaxKg),
-    mediumMaxKg: cleanNonNegativeNumber(rawWeight.mediumMaxKg),
-    largeMaxKg: cleanNonNegativeNumber(rawWeight.largeMaxKg),
-  };
-
   let addons = defaults.addons;
   if (raw && Array.isArray(raw.addons)) {
     addons = raw.addons.map(function (item, idx) {
@@ -163,7 +127,6 @@ function sanitizePricingPayload(raw) {
 
   return {
     services: services,
-    weightRules: weightRules,
     addons: addons,
   };
 }
@@ -222,27 +185,7 @@ async function saveNormalizedPricingInDb(numOpId, sanitized) {
       }
     }
 
-    // 2. Sync operator_weight_rules
-    const wr = sanitized.weightRules;
-    const wrRes = await client.query(
-      `INSERT INTO operator_weight_rules (
-         operator_id, min_billable_kg, default_scale_kg, small_max_kg, medium_max_kg, large_max_kg, updated_at
-       ) VALUES ($1, $2, $3, $4, $5, $6, CURRENT_TIMESTAMP)
-       ON CONFLICT (operator_id) DO UPDATE SET
-         min_billable_kg = EXCLUDED.min_billable_kg,
-         default_scale_kg = EXCLUDED.default_scale_kg,
-         small_max_kg = EXCLUDED.small_max_kg,
-         medium_max_kg = EXCLUDED.medium_max_kg,
-         large_max_kg = EXCLUDED.large_max_kg,
-         updated_at = CURRENT_TIMESTAMP
-       RETURNING updated_at;`,
-      [numOpId, wr.minBillableKg, wr.defaultScaleKg, wr.smallMaxKg, wr.mediumMaxKg, wr.largeMaxKg]
-    );
-    if (wrRes.rows[0] && wrRes.rows[0].updated_at) {
-      latestUpdatedAt = wrRes.rows[0].updated_at;
-    }
-
-    // 3. Sync operator_addons
+    // 2. Sync operator_addons
     const addonKeys = sanitized.addons.map(function (a) {
       return a.id;
     });
@@ -329,19 +272,12 @@ export async function getOperatorPricing(operatorId) {
 
   await ensurePricingTables();
 
-  const [svcRes, wrRes, adRes] = await Promise.all([
+  const [svcRes, adRes] = await Promise.all([
     query(
       `SELECT service_key, label, description, rate_per_kg, active, recommended, is_custom, updated_at
        FROM operator_services
        WHERE operator_id = $1
        ORDER BY sort_order ASC, id ASC;`,
-      [numOpId]
-    ),
-    query(
-      `SELECT min_billable_kg, default_scale_kg, small_max_kg, medium_max_kg, large_max_kg, updated_at
-       FROM operator_weight_rules
-       WHERE operator_id = $1
-       LIMIT 1;`,
       [numOpId]
     ),
     query(
@@ -355,14 +291,13 @@ export async function getOperatorPricing(operatorId) {
 
   const hasNormalizedRows =
     (svcRes.rows && svcRes.rows.length > 0) ||
-    (wrRes.rows && wrRes.rows.length > 0) ||
     (adRes.rows && adRes.rows.length > 0);
 
-  // Auto-migrate legacy JSONB row into the 3 normalized tables if present
+  // Auto-migrate legacy JSONB row into the normalized tables if present
   if (!hasNormalizedRows) {
     try {
       const legacyRes = await query(
-        `SELECT services_json, weight_rules_json, addons_json, updated_at
+        `SELECT services_json, addons_json, updated_at
          FROM operator_pricing_settings
          WHERE operator_id = $1
          LIMIT 1;`,
@@ -372,7 +307,6 @@ export async function getOperatorPricing(operatorId) {
         const legacy = legacyRes.rows[0];
         const migrated = sanitizePricingPayload({
           services: legacy.services_json,
-          weightRules: legacy.weight_rules_json,
           addons: legacy.addons_json,
         });
         return await saveNormalizedPricingInDb(numOpId, migrated);
@@ -406,18 +340,6 @@ export async function getOperatorPricing(operatorId) {
     });
   }
 
-  let weightRules = defaults.weightRules;
-  if (wrRes.rows && wrRes.rows.length > 0) {
-    const wrRow = wrRes.rows[0];
-    weightRules = {
-      minBillableKg: parseFloat(wrRow.min_billable_kg) || 0,
-      defaultScaleKg: parseFloat(wrRow.default_scale_kg) || 0,
-      smallMaxKg: parseFloat(wrRow.small_max_kg) || 0,
-      mediumMaxKg: parseFloat(wrRow.medium_max_kg) || 0,
-      largeMaxKg: parseFloat(wrRow.large_max_kg) || 0,
-    };
-  }
-
   let addons = defaults.addons;
   if (adRes.rows && adRes.rows.length > 0) {
     addons = adRes.rows.map(function (row) {
@@ -435,14 +357,12 @@ export async function getOperatorPricing(operatorId) {
   }
 
   const latestUpdatedAt =
-    (wrRes.rows && wrRes.rows[0] && wrRes.rows[0].updated_at) ||
     (svcRes.rows && svcRes.rows[0] && svcRes.rows[0].updated_at) ||
     (adRes.rows && adRes.rows[0] && adRes.rows[0].updated_at) ||
     null;
 
   return {
     services: services,
-    weightRules: weightRules,
     addons: addons,
     updatedAt: latestUpdatedAt,
   };

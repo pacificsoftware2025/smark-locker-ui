@@ -101,8 +101,11 @@ export function KioskView() {
             setMachineConfig(updated);
           }
 
-          // 3. Incoming pairing request from operator
-          if (res.bindingStatus === 'PENDING_CONFIRMATION') {
+          // 3. Incoming pairing request from operator (ignore if kiosk is already bound and active)
+          if (
+            res.bindingStatus === 'PENDING_CONFIRMATION' &&
+            machineConfig.bindingStatus !== 'BOUND_ACTIVE'
+          ) {
             setIncomingPairingRequest({
               stationId: activeTerminalId,
               stationName: res.stationName || 'Station ' + activeTerminalId,

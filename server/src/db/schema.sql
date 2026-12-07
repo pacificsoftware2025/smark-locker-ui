@@ -181,16 +181,6 @@ CREATE TABLE IF NOT EXISTS operator_services (
   CONSTRAINT unique_operator_service_key UNIQUE (operator_id, service_key)
 );
 
-CREATE TABLE IF NOT EXISTS operator_weight_rules (
-  operator_id INT PRIMARY KEY REFERENCES operators(id) ON DELETE CASCADE,
-  min_billable_kg NUMERIC(6,2) NOT NULL DEFAULT 0,
-  default_scale_kg NUMERIC(6,2) NOT NULL DEFAULT 0,
-  small_max_kg NUMERIC(6,2) NOT NULL DEFAULT 0,
-  medium_max_kg NUMERIC(6,2) NOT NULL DEFAULT 0,
-  large_max_kg NUMERIC(6,2) NOT NULL DEFAULT 0,
-  updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
-);
-
 CREATE TABLE IF NOT EXISTS operator_addons (
   id SERIAL PRIMARY KEY,
   operator_id INT NOT NULL REFERENCES operators(id) ON DELETE CASCADE,
