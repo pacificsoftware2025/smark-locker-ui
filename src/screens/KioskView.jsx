@@ -12,7 +12,7 @@ import { IncomingPairingModal } from './IncomingPairingModal';
 import { DropoffMethodModal } from './DropoffMethodModal';
 import { FaceScanModal } from './FaceScanModal';
 import { openLockerDoor } from '../native/LockerBridge';
-import { submitDropoffOrder, fetchStationAvailability, pollPairingStatus, confirmPairingHandshake, pollRemoteCommands } from '../services/api';
+import { submitDropoffOrder, fetchStationAvailability, pollPairingStatus, confirmPairingHandshake, declinePairingHandshake, pollRemoteCommands } from '../services/api';
 import {
   loadMachineConfig,
   saveMachineConfig,
@@ -47,6 +47,7 @@ export function KioskView() {
   // Incoming Remote Hardware Pairing Handshake state
   const [incomingPairingRequest, setIncomingPairingRequest] = useState(null);
   const [isApprovingPairing, setIsApprovingPairing] = useState(false);
+  const declinedPairingCodeRef = useRef(null);
 
   // Drop-off Method & Face Scan Modal states
   const [isDropoffMethodVisible, setIsDropoffMethodVisible] = useState(false);
@@ -110,7 +111,8 @@ export function KioskView() {
           // 3. Incoming pairing request from operator (ignore if kiosk is already bound and active)
           if (
             res.bindingStatus === 'PENDING_CONFIRMATION' &&
-            machineConfig.bindingStatus !== 'BOUND_ACTIVE'
+            machineConfig.bindingStatus !== 'BOUND_ACTIVE' &&
+            res.pairingCode !== declinedPairingCodeRef.current
           ) {
             setIncomingPairingRequest({
               stationId: activeTerminalId,
@@ -187,8 +189,16 @@ export function KioskView() {
     }
   }
 
-  function handleDeclinePairing() {
+  async function handleDeclinePairing() {
+    const requestToDecline = incomingPairingRequest;
+    if (requestToDecline && requestToDecline.pairingCode) {
+      declinedPairingCodeRef.current = requestToDecline.pairingCode;
+    }
     setIncomingPairingRequest(null);
+
+    if (requestToDecline && requestToDecline.stationId) {
+      await declinePairingHandshake(requestToDecline.stationId);
+    }
   }
 
   // Current screen state

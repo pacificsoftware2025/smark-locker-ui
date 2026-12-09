@@ -132,6 +132,30 @@ export async function handlePairConfirm(req, res, next) {
   }
 }
 
+// POST /api/stations/pair-decline (Kiosk technician taps Decline)
+export async function handlePairDecline(req, res, next) {
+  try {
+    const { stationId } = req.body || {};
+
+    if (!stationId) {
+      return res.status(400).json({
+        success: false,
+        message: 'stationId is required to decline pairing',
+      });
+    }
+
+    const result = await lockerService.declineStationPairing(stationId);
+
+    return res.status(200).json({
+      success: true,
+      message: 'Pairing request declined by hardware kiosk',
+      data: result,
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
 // POST /api/stations/:stationId/unbind (Operator detaches a bound locker station)
 export async function handleUnbindStation(req, res, next) {
   try {

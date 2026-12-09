@@ -426,6 +426,35 @@ export async function confirmStationPairing(stationId, pairingCode) {
   };
 }
 
+// 3A. Kiosk technician declines pairing on touchscreen
+export async function declineStationPairing(stationId) {
+  if (!stationId) {
+    throw new Error('Station ID is required to decline pairing.');
+  }
+  const normStationId = String(stationId).trim().toUpperCase();
+
+  const sql = `
+    UPDATE locker_stations
+    SET
+      binding_status = 'DECLINED',
+      pairing_code = NULL,
+      updated_at = CURRENT_TIMESTAMP
+    WHERE UPPER(id) = $1
+      AND binding_status = 'PENDING_CONFIRMATION'
+    RETURNING id, binding_status;
+  `;
+  const res = await query(sql, [normStationId]);
+
+  if (res.rows && res.rows[0]) {
+    return res.rows[0];
+  }
+
+  return {
+    id: normStationId,
+    binding_status: 'DECLINED',
+  };
+}
+
 // 3B. Operator unbinds a locker station, detaching it from their account and triggering kiosk reset
 export async function unbindLockerStation(stationId, operatorId) {
   if (!stationId) {

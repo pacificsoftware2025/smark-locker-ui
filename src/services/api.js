@@ -420,6 +420,42 @@ export async function confirmPairingHandshake(stationId, pairingCode) {
 }
 
 /**
+ * Declines an incoming pairing handshake when technician taps Decline on-screen.
+ * @param {string} stationId Machine ID
+ */
+export async function declinePairingHandshake(stationId) {
+  const url = `${ENV.apiBaseUrl}/stations/pair-decline`;
+
+  try {
+    const response = await kioskFetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ stationId }),
+    });
+
+    if (response.ok) {
+      const result = await response.json();
+      return {
+        success: true,
+        message: result.message || 'Pairing request declined.',
+        data: result.data,
+      };
+    }
+
+    const errData = await response.json().catch(() => ({}));
+    return {
+      success: false,
+      message: errData.message || 'Failed to decline pairing request.',
+    };
+  } catch (err) {
+    return {
+      success: false,
+      message: 'Network connection issue declining pairing.',
+    };
+  }
+}
+
+/**
  * Fetches live operator service rates, compartment kg limits, and soap/softener prices
  * for a bound kiosk station (`GET /api/pricing/station/:stationId`).
  */

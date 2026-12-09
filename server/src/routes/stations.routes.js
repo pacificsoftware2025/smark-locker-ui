@@ -15,6 +15,7 @@ router.get('/', requireAuth('operator', 'rider'), stationsController.handleGetAl
 router.post('/pair-request', requireAuth('operator'), stationsController.handlePairRequest);
 router.get('/:stationId/pairing-status', requireOperatorOrKiosk, stationsController.handleGetPairingStatus);
 router.post('/pair-confirm', requireKioskAuth, stationsController.handlePairConfirm);
+router.post('/pair-decline', requireKioskAuth, stationsController.handlePairDecline);
 router.post('/:stationId/unbind', requireAuth('operator'), stationsController.handleUnbindStation);
 
 // Save and synchronize locker station settings and door sizes to database
