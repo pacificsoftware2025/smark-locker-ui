@@ -58,6 +58,7 @@ This project is a commercial **Smart Locker Kiosk System** composed of three cor
 
 ### Rule 1: Write React Native Code for Beginners to Understand
 * **Keep It Simple:** Avoid complex patterns, high-order abstractions, or deeply nested components. If a task takes 5 clear lines instead of 1 clever one-liner, write the 5 clear lines.
+* **No Chained Ternaries:** Do not use multiple chained ternary conditions (`a ? b : c ? d : e`). Use clear `if / else if / else` statements instead.
 * **No Advanced State Libraries:** Do **NOT** install or use Redux, MobX, Zustand, or complex Context trees. Standard built-in React hooks (`useState`, `useEffect`, `useRef`) are sufficient.
 * **Clear, Descriptive Naming:**
   * Use clear action names: `handleOpenDoorClick` or `handlePinSubmit` instead of vague abbreviations like `onP` or `submit`.

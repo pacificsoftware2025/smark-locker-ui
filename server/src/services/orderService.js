@@ -268,22 +268,32 @@ export async function confirmOrderPayment(orderId, paymentMethod = 'qrph', refer
 }
 
 // Fetches financial analytics & KPIs for Operator Dashboard
-export async function getPaymentAnalytics(stationId) {
-  let whereClause = '';
+export async function getPaymentAnalytics(stationId, operatorId = null) {
+  const conditions = [];
   const params = [];
 
+  if (operatorId) {
+    params.push(Number(operatorId));
+    conditions.push(`s.operator_id = $${params.length}`);
+  }
   if (stationId) {
-    whereClause = ' WHERE station_id = $1 ';
-    params.push(stationId);
+    params.push(String(stationId).trim().toUpperCase());
+    conditions.push(`UPPER(p.station_id) = $${params.length}`);
+  }
+
+  let whereClause = '';
+  if (conditions.length > 0) {
+    whereClause = `WHERE ${conditions.join(' AND ')}`;
   }
 
   // 1. Total revenue & transaction counts
   const summarySql = `
     SELECT 
-      COALESCE(SUM(amount), 0) AS total_revenue,
+      COALESCE(SUM(p.amount), 0) AS total_revenue,
       COUNT(*) AS total_transactions,
-      COALESCE(ROUND(AVG(amount), 2), 0) AS average_order_value
-    FROM payments
+      COALESCE(ROUND(AVG(p.amount), 2), 0) AS average_order_value
+    FROM payments p
+    LEFT JOIN locker_stations s ON UPPER(s.id) = UPPER(p.station_id)
     ${whereClause};
   `;
   const summaryRes = await query(summarySql, params);
@@ -291,12 +301,13 @@ export async function getPaymentAnalytics(stationId) {
   // 2. Breakdown by payment method (GCash vs Maya vs QRPH)
   const methodsSql = `
     SELECT 
-      payment_method,
+      p.payment_method,
       COUNT(*) AS count,
-      COALESCE(SUM(amount), 0) AS total
-    FROM payments
+      COALESCE(SUM(p.amount), 0) AS total
+    FROM payments p
+    LEFT JOIN locker_stations s ON UPPER(s.id) = UPPER(p.station_id)
     ${whereClause}
-    GROUP BY payment_method;
+    GROUP BY p.payment_method;
   `;
   const methodsRes = await query(methodsSql, params);
 
@@ -304,10 +315,11 @@ export async function getPaymentAnalytics(stationId) {
   const recentSql = `
     SELECT p.*, cust.name AS customer_name, pref.service_tier AS service_tier
     FROM payments p
+    LEFT JOIN locker_stations s ON UPPER(s.id) = UPPER(p.station_id)
     LEFT JOIN orders o ON p.order_id = o.id
     LEFT JOIN customers cust ON o.customer_id = cust.id
     LEFT JOIN order_preferences pref ON o.preference_id = pref.id
-    ${whereClause ? whereClause.replace('station_id', 'p.station_id') : ''}
+    ${whereClause}
     ORDER BY p.paid_at DESC
     LIMIT 10;
   `;
@@ -320,11 +332,48 @@ export async function getPaymentAnalytics(stationId) {
   };
 }
 
+// Ownership check: verifies that the given operator owns the station for this order
+export async function assertOperatorOwnsOrder(orderId, operatorId) {
+  const res = await query(
+    `SELECT o.id, o.station_id, s.operator_id
+     FROM orders o
+     LEFT JOIN locker_stations s ON UPPER(s.id) = UPPER(o.station_id)
+     WHERE o.id = $1
+     LIMIT 1;`,
+    [orderId]
+  );
+  if (!res.rows || res.rows.length === 0) {
+    const err = new Error('Order not found.');
+    err.statusCode = 404;
+    throw err;
+  }
+  const row = res.rows[0];
+  if (Number(row.operator_id) !== Number(operatorId)) {
+    const err = new Error('Forbidden: You do not have access to this order.');
+    err.statusCode = 403;
+    throw err;
+  }
+  return row;
+}
+
 // Fetches order by ID (joining normalized customers, order_preferences, and order_addons)
 export async function getOrderById(orderId) {
   const sql = `
     SELECT
-      o.*,
+      o.id,
+      o.customer_id,
+      o.preference_id,
+      o.station_id,
+      o.compartment_number,
+      o.dropoff_box_number,
+      o.pickup_box_number,
+      o.status,
+      o.weight_kg,
+      o.amount,
+      o.is_paid,
+      o.payment_reference,
+      o.created_at,
+      o.updated_at,
       s.name AS station_name,
       c.name AS customer_name,
       c.phone AS customer_phone,
@@ -361,7 +410,20 @@ export async function getOrderById(orderId) {
 export async function listOrders(statusFilter, operatorId) {
   let sql = `
     SELECT
-      o.*,
+      o.id,
+      o.customer_id,
+      o.preference_id,
+      o.station_id,
+      o.compartment_number,
+      o.dropoff_box_number,
+      o.pickup_box_number,
+      o.status,
+      o.weight_kg,
+      o.amount,
+      o.is_paid,
+      o.payment_reference,
+      o.created_at,
+      o.updated_at,
       s.name AS station_name,
       c.name AS customer_name,
       c.phone AS customer_phone,

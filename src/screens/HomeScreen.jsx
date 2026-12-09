@@ -211,7 +211,7 @@ export function HomeScreen(props) {
             >
               <View style={[styles.liveDot, isUnprovisioned && styles.liveDotWarning]} />
               <Text style={styles.stationBadgeText}>
-                {!isConfigured ? 'SETUP' : !isStationBound ? `${stationId} (UNBOUND)` : stationId}
+                {!isConfigured ? 'SETUP' : !isStationBound ? 'UNBOUND' : 'Online'}
               </Text>
             </TouchableOpacity>
 

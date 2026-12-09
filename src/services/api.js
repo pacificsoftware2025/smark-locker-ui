@@ -1,5 +1,13 @@
 import { ENV } from '../config/env';
 
+function kioskFetch(url, options = {}) {
+  const headers = {
+    ...(options.headers || {}),
+    'x-kiosk-key': ENV.kioskApiKey,
+  };
+  return fetch(url, { ...options, headers });
+}
+
 // ==============================================================================
 // KIOSK API CLIENT SERVICE
 // Handles HTTP communication with the Node.js/Express backend service.
@@ -19,7 +27,7 @@ export async function submitDropoffOrder(payload) {
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 25000); // 25s timeout to allow Render free tier spin-up
 
-    const response = await fetch(url, {
+    const response = await kioskFetch(url, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -79,7 +87,7 @@ export async function fetchStationAvailability(stationId = ENV.stationId) {
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 10000);
 
-    const response = await fetch(url, { signal: controller.signal });
+    const response = await kioskFetch(url, { signal: controller.signal });
     clearTimeout(timeoutId);
 
     if (response.ok) {
@@ -146,7 +154,7 @@ export async function verifyPickupPin(pin) {
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 25000); // 25s timeout to allow Render free tier spin-up
 
-    const response = await fetch(url, {
+    const response = await kioskFetch(url, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -217,7 +225,7 @@ export async function confirmOrderPayment(orderId, paymentMethod = 'qrph') {
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 15000);
 
-    const response = await fetch(url, {
+    const response = await kioskFetch(url, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -260,7 +268,7 @@ export async function syncStationConfig(config) {
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 25000); // 25s timeout for Render free tier spin-up
 
-    const response = await fetch(url, {
+    const response = await kioskFetch(url, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -320,7 +328,7 @@ export async function pollPairingStatus(stationId) {
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 8000);
 
-    const response = await fetch(url, { signal: controller.signal });
+    const response = await kioskFetch(url, { signal: controller.signal });
     clearTimeout(timeoutId);
 
     if (response.ok) {
@@ -359,7 +367,7 @@ export async function pollRemoteCommands(stationId) {
   try {
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 6000);
-    const response = await fetch(url, { signal: controller.signal });
+    const response = await kioskFetch(url, { signal: controller.signal });
     clearTimeout(timeoutId);
 
     if (response.ok) {
@@ -383,7 +391,7 @@ export async function confirmPairingHandshake(stationId, pairingCode) {
   const url = `${ENV.apiBaseUrl}/stations/pair-confirm`;
 
   try {
-    const response = await fetch(url, {
+    const response = await kioskFetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ stationId, pairingCode }),
@@ -428,7 +436,7 @@ export async function fetchStationPricing(stationId) {
       controller.abort();
     }, 6000);
 
-    const response = await fetch(url, { signal: controller.signal });
+    const response = await kioskFetch(url, { signal: controller.signal });
     clearTimeout(timeoutId);
 
     if (response.ok) {

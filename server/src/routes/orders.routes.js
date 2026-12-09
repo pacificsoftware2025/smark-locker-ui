@@ -1,37 +1,38 @@
 import { Router } from 'express';
 import * as ordersController from '../controllers/orders.controller.js';
 import { validateDropoffPayload, validatePinPayload } from '../middleware/validate.js';
+import { requireAuth, requireKioskAuth } from '../middleware/auth.js';
 
 const router = Router();
 
-// List all orders with optional ?status= query (for Operator & Driver)
-router.get('/', ordersController.handleListOrders);
+// List all orders with optional ?status= query (for Operator & Rider)
+router.get('/', requireAuth('operator', 'rider'), ordersController.handleListOrders);
 
-// Drop-off order creation (when customer taps Save & Unlock)
-router.post('/dropoff', validateDropoffPayload, ordersController.handleDropoff);
+// Drop-off order creation (when customer taps Save & Unlock on Kiosk)
+router.post('/dropoff', requireKioskAuth, validateDropoffPayload, ordersController.handleDropoff);
 
-// Claim PIN verification (when customer inputs PIN on Pickup screen)
-router.post('/verify-pin', validatePinPayload, ordersController.handleVerifyPin);
+// Claim PIN verification (when customer inputs PIN on Kiosk Pickup screen)
+router.post('/verify-pin', requireKioskAuth, validatePinPayload, ordersController.handleVerifyPin);
 
-// Cashless payment confirmation (QRPH / GCash) to unlock compartment
-router.post('/:id/confirm-payment', ordersController.handleConfirmPayment);
+// Cashless payment confirmation (QRPH / GCash) on Kiosk to unlock compartment
+router.post('/:id/confirm-payment', requireKioskAuth, ordersController.handleConfirmPayment);
 
-// Financial analytics & KPIs for Operator Dashboard (Revenue, Breakdown, Recent)
-router.get('/analytics/payments', ordersController.handleGetPaymentAnalytics);
+// Financial analytics & KPIs for Operator Dashboard
+router.get('/analytics/payments', requireAuth('operator'), ordersController.handleGetPaymentAnalytics);
 
-// Check order status
+// Check order status (public QR tracker returns sanitized status only; never exposes claim_pin)
 router.get('/:id', ordersController.handleGetOrder);
 
 // Rider collects dirty laundry from locker compartment
-router.post('/:id/collect', ordersController.handleDriverCollect);
+router.post('/:id/collect', requireAuth('rider'), ordersController.handleDriverCollect);
 
-// Facility operator updates laundry weight & price, marks in_wash
-router.post('/:id/intake', ordersController.handleOrderIntake);
+// Facility operator updates laundry price, marks in_wash
+router.post('/:id/intake', requireAuth('operator'), ordersController.handleOrderIntake);
 
 // Facility operator marks washed laundry ready for rider delivery
-router.post('/:id/ready-for-delivery', ordersController.handleMarkReadyForDelivery);
+router.post('/:id/ready-for-delivery', requireAuth('operator'), ordersController.handleMarkReadyForDelivery);
 
 // Rider delivers clean laundry back to locker compartment
-router.post('/:id/deliver', ordersController.handleDriverDeliver);
+router.post('/:id/deliver', requireAuth('rider'), ordersController.handleDriverDeliver);
 
 export default router;

@@ -7,7 +7,10 @@ import * as pricingService from '../services/pricingService.js';
 // GET /api/pricing?operatorId=123
 export async function handleGetOperatorPricing(req, res, next) {
   try {
-    const { operatorId } = req.query;
+    let operatorId = req.query.operatorId;
+    if (req.user && req.user.role === 'operator') {
+      operatorId = req.user.id;
+    }
     const pricing = await pricingService.getOperatorPricing(operatorId);
     return res.status(200).json({
       success: true,
@@ -24,12 +27,16 @@ export async function handleGetOperatorPricing(req, res, next) {
 // PUT /api/pricing
 export async function handleSaveOperatorPricing(req, res, next) {
   try {
-    const { operatorId, services, addons } = req.body || {};
+    const { services, addons } = req.body || {};
+    let operatorId = null;
+    if (req.user && req.user.role === 'operator') {
+      operatorId = Number(req.user.id);
+    }
 
     if (!operatorId) {
-      return res.status(400).json({
+      return res.status(401).json({
         success: false,
-        message: 'operatorId is required to save service and pricing settings.',
+        message: 'Authenticated operator is required to save service and pricing settings.',
       });
     }
 

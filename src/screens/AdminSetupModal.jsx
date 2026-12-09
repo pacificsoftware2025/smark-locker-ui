@@ -1290,7 +1290,7 @@ export function AdminSetupModal(props) {
                   isSavingDb && styles.primarySubmitBtnSaving,
                 ]}
                 onPress={handleSaveConfig}
-                disabled={isSavingDb}
+                disabled={isSavingDb || isSavedFeedback}
                 activeOpacity={0.85}
               >
                 {isSavingDb ? (

@@ -537,6 +537,82 @@ async function ensureRemoteCommandsTable() {
   remoteCmdTableEnsured = true;
 }
 
+// Ownership check: verifies that the given operator owns the target station
+export async function assertOperatorOwnsStation(stationId, operatorId) {
+  const normStationId = String(stationId || '').trim().toUpperCase();
+  const res = await query(
+    'SELECT id, operator_id FROM locker_stations WHERE UPPER(id) = $1 LIMIT 1;',
+    [normStationId]
+  );
+  if (!res.rows || res.rows.length === 0) {
+    const err = new Error(`Locker ${normStationId} was not found.`);
+    err.statusCode = 404;
+    throw err;
+  }
+  const station = res.rows[0];
+  if (Number(station.operator_id) !== Number(operatorId)) {
+    const err = new Error('Forbidden: You do not own this locker station.');
+    err.statusCode = 403;
+    throw err;
+  }
+  return station;
+}
+
+// Rider authorization check: verifies the rider is opening a door for a valid active order
+export async function assertRiderCanOpenDoor(stationId, boxNumber, orderId) {
+  const normStationId = String(stationId || '').trim().toUpperCase();
+  const normBox = String(boxNumber || '').trim().padStart(2, '0');
+  if (!orderId) {
+    const err = new Error('Forbidden: Riders must specify an active orderId to open a compartment.');
+    err.statusCode = 403;
+    throw err;
+  }
+
+  const orderRes = await query(
+    `SELECT id, station_id, compartment_number, dropoff_box_number, status
+     FROM orders WHERE id = $1 LIMIT 1;`,
+    [orderId]
+  );
+  if (!orderRes.rows || orderRes.rows.length === 0) {
+    const err = new Error(`Order ${orderId} was not found.`);
+    err.statusCode = 404;
+    throw err;
+  }
+
+  const order = orderRes.rows[0];
+  if (order.status === 'dropped_off' || order.status === 'pending_pickup') {
+    const orderBox = String(order.dropoff_box_number || order.compartment_number || '').trim().padStart(2, '0');
+    if (String(order.station_id || '').trim().toUpperCase() !== normStationId || orderBox !== normBox) {
+      const err = new Error('Forbidden: Box does not match the drop-off compartment for this order.');
+      err.statusCode = 403;
+      throw err;
+    }
+    return order;
+  }
+
+  if (order.status === 'ready_for_delivery') {
+    if (String(order.station_id || '').trim().toUpperCase() !== normStationId) {
+      const err = new Error('Forbidden: Station does not match the assigned locker station for this order.');
+      err.statusCode = 403;
+      throw err;
+    }
+    const compRes = await query(
+      `SELECT status FROM locker_compartments WHERE UPPER(station_id) = $1 AND box_number = $2 LIMIT 1;`,
+      [normStationId, normBox]
+    );
+    if (!compRes.rows || compRes.rows.length === 0 || compRes.rows[0].status !== 'available') {
+      const err = new Error('Forbidden: Selected compartment is not available for delivery.');
+      err.statusCode = 403;
+      throw err;
+    }
+    return order;
+  }
+
+  const err = new Error(`Forbidden: Order ${orderId} is not in a rider-accessible state (${order.status}).`);
+  err.statusCode = 403;
+  throw err;
+}
+
 // Queues a remote door-open command for the physical kiosk terminal to execute via LockerModule.openBox
 export async function enqueueRemoteOpenDoor(stationId, boxNumber, orderId) {
   const normStationId = String(stationId || '').trim().toUpperCase();

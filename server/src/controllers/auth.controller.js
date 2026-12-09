@@ -80,14 +80,9 @@ export async function handleLogin(req, res, next) {
  */
 export async function handleGetMe(req, res, next) {
   try {
-    const authHeader = req.headers.authorization;
     let operatorId = null;
-
-    if (authHeader && authHeader.startsWith('Bearer sll_op_')) {
-      const parts = authHeader.replace('Bearer ', '').split('_');
-      operatorId = parseInt(parts[2], 10);
-    } else if (req.query.id) {
-      operatorId = parseInt(req.query.id, 10);
+    if (req.user && req.user.role === 'operator') {
+      operatorId = Number(req.user.id);
     }
 
     if (!operatorId || isNaN(operatorId)) {
@@ -206,14 +201,9 @@ export async function handleLoginRider(req, res, next) {
  */
 export async function handleGetRiderMe(req, res, next) {
   try {
-    const authHeader = req.headers.authorization;
     let riderId = null;
-
-    if (authHeader && authHeader.startsWith('Bearer sll_rd_')) {
-      const parts = authHeader.replace('Bearer ', '').split('_');
-      riderId = parseInt(parts[2], 10);
-    } else if (req.query.id) {
-      riderId = parseInt(req.query.id, 10);
+    if (req.user && req.user.role === 'rider') {
+      riderId = Number(req.user.id);
     }
 
     if (!riderId || isNaN(riderId)) {

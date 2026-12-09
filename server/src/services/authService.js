@@ -1,5 +1,6 @@
 import crypto from 'crypto';
 import { query } from '../config/db.js';
+import { signJwt } from '../middleware/auth.js';
 
 // ==============================================================================
 // AUTHENTICATION & OPERATOR SERVICE: authService.js
@@ -33,11 +34,10 @@ export function verifyPassword(password, storedPasswordHash) {
 }
 
 /**
- * Generates an opaque session authentication token.
+ * Generates a signed HS256 JWT session token for an Operator.
  */
 export function generateSessionToken(operatorId) {
-  const randomHex = crypto.randomBytes(24).toString('hex');
-  return `sll_op_${operatorId}_${Date.now()}_${randomHex}`;
+  return signJwt({ id: Number(operatorId), role: 'operator' });
 }
 
 let operatorsSchemaCleaned = false;
@@ -246,11 +246,10 @@ export async function ensureRidersTable() {
 }
 
 /**
- * Generates an opaque session authentication token for a Rider (`sll_rd_<id>_...`).
+ * Generates a signed HS256 JWT session token for a Rider.
  */
 export function generateRiderSessionToken(riderId) {
-  const randomHex = crypto.randomBytes(24).toString('hex');
-  return `sll_rd_${riderId}_${Date.now()}_${randomHex}`;
+  return signJwt({ id: Number(riderId), role: 'rider' });
 }
 
 /**

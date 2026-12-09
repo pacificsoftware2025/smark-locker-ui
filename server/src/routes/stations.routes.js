@@ -1,32 +1,37 @@
 import { Router } from 'express';
 import * as stationsController from '../controllers/stations.controller.js';
+import {
+  requireAuth,
+  requireKioskAuth,
+  requireOperatorOrKiosk,
+} from '../middleware/auth.js';
 
 const router = Router();
 
-// Fleet locker stations list for operator dashboard
-router.get('/', stationsController.handleGetAllStations);
+// Fleet locker stations list for operator dashboard & rider
+router.get('/', requireAuth('operator', 'rider'), stationsController.handleGetAllStations);
 
 // Pairing & binding lifecycle routes
-router.post('/pair-request', stationsController.handlePairRequest);
-router.get('/:stationId/pairing-status', stationsController.handleGetPairingStatus);
-router.post('/pair-confirm', stationsController.handlePairConfirm);
-router.post('/:stationId/unbind', stationsController.handleUnbindStation);
+router.post('/pair-request', requireAuth('operator'), stationsController.handlePairRequest);
+router.get('/:stationId/pairing-status', requireOperatorOrKiosk, stationsController.handleGetPairingStatus);
+router.post('/pair-confirm', requireKioskAuth, stationsController.handlePairConfirm);
+router.post('/:stationId/unbind', requireAuth('operator'), stationsController.handleUnbindStation);
 
 // Save and synchronize locker station settings and door sizes to database
-router.post('/sync', stationsController.handleSyncSettings);
+router.post('/sync', requireKioskAuth, stationsController.handleSyncSettings);
 
 // Live compartment availability for kiosk display
-router.get('/:id/availability', stationsController.handleGetAvailability);
+router.get('/:id/availability', requireOperatorOrKiosk, stationsController.handleGetAvailability);
 
-// Live full compartment telemetry for Operator Dashboard
-router.get('/:id/compartments', stationsController.handleGetCompartments);
+// Live full compartment telemetry for Operator Dashboard & Rider
+router.get('/:id/compartments', requireAuth('operator', 'rider'), stationsController.handleGetCompartments);
 
 // Activate or deactivate a specific compartment door (maintenance toggle)
-router.patch('/:stationId/compartments/:boxNumber/status', stationsController.handleUpdateCompartmentStatus);
-router.post('/:stationId/compartments/:boxNumber/status', stationsController.handleUpdateCompartmentStatus);
+router.patch('/:stationId/compartments/:boxNumber/status', requireAuth('operator'), stationsController.handleUpdateCompartmentStatus);
+router.post('/:stationId/compartments/:boxNumber/status', requireAuth('operator'), stationsController.handleUpdateCompartmentStatus);
 
 // Remote door open command queue (Rider / Operator -> Kiosk SDK)
-router.post('/:stationId/remote-open', stationsController.handleRemoteOpenDoor);
-router.get('/:stationId/remote-commands', stationsController.handlePollRemoteCommands);
+router.post('/:stationId/remote-open', requireAuth('operator', 'rider'), stationsController.handleRemoteOpenDoor);
+router.get('/:stationId/remote-commands', requireKioskAuth, stationsController.handlePollRemoteCommands);
 
 export default router;

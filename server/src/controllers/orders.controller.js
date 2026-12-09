@@ -1,4 +1,5 @@
 import * as orderService from '../services/orderService.js';
+import { extractBearerToken, verifyJwt } from '../middleware/auth.js';
 
 // ==============================================================================
 // CONTROLLER: Orders
@@ -87,7 +88,7 @@ export async function handleConfirmPayment(req, res, next) {
 export async function handleGetPaymentAnalytics(req, res, next) {
   try {
     const { stationId } = req.query;
-    const analytics = await orderService.getPaymentAnalytics(stationId);
+    const analytics = await orderService.getPaymentAnalytics(stationId, req.user.id);
 
     return res.status(200).json({
       success: true,
@@ -111,11 +112,46 @@ export async function handleGetOrder(req, res, next) {
       });
     }
 
+    const token = extractBearerToken(req);
+    const authUser = verifyJwt(token);
+
+    if (!authUser) {
+      // Public QR order tracking view: strip customer PII and sensitive payment references
+      const publicOrder = {
+        id: order.id,
+        station_id: order.station_id,
+        station_name: order.station_name,
+        compartment_number: order.compartment_number,
+        dropoff_box_number: order.dropoff_box_number,
+        pickup_box_number: order.pickup_box_number,
+        status: order.status,
+        service_tier: order.service_tier,
+        service_size: order.service_size,
+        temperature: order.temperature,
+        amount: order.amount,
+        is_paid: order.is_paid,
+        selected_addons: order.selected_addons || [],
+        created_at: order.created_at,
+        updated_at: order.updated_at,
+      };
+      return res.status(200).json({
+        success: true,
+        data: publicOrder,
+      });
+    }
+
+    if (authUser.role === 'operator') {
+      await orderService.assertOperatorOwnsOrder(id, authUser.id);
+    }
+
     return res.status(200).json({
       success: true,
       data: order,
     });
   } catch (err) {
+    if (err.statusCode) {
+      return res.status(err.statusCode).json({ success: false, message: err.message });
+    }
     next(err);
   }
 }
@@ -124,7 +160,10 @@ export async function handleGetOrder(req, res, next) {
 export async function handleListOrders(req, res, next) {
   try {
     const { status, operatorId, operator_id } = req.query;
-    const opId = operatorId || operator_id || null;
+    const opId =
+      req.user && req.user.role === 'operator'
+        ? req.user.id
+        : operatorId || operator_id || null;
     const orders = await orderService.listOrders(status, opId);
 
     return res.status(200).json({
@@ -158,6 +197,7 @@ export async function handleOrderIntake(req, res, next) {
   try {
     const { id } = req.params;
     const { weightKg, amount } = req.body;
+    await orderService.assertOperatorOwnsOrder(id, req.user.id);
     const order = await orderService.updateOrderIntake(id, weightKg, amount);
 
     return res.status(200).json({
@@ -166,6 +206,9 @@ export async function handleOrderIntake(req, res, next) {
       data: order,
     });
   } catch (err) {
+    if (err.statusCode) {
+      return res.status(err.statusCode).json({ success: false, message: err.message });
+    }
     next(err);
   }
 }
@@ -174,6 +217,7 @@ export async function handleOrderIntake(req, res, next) {
 export async function handleMarkReadyForDelivery(req, res, next) {
   try {
     const { id } = req.params;
+    await orderService.assertOperatorOwnsOrder(id, req.user.id);
     const order = await orderService.markOrderReadyForDelivery(id);
 
     return res.status(200).json({
@@ -182,6 +226,9 @@ export async function handleMarkReadyForDelivery(req, res, next) {
       data: order,
     });
   } catch (err) {
+    if (err.statusCode) {
+      return res.status(err.statusCode).json({ success: false, message: err.message });
+    }
     next(err);
   }
 }
@@ -199,7 +246,6 @@ export async function handleDriverDeliver(req, res, next) {
       data: {
         orderId: order.id,
         pickupBoxNumber: order.pickup_box_number,
-        claimPin: order.claim_pin,
         status: order.status,
       },
     });
