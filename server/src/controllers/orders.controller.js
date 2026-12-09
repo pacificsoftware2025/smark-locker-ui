@@ -116,11 +116,12 @@ export async function handleGetOrder(req, res, next) {
     const authUser = verifyJwt(token);
 
     if (!authUser) {
-      // Public QR order tracking view: strip customer PII and sensitive payment references
+      // Public QR order tracking view: strip sensitive contact PII and payment references
       const publicOrder = {
         id: order.id,
         station_id: order.station_id,
         station_name: order.station_name,
+        customer_name: order.customer_name,
         compartment_number: order.compartment_number,
         dropoff_box_number: order.dropoff_box_number,
         pickup_box_number: order.pickup_box_number,
@@ -128,6 +129,8 @@ export async function handleGetOrder(req, res, next) {
         service_tier: order.service_tier,
         service_size: order.service_size,
         temperature: order.temperature,
+        special_instructions: order.special_instructions,
+        weight_kg: order.weight_kg,
         amount: order.amount,
         is_paid: order.is_paid,
         selected_addons: order.selected_addons || [],

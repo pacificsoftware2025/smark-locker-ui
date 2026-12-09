@@ -286,7 +286,7 @@ export function ServicePreferenceModal(props) {
               <View style={styles.badgeRow}>
                 <View style={styles.stationBadge}>
                   <View style={styles.livePulseDot} />
-                  <Text style={styles.stationText}>{stationId}</Text>
+                  <Text style={styles.stationText}>Online</Text>
                 </View>
                 
                 <View style={styles.boxBadge}>

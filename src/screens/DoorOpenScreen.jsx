@@ -34,9 +34,21 @@ export function DoorOpenScreen(props) {
   // (Prevents premature auto-advance when running on a phone/emulator without sensors)
   const hasObservedDoorOpenRef = useRef(false);
 
-  const trackingUrl = orderId
-    ? `${ENV.smartLockerWebUrl}/?track=${encodeURIComponent(orderId)}`
-    : ENV.smartLockerWebUrl;
+  let trackingUrl = ENV.smartLockerWebUrl;
+  if (orderId) {
+    trackingUrl = `${ENV.smartLockerWebUrl}/?track=${encodeURIComponent(orderId)}`;
+  }
+
+  let heroTitle = 'Deposit Your Laundry';
+  let subtitleText = 'Place your bag inside, scan the QR below, and push the door shut.';
+  let stepOneTitle = 'Load Laundry';
+  let stepOneDesc = 'Place your bag neatly inside';
+  if (flowType === 'pickup') {
+    heroTitle = 'Collect Your Laundry';
+    subtitleText = 'Take your clean laundry out, then push the door shut.';
+    stepOneTitle = 'Collect Bag';
+    stepOneDesc = 'Take your clean laundry out';
+  }
 
   // useEffect starts a 1-second timer when this screen appears and clears it on exit
   useEffect(function () {
@@ -103,9 +115,14 @@ export function DoorOpenScreen(props) {
     }
   }
 
+  let doneButtonText = 'Done';
+  if (isFinishing) {
+    doneButtonText = 'Closing...';
+  }
+
   return (
     <View style={styles.container}>
-      {/* 1. Minimal Header: Brand Logo & Calm Countdown Pill */}
+      {/* 1. Top Bar: Brand Logo & Auto-Close Countdown Pill */}
       <View style={styles.topBar}>
         <Image
           source={grabNGoLogo}
@@ -114,69 +131,86 @@ export function DoorOpenScreen(props) {
         />
 
         <View style={styles.timerPill}>
+          <View style={styles.timerDot} />
           <Text style={styles.timerText}>Auto-close in {secondsRemaining}s</Text>
         </View>
       </View>
 
-      {/* 2. Combined 1-Page Content: Door Open + Steps + Tracking QR */}
-      <View style={styles.centerContent}>
-        <View style={styles.doorHeroRow}>
-          <View style={styles.doorBadge}>
-            <Text style={styles.doorNumber}>{assignedBox}</Text>
+      {/* 2. Main Kiosk Content */}
+      <View style={styles.mainContent}>
+        {/* Bold Dark-Slate Hero Banner */}
+        <View style={styles.heroBanner}>
+          <View style={styles.heroTopRow}>
+            <View style={styles.liveStatusPill}>
+              <View style={styles.liveStatusDot} />
+              <Text style={styles.liveStatusText}>DOOR UNLOCKED</Text>
+            </View>
+
+            {Boolean(orderId) && (
+              <View style={styles.heroOrderPill}>
+                <Text style={styles.heroOrderText}>{orderId}</Text>
+              </View>
+            )}
           </View>
-          <View style={styles.doorHeroText}>
-            <Text style={styles.title}>Door #{assignedBox} is Open</Text>
-            <Text style={styles.subtitle}>
-              {flowType === 'pickup'
-                ? 'Collect your laundry inside, then push the door shut.'
-                : 'Place your laundry inside, scan the QR to track, and close the door.'}
-            </Text>
+
+          <View style={styles.heroBodyRow}>
+            <View style={styles.doorBadge}>
+              <Text style={styles.doorBadgeLabel}>BOX</Text>
+              <Text style={styles.doorNumber}>{assignedBox}</Text>
+            </View>
+
+            <View style={styles.doorHeroText}>
+              <Text style={styles.title}>{heroTitle}</Text>
+              <Text style={styles.subtitle}>{subtitleText}</Text>
+            </View>
           </View>
         </View>
 
-        {/* Compact 2-Step Guide */}
-        <View style={styles.stepsBox}>
-          <View style={styles.stepRow}>
+        {/* Side-by-Side 2-Step Tiles */}
+        <View style={styles.stepsGrid}>
+          <View style={styles.stepTile}>
             <View style={styles.stepNum}>
               <Text style={styles.stepNumText}>1</Text>
             </View>
-            <Text style={styles.stepText}>
-              {flowType === 'pickup'
-                ? 'Take your clean laundry bag from the compartment'
-                : 'Place your laundry bag neatly inside'}
-            </Text>
+            <View style={styles.stepTileTextWrap}>
+              <Text style={styles.stepTileTitle}>{stepOneTitle}</Text>
+              <Text style={styles.stepTileDesc}>{stepOneDesc}</Text>
+            </View>
           </View>
 
-          <View style={styles.divider} />
-
-          <View style={styles.stepRow}>
+          <View style={styles.stepTile}>
             <View style={styles.stepNum}>
               <Text style={styles.stepNumText}>2</Text>
             </View>
-            <Text style={styles.stepText}>Push the door firmly until it clicks shut</Text>
+            <View style={styles.stepTileTextWrap}>
+              <Text style={styles.stepTileTitle}>Close Door</Text>
+              <Text style={styles.stepTileDesc}>Push until it clicks shut</Text>
+            </View>
           </View>
         </View>
 
-        {/* Combined Tracking QR Card for Drop-off */}
-        {showQrOnPage ? (
-          <View style={styles.qrCard}>
-            <View style={styles.qrCardHeader}>
-              <Text style={styles.qrTitle}>SCAN TO TRACK ORDER</Text>
-              <Text style={styles.qrOrderTag}>{orderId}</Text>
-            </View>
+        {/* Ticket-Style QR Pass (Drop-off) or Pickup Confirmation */}
+        {showQrOnPage && (
+          <View style={styles.qrTicket}>
+            <Text style={styles.qrTitle}>SCAN TO TRACK YOUR LAUNDRY</Text>
 
             <View style={styles.qrWrapper}>
-              <QrCodeMatrix value={trackingUrl} size={150} />
+              <QrCodeMatrix value={trackingUrl} size={152} />
             </View>
 
             <Text style={styles.qrSubtitle}>
-              Scan with your phone camera to view live laundry updates.
+              Point your phone camera at the QR code for live wash &amp; pickup updates.
             </Text>
           </View>
-        ) : (
-          Boolean(orderId) && (
-            <Text style={styles.helperNote}>Order {orderId}</Text>
-          )
+        )}
+
+        {!showQrOnPage && Boolean(orderId) && (
+          <View style={styles.pickupCard}>
+            <Text style={styles.pickupTitle}>PICKUP COMPLETE</Text>
+            <Text style={styles.pickupDesc}>
+              Thank you for using Grab &apos;n Go Laundry Locker.
+            </Text>
+          </View>
         )}
       </View>
 
@@ -186,9 +220,9 @@ export function DoorOpenScreen(props) {
           activeOpacity={0.85}
           onPress={handleDoneClick}
           disabled={isFinishing}
-          style={styles.doneBtn}
+          style={[styles.doneBtn, isFinishing && styles.doneBtnDisabled]}
         >
-          <Text style={styles.doneBtnText}>Done • I've Closed the Door</Text>
+          <Text style={styles.doneBtnText}>{doneButtonText}</Text>
         </TouchableOpacity>
       </View>
     </View>
@@ -200,12 +234,12 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: COLORS.white,
     paddingHorizontal: 24,
-    paddingTop: 20,
-    paddingBottom: 24,
+    paddingTop: 18,
+    paddingBottom: 22,
     justifyContent: 'space-between',
   },
 
-  // Minimal Top Bar
+  // Top Bar
   topBar: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -216,206 +250,270 @@ const styles = StyleSheet.create({
     height: 36,
   },
   timerPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
     backgroundColor: COLORS.slate100,
     paddingHorizontal: 12,
-    paddingVertical: 6,
+    paddingVertical: 7,
+    borderRadius: 6,
+  },
+  timerDot: {
+    width: 7,
+    height: 7,
     borderRadius: 4,
+    backgroundColor: COLORS.orange,
   },
   timerText: {
     fontFamily: FONTS.family,
     fontSize: 12,
     fontWeight: '700',
-    color: COLORS.slate600,
+    color: COLORS.slate700,
   },
 
-  // Centered Hero & Minimal Steps + QR
-  centerContent: {
+  // Main Content
+  mainContent: {
+    flex: 1,
+    justifyContent: 'center',
     width: '100%',
+    gap: 14,
+    paddingVertical: 10,
+  },
+
+  // Dark Slate Hero Banner
+  heroBanner: {
+    backgroundColor: COLORS.slate900,
+    borderRadius: 12,
+    padding: 15,
     gap: 12,
   },
-  doorHeroRow: {
+  heroTopRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 14,
-    backgroundColor: COLORS.slate50,
+    justifyContent: 'space-between',
+  },
+  liveStatusPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: 'rgba(16, 185, 129, 0.16)',
     borderWidth: 1,
-    borderColor: COLORS.slate200,
-    borderRadius: 6,
-    padding: 12,
+    borderColor: 'rgba(16, 185, 129, 0.4)',
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: 4,
+  },
+  liveStatusDot: {
+    width: 7,
+    height: 7,
+    borderRadius: 4,
+    backgroundColor: COLORS.emerald,
+  },
+  liveStatusText: {
+    fontFamily: FONTS.family,
+    fontSize: 10.5,
+    fontWeight: '800',
+    color: COLORS.emerald,
+    letterSpacing: 0.7,
+  },
+  heroOrderPill: {
+    backgroundColor: COLORS.slate800,
+    borderWidth: 1,
+    borderColor: COLORS.slate700,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 4,
+  },
+  heroOrderText: {
+    fontFamily: FONTS.family,
+    fontSize: 11,
+    fontWeight: '800',
+    color: COLORS.slate200,
+  },
+  heroBodyRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 16,
   },
   doorBadge: {
-    width: 60,
-    height: 60,
-    borderRadius: 6,
-    backgroundColor: COLORS.orangeSubtle,
-    borderWidth: 1.5,
-    borderColor: COLORS.orange,
+    width: 74,
+    height: 74,
+    borderRadius: 10,
+    backgroundColor: COLORS.orange,
     alignItems: 'center',
     justifyContent: 'center',
   },
+  doorBadgeLabel: {
+    fontFamily: FONTS.family,
+    fontSize: 10,
+    fontWeight: '800',
+    color: COLORS.orangeSubtle,
+    letterSpacing: 1,
+  },
   doorNumber: {
     fontFamily: FONTS.family,
-    fontSize: 24,
+    fontSize: 30,
     fontWeight: '900',
-    color: COLORS.orange,
+    color: COLORS.white,
     letterSpacing: -0.5,
+    lineHeight: 34,
   },
   doorHeroText: {
     flex: 1,
-    gap: 2,
+    gap: 4,
   },
   title: {
     fontFamily: FONTS.family,
-    fontSize: 20,
-    fontWeight: '800',
-    color: COLORS.emerald,
+    fontSize: 22,
+    fontWeight: '900',
+    color: COLORS.white,
     letterSpacing: -0.3,
   },
   subtitle: {
     fontFamily: FONTS.family,
     fontSize: 12.5,
     fontWeight: '500',
-    color: COLORS.slate500,
-    lineHeight: 17,
+    color: COLORS.slate300,
+    lineHeight: 18,
   },
 
-  // Minimal 2-Step Card
-  stepsBox: {
-    width: '100%',
-    backgroundColor: COLORS.white,
-    borderRadius: 6,
-    paddingVertical: 12,
-    paddingHorizontal: 14,
-    borderWidth: 1,
-    borderColor: COLORS.slate200,
+  // Side-by-Side 2-Step Tiles
+  stepsGrid: {
+    flexDirection: 'row',
+    gap: 10,
   },
-  stepRow: {
+  stepTile: {
+    flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
+    backgroundColor: COLORS.slate50,
+    borderWidth: 1,
+    borderColor: COLORS.slate200,
+    borderRadius: 10,
+    paddingVertical: 12,
+    paddingHorizontal: 12,
   },
   stepNum: {
-    width: 22,
-    height: 22,
-    borderRadius: 4,
-    backgroundColor: COLORS.orange,
+    width: 26,
+    height: 26,
+    borderRadius: 6,
+    backgroundColor: COLORS.slate900,
     alignItems: 'center',
     justifyContent: 'center',
   },
   stepNumText: {
     fontFamily: FONTS.family,
-    fontSize: 11,
+    fontSize: 12,
     fontWeight: '800',
     color: COLORS.white,
   },
-  stepText: {
-    fontFamily: FONTS.family,
+  stepTileTextWrap: {
     flex: 1,
-    fontSize: 13,
-    fontWeight: '600',
-    color: COLORS.slate800,
   },
-  divider: {
-    height: 1,
-    backgroundColor: COLORS.slate100,
-    marginVertical: 9,
-  },
-  helperNote: {
+  stepTileTitle: {
     fontFamily: FONTS.family,
-    fontSize: 12,
-    fontWeight: '600',
-    color: COLORS.slate400,
-    textAlign: 'center',
+    fontSize: 13,
+    fontWeight: '800',
+    color: COLORS.slate900,
   },
-  qrCard: {
+  stepTileDesc: {
+    fontFamily: FONTS.family,
+    fontSize: 11.5,
+    fontWeight: '500',
+    color: COLORS.slate500,
+    marginTop: 1,
+  },
+
+  // Ticket-Style QR Pass
+  qrTicket: {
     width: '100%',
     backgroundColor: COLORS.slate50,
-    borderWidth: 1,
-    borderColor: COLORS.slate200,
-    borderRadius: 6,
+    borderWidth: 1.5,
+    borderStyle: 'dashed',
+    borderColor: COLORS.slate300,
+    borderRadius: 12,
     paddingVertical: 14,
-    paddingHorizontal: 16,
+    paddingHorizontal: 18,
     alignItems: 'center',
     gap: 10,
   },
-  qrCardHeader: {
-    width: '100%',
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-  },
   qrTitle: {
     fontFamily: FONTS.family,
-    fontSize: 11,
+    fontSize: 12,
     fontWeight: '800',
     color: COLORS.slate700,
-    letterSpacing: 0.5,
-  },
-  qrOrderTag: {
-    fontFamily: FONTS.family,
-    fontSize: 11,
-    fontWeight: '800',
-    color: COLORS.orange,
-    backgroundColor: COLORS.orangeSubtle,
-    paddingHorizontal: 8,
-    paddingVertical: 2,
-    borderRadius: 4,
-  },
-  qrSubtitle: {
-    fontFamily: FONTS.family,
-    fontSize: 12,
-    fontWeight: '500',
-    color: COLORS.slate500,
-    textAlign: 'center',
+    letterSpacing: 0.8,
   },
   qrWrapper: {
     alignItems: 'center',
     justifyContent: 'center',
     backgroundColor: COLORS.white,
-    padding: 8,
-    borderRadius: 4,
+    padding: 12,
+    borderRadius: 10,
     borderWidth: 1,
     borderColor: COLORS.slate200,
+  },
+  qrSubtitle: {
+    fontFamily: FONTS.family,
+    fontSize: 12,
+    fontWeight: '600',
+    color: COLORS.slate500,
+    textAlign: 'center',
+    lineHeight: 17,
+  },
+
+  // Pickup Confirmation Card
+  pickupCard: {
+    width: '100%',
+    backgroundColor: COLORS.emeraldSubtle,
+    borderWidth: 1,
+    borderColor: COLORS.emeraldBorder,
+    borderRadius: 12,
+    paddingVertical: 18,
+    paddingHorizontal: 18,
+    alignItems: 'center',
+    gap: 4,
+  },
+  pickupTitle: {
+    fontFamily: FONTS.family,
+    fontSize: 12,
+    fontWeight: '800',
+    color: COLORS.emeraldDark,
+    letterSpacing: 0.8,
+  },
+  pickupDesc: {
+    fontFamily: FONTS.family,
+    fontSize: 13,
+    fontWeight: '600',
+    color: COLORS.slate700,
+    textAlign: 'center',
   },
 
   // Bottom CTA Button
   footer: {
-    paddingTop: 8,
+    paddingTop: 4,
   },
   doneBtn: {
-    minHeight: 56,
-    borderRadius: 6,
+    minHeight: 60,
+    borderRadius: 10,
     backgroundColor: COLORS.orange,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 10,
     shadowColor: COLORS.orange,
     shadowOffset: { width: 0, height: 4 },
     shadowOpacity: 0.24,
     shadowRadius: 10,
     elevation: 3,
   },
+  doneBtnDisabled: {
+    opacity: 0.65,
+  },
   doneBtnText: {
     fontFamily: FONTS.family,
-    fontSize: 15.5,
+    fontSize: 16,
     fontWeight: '800',
     color: COLORS.white,
-  },
-  arrowCircle: {
-    width: 26,
-    height: 26,
-    borderRadius: 6,
-    backgroundColor: 'rgba(255, 255, 255, 0.24)',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  arrowText: {
-    fontFamily: FONTS.family,
-    fontSize: 14,
-    fontWeight: '800',
-    color: COLORS.white,
-    marginLeft: 1,
-    marginTop: -1,
   },
 });

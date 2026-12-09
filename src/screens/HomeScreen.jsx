@@ -432,7 +432,7 @@ export function HomeScreen(props) {
         {/* ------------------------------------------------------------- */}
         <View style={styles.footerBar}>
           <Text style={styles.footerText}>
-            Powered by Grab n Go Bar
+            Powered by <Text style={{ fontWeight: '800', color: COLORS.slate700 }}>Grab n Go Bar</Text>
           </Text>
         </View>
 
