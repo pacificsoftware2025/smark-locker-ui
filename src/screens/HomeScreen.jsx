@@ -103,25 +103,29 @@ export function HomeScreen(props) {
     lastTapRef.current = now;
   }
 
+  function promptSetupRequired() {
+    if (!isStationBound && isConfigured) {
+      Alert.alert(
+        'Remote Pairing Required',
+        `Station ${stationId} is set up locally but has not been paired by Central Management yet. Please complete pairing in the Operator Dashboard.`,
+        [{ text: 'OK' }]
+      );
+      return;
+    }
+    Alert.alert(
+      'Machine Setup Required',
+      'This locker station has not been provisioned yet. Please contact a technician or tap "Open Setup" to configure.',
+      [
+        { text: 'Open Setup', onPress: () => { if (onOpenAdmin) onOpenAdmin(); } },
+        { text: 'Cancel', style: 'cancel' },
+      ]
+    );
+  }
+
   // Drop-off validation handler
   function handleDropoffPress() {
     if (isUnprovisioned) {
-      if (!isStationBound && isConfigured) {
-        Alert.alert(
-          'Remote Pairing Required',
-          `Station ${stationId} is set up locally but has not been paired by Central Management yet. Please complete pairing in the Operator Dashboard.`,
-          [{ text: 'OK' }]
-        );
-        return;
-      }
-      Alert.alert(
-        'Machine Setup Required',
-        'This locker station has not been provisioned yet. Please contact a technician or tap "Open Setup" to configure.',
-        [
-          { text: 'Open Setup', onPress: () => { if (onOpenAdmin) onOpenAdmin(); } },
-          { text: 'Cancel', style: 'cancel' },
-        ]
-      );
+      promptSetupRequired();
       return;
     }
     if (isStationFull) {
@@ -134,6 +138,17 @@ export function HomeScreen(props) {
     }
     if (onStartDropoff) {
       onStartDropoff();
+    }
+  }
+
+  // Pick-up validation handler
+  function handlePickupPress() {
+    if (isUnprovisioned) {
+      promptSetupRequired();
+      return;
+    }
+    if (onStartPickup) {
+      onStartPickup();
     }
   }
 
@@ -298,12 +313,13 @@ export function HomeScreen(props) {
 
           {/* CARD 2: PICK UP LAUNDRY (Emerald Green Theme) */}
           <TouchableOpacity
-            activeOpacity={0.88}
-            onPress={onStartPickup}
+            activeOpacity={isUnprovisioned ? 0.7 : 0.88}
+            onPress={handlePickupPress}
             style={[
               styles.actionCard,
               styles.pickupCard,
               isCompact && styles.actionCardCompact,
+              isUnprovisioned && styles.cardDisabled,
             ]}
           >
             {/* Background subtle geometric accents */}
@@ -319,6 +335,16 @@ export function HomeScreen(props) {
                   </View>
                 </View>
               </View>
+
+              {!isConfigured ? (
+                <View style={styles.badgeSetup}>
+                  <Text style={styles.badgeSetupText}>SETUP REQUIRED</Text>
+                </View>
+              ) : !isStationBound ? (
+                <View style={styles.badgeUnbound}>
+                  <Text style={styles.badgeUnboundText}>UNBOUND</Text>
+                </View>
+              ) : null}
             </View>
 
             {/* Middle Title & Description */}
@@ -327,7 +353,9 @@ export function HomeScreen(props) {
                 Pick Up Laundry
               </Text>
               <Text style={styles.cardSubtitle}>
-                Claim clean laundry with PIN or QR code receipt
+                {!isReady
+                  ? 'Technician machine setup required before accepting pickups.'
+                  : 'Claim clean laundry with PIN or QR code receipt'}
               </Text>
             </View>
 
@@ -404,7 +432,7 @@ export function HomeScreen(props) {
         {/* ------------------------------------------------------------- */}
         <View style={styles.footerBar}>
           <Text style={styles.footerText}>
-            Grab n Go Bar &bull; Contactless 24/7 Smart Laundry Station
+            Powered by Grab n Go Bar
           </Text>
         </View>
 

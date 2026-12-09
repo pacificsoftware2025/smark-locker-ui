@@ -29,8 +29,12 @@ export async function createDropoffOrder(data) {
   } = data;
 
   const customerEmail = String(data.customerEmail || data.email || '').trim();
-  const cleanName = String(customerName || '').trim();
   const cleanPhone = String(contactNumber || '').trim();
+  const rawName = String(customerName || '').trim();
+  const cleanName = rawName || (cleanPhone.length >= 4 ? `Customer •${cleanPhone.slice(-4)}` : 'Face Scan Customer');
+  const faceEmbedding = Array.isArray(data.faceEmbedding) && data.faceEmbedding.length >= 32
+    ? data.faceEmbedding
+    : null;
   const cleanTemp = temperature || 'Cold';
   const cleanNotes = specialInstructions || 'Standard care';
   const rawAddons = Array.isArray(data.selectedAddons) ? data.selectedAddons : [];
@@ -144,6 +148,15 @@ export async function createDropoffOrder(data) {
 
   // Mark the compartment occupied
   await markCompartmentOccupied(stationId, assignedBox, orderId);
+
+  // Save optional face scan embedding linked to order + customer
+  if (faceEmbedding) {
+    await query(
+      `INSERT INTO order_face_scans (order_id, customer_id, face_embedding)
+       VALUES ($1, $2, $3::jsonb);`,
+      [orderId, customerId, JSON.stringify(faceEmbedding)]
+    );
+  }
 
   const createdOrder = orderResult.rows[0];
   createdOrder.customer_name = cleanName;

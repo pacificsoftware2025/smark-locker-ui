@@ -209,7 +209,18 @@ CREATE TABLE IF NOT EXISTS operator_pricing_settings (
   updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );
 
--- 10. Temporary Facial Recognition Testing Table (Isolated from production orders/customers)
+-- 10. Order Face Scans (Stores optional face embedding per drop-off order)
+CREATE TABLE IF NOT EXISTS order_face_scans (
+  id SERIAL PRIMARY KEY,
+  order_id VARCHAR(50) REFERENCES orders(id) ON DELETE CASCADE,
+  customer_id INTEGER REFERENCES customers(id) ON DELETE CASCADE,
+  face_embedding JSONB NOT NULL,
+  created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_order_face_scans_order ON order_face_scans(order_id);
+
+-- 11. Temporary Facial Recognition Testing Table (Isolated from production orders/customers)
 CREATE TABLE IF NOT EXISTS face_scan_testing (
   id SERIAL PRIMARY KEY,
   person_name VARCHAR(120) NOT NULL,

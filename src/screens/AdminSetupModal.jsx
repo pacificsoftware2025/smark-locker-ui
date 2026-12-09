@@ -270,9 +270,9 @@ export function AdminSetupModal(props) {
     if (authError) setAuthError('');
   }
 
-  // Generate Permanent Locker ID: "SLL-${randomNumbers}"
+  // Generate Permanent Locker ID: "SLL-XXXXXXXX" (8-digit random number)
   function handleGenerateLockerId() {
-    const randomNum = Math.floor(10000 + Math.random() * 90000); // 5-digit random number
+    const randomNum = Math.floor(10000000 + Math.random() * 90000000);
     const generatedId = `SLL-${randomNum}`;
     setStationId(generatedId);
     LoggerService.addLog('INFO', 'SYSTEM', `New Locker ID generated: ${generatedId}`);

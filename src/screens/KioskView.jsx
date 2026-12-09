@@ -9,6 +9,8 @@ import { PickupScreen } from './PickupScreen';
 import { PickupPaymentModal } from './PickupPaymentModal';
 import { AdminSetupModal } from './AdminSetupModal';
 import { IncomingPairingModal } from './IncomingPairingModal';
+import { DropoffMethodModal } from './DropoffMethodModal';
+import { FaceScanModal } from './FaceScanModal';
 import { openLockerDoor } from '../native/LockerBridge';
 import { submitDropoffOrder, fetchStationAvailability, pollPairingStatus, confirmPairingHandshake, pollRemoteCommands } from '../services/api';
 import {
@@ -45,6 +47,10 @@ export function KioskView() {
   // Incoming Remote Hardware Pairing Handshake state
   const [incomingPairingRequest, setIncomingPairingRequest] = useState(null);
   const [isApprovingPairing, setIsApprovingPairing] = useState(false);
+
+  // Drop-off Method & Face Scan Modal states
+  const [isDropoffMethodVisible, setIsDropoffMethodVisible] = useState(false);
+  const [isFaceScanVisible, setIsFaceScanVisible] = useState(false);
 
   // Load persisted machine profile on boot
   useEffect(function () {
@@ -261,6 +267,8 @@ export function KioskView() {
 
   // Handler to clear state and return to Home Screen
   function handleResetToHome() {
+    setIsDropoffMethodVisible(false);
+    setIsFaceScanVisible(false);
     setCurrentStep('HOME');
     setIsSubmittingOrder(false);
     setSessionOrder({
@@ -268,14 +276,39 @@ export function KioskView() {
       contactNumber: '',
       email: '',
       customerEmail: '',
+      faceEmbedding: null,
       assignedBox: '03',
       compartmentNumber: '03',
     });
   }
 
-  // 1. Customer taps "DROP OFF LAUNDRY"
+  // 1. Customer taps "DROP OFF LAUNDRY" -> Show Face Scan vs Manual choice
   function handleStartDropoff() {
+    setIsDropoffMethodVisible(true);
+  }
+
+  function handleChooseFaceScan() {
+    setIsDropoffMethodVisible(false);
+    setIsFaceScanVisible(true);
+  }
+
+  function handleChooseManualContact() {
+    setIsDropoffMethodVisible(false);
+    setIsFaceScanVisible(false);
     setCurrentStep('DROPOFF_CONTACT');
+  }
+
+  function handleFaceScanComplete(faceData) {
+    setIsFaceScanVisible(false);
+    setSessionOrder(function (prev) {
+      return {
+        ...prev,
+        customerName: faceData.customerName,
+        contactNumber: faceData.contactNumber,
+        faceEmbedding: faceData.faceEmbedding || null,
+      };
+    });
+    setCurrentStep('DROPOFF_PREFERENCE');
   }
 
   // 2. Customer completes contact form, advances to Laundry Preferences
@@ -333,6 +366,7 @@ export function KioskView() {
       temperature: sessionOrder.temperature,
       selectedAddons: sessionOrder.selectedAddons || [],
       specialInstructions: sessionOrder.specialInstructions,
+      faceEmbedding: sessionOrder.faceEmbedding || null,
       createdAt: new Date().toISOString(),
     };
 
@@ -538,6 +572,24 @@ export function KioskView() {
           isApproving={isApprovingPairing}
           onApprove={handleApprovePairing}
           onDecline={handleDeclinePairing}
+        />
+
+        {/* DROP-OFF METHOD CHOICE (FACE SCAN VS MANUAL) */}
+        <DropoffMethodModal
+          visible={isDropoffMethodVisible}
+          stationId={stationId}
+          onSelectFaceScan={handleChooseFaceScan}
+          onSelectManual={handleChooseManualContact}
+          onClose={() => setIsDropoffMethodVisible(false)}
+        />
+
+        {/* FACE SCAN CHECK-IN & CONTACT NUMBER MODAL */}
+        <FaceScanModal
+          visible={isFaceScanVisible}
+          stationId={stationId}
+          onComplete={handleFaceScanComplete}
+          onSwitchToManual={handleChooseManualContact}
+          onClose={() => setIsFaceScanVisible(false)}
         />
 
       </View>
