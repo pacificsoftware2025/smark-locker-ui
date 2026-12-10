@@ -132,22 +132,6 @@ export async function fetchStationAvailability(stationId = ENV.stationId) {
  * @param {string} pin Customer PIN
  */
 export async function verifyPickupPin(pin) {
-  // Universal Developer Demo PINs for instant preview & testing (even with empty DB)
-  if (pin === '123456' || pin === '888888' || pin === '000000') {
-    return {
-      success: true,
-      orderId: 'ORD-8821',
-      assignedBox: '05',
-      customerName: 'Maria Santos',
-      serviceTier: 'Wash, Dry & Fold',
-      weightKg: 5.2,
-      amount: 210.00,
-      isPaid: false,
-      qrCodeUrl: 'https://api.qrserver.com/v1/create-qr-code/?size=320x320&data=00020101021226600016PH.GCASH.DEMO0208ORD8821520459995303608540210.005802PH5912SMARTLOCKER6006MANILA6304',
-      isOfflineMode: true,
-    };
-  }
-
   const url = `${ENV.apiBaseUrl}/orders/verify-pin`;
 
   try {
@@ -188,27 +172,11 @@ export async function verifyPickupPin(pin) {
       };
     }
   } catch (err) {
-    console.warn('[Kiosk API] PIN verification server unreachable, using dev fallback:', err.message);
-    
-    // In dev / demo offline fallback mode: allow 4-6 digit test PINs
-    if (pin.length >= 4) {
-      return {
-        success: true,
-        orderId: 'ORD-DEMO',
-        assignedBox: '05',
-        customerName: 'Customer',
-        serviceTier: 'Wash, Dry & Fold',
-        weightKg: 4.5,
-        amount: 180.00,
-        isPaid: false,
-        qrCodeUrl: 'https://api.qrserver.com/v1/create-qr-code/?size=320x320&data=00020101021226600016PH.GCASH.DEMO0208DEMO01',
-        isOfflineMode: true,
-      };
-    }
+    console.warn('[Kiosk API] PIN verification server unreachable:', err.message);
 
     return {
       success: false,
-      message: 'Unable to verify PIN code right now. Please try again.',
+      message: 'Unable to verify PIN code right now. Please check your connection and try again.',
     };
   }
 }
