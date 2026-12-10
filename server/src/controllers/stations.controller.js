@@ -102,6 +102,7 @@ export async function handleGetPairingStatus(req, res, next) {
       totalDoors: realDoorCount,
       exists: statusData.exists !== false,
       operatorName: statusData.operator_name || statusData.operatorName || null,
+      operatorEmail: statusData.operator_email || statusData.operatorEmail || null,
     });
   } catch (err) {
     next(err);

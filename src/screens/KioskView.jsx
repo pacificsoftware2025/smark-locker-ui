@@ -119,9 +119,13 @@ export function KioskView() {
               stationName: res.stationName || 'Station ' + activeTerminalId,
               address: res.address || 'Assigned Branch Location',
               pairingCode: res.pairingCode || '849201',
+              pairingRequestedAt: res.pairingRequestedAt || null,
               totalDoors: res.totalDoors || res.total_compartments || 4,
               operatorName: res.operatorName || 'Operator',
+              operatorEmail: res.operatorEmail || '',
             });
+          } else if (res.bindingStatus !== 'PENDING_CONFIRMATION') {
+            setIncomingPairingRequest(null);
           }
         }
 
@@ -199,6 +203,14 @@ export function KioskView() {
     if (requestToDecline && requestToDecline.stationId) {
       await declinePairingHandshake(requestToDecline.stationId);
     }
+  }
+
+  function handlePairingTimeout() {
+    setIncomingPairingRequest(null);
+    Alert.alert(
+      'Pairing Timed Out',
+      'The pairing request expired after 60 seconds. Please send a new request from the Operator Dashboard.'
+    );
   }
 
   // Current screen state
@@ -582,6 +594,7 @@ export function KioskView() {
           isApproving={isApprovingPairing}
           onApprove={handleApprovePairing}
           onDecline={handleDeclinePairing}
+          onTimeout={handlePairingTimeout}
         />
 
         {/* DROP-OFF METHOD CHOICE (FACE SCAN VS MANUAL) */}

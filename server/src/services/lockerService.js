@@ -347,15 +347,34 @@ export async function getStationPairingStatus(stationId) {
   try {
     const sql = `
       SELECT s.id, s.name, s.address, s.total_compartments, s.status, s.binding_status, s.operator_id, s.pairing_code, s.pairing_requested_at, s.updated_at,
-             COALESCE(o.name, 'Carlos Test') AS operator_name
+             COALESCE(o.name, 'Operator') AS operator_name,
+             o.email AS operator_email
       FROM locker_stations s
       LEFT JOIN operators o ON o.id = s.operator_id
       WHERE s.id = $1;
     `;
     const res = await query(sql, [normStationId]);
     if (res.rows && res.rows.length > 0) {
+      const row = res.rows[0];
+      if (row.binding_status === 'PENDING_CONFIRMATION' && row.pairing_requested_at) {
+        const elapsedMs = Date.now() - new Date(row.pairing_requested_at).getTime();
+        if (elapsedMs >= 60000) {
+          await query(
+            `UPDATE locker_stations
+             SET binding_status = 'EXPIRED', pairing_code = NULL, updated_at = CURRENT_TIMESTAMP
+             WHERE id = $1 AND binding_status = 'PENDING_CONFIRMATION';`,
+            [normStationId]
+          );
+          return {
+            ...row,
+            binding_status: 'EXPIRED',
+            pairing_code: null,
+            exists: true,
+          };
+        }
+      }
       return {
-        ...res.rows[0],
+        ...row,
         exists: true,
       };
     }

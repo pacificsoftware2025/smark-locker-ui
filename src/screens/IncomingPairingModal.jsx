@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState, useEffect } from 'react';
 import { View, Text, TouchableOpacity, StyleSheet, Modal } from 'react-native';
 import { COLORS, FONTS } from '../theme';
 
@@ -14,10 +14,52 @@ export function IncomingPairingModal(props) {
   const requestData = props.requestData || {};
   const onApprove = props.onApprove;
   const onDecline = props.onDecline;
+  const onTimeout = props.onTimeout;
   const isApproving = Boolean(props.isApproving);
+
+  const [secondsLeft, setSecondsLeft] = useState(60);
+
+  useEffect(function () {
+    if (!visible) {
+      return undefined;
+    }
+
+    let initialSeconds = 60;
+    if (requestData.pairingRequestedAt) {
+      const elapsedSec = Math.floor((Date.now() - new Date(requestData.pairingRequestedAt).getTime()) / 1000);
+      initialSeconds = Math.max(0, 60 - elapsedSec);
+    }
+    setSecondsLeft(initialSeconds);
+
+    if (initialSeconds <= 0) {
+      if (onTimeout) {
+        onTimeout();
+      }
+      return undefined;
+    }
+
+    const timerId = setInterval(function () {
+      setSecondsLeft(function (prev) {
+        if (prev <= 1) {
+          clearInterval(timerId);
+          if (onTimeout) {
+            onTimeout();
+          }
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+
+    return function () {
+      clearInterval(timerId);
+    };
+  }, [visible, requestData.pairingCode, requestData.pairingRequestedAt]);
 
   if (!visible) return null;
 
+  const operatorName = requestData.operatorName || 'Operator';
+  const operatorEmail = requestData.operatorEmail || '';
   const stationName = requestData.stationName || 'Laundry Depot Station';
   const address = requestData.address || 'Assigned Location';
   const stationId = requestData.stationId || 'SLL-12901';
@@ -31,21 +73,38 @@ export function IncomingPairingModal(props) {
           
           {/* TOP ACCENT HEADER */}
           <View style={styles.header}>
-            <View style={styles.badgeRow}>
-              <View style={styles.pulseDot} />
-              <Text style={styles.badgeText}>INCOMING PAIRING REQUEST</Text>
+            <View style={styles.topMetaRow}>
+              <View style={styles.badgeRow}>
+                <View style={styles.pulseDot} />
+                <Text style={styles.badgeText}>INCOMING PAIRING REQUEST</Text>
+              </View>
+              <View style={styles.timerBadge}>
+                <Text style={styles.timerBadgeText}>{secondsLeft}s</Text>
+              </View>
             </View>
             <Text style={styles.title}>Hardware Station Binding</Text>
             <Text style={styles.subtitle}>
-              An operator from Central Management is requesting to remotely pair and provision this physical kiosk.
+              Verify the operator below before approving remote pairing for this kiosk.
             </Text>
           </View>
 
-          {/* STATION PROFILE DETAILS */}
+          {/* OPERATOR & STATION PROFILE DETAILS */}
           <View style={styles.detailsBlock}>
             <View style={styles.detailRow}>
+              <Text style={styles.detailLabel}>Requested By (Operator):</Text>
+              <Text style={styles.detailValuePrimary}>{operatorName}</Text>
+            </View>
+
+            {Boolean(operatorEmail) && (
+              <View style={styles.detailRow}>
+                <Text style={styles.detailLabel}>Operator Email:</Text>
+                <Text style={styles.detailValue}>{operatorEmail}</Text>
+              </View>
+            )}
+
+            <View style={styles.detailRow}>
               <Text style={styles.detailLabel}>Assigned Machine ID:</Text>
-              <Text style={styles.detailValuePrimary}>{stationId}</Text>
+              <Text style={styles.detailValue}>{stationId}</Text>
             </View>
 
             <View style={styles.detailRow}>
@@ -122,6 +181,12 @@ const styles = StyleSheet.create({
   header: {
     gap: 6,
   },
+  topMetaRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 4,
+  },
   badgeRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -132,7 +197,18 @@ const styles = StyleSheet.create({
     paddingHorizontal: 10,
     paddingVertical: 4,
     borderRadius: 4,
-    alignSelf: 'flex-start',
+  },
+  timerBadge: {
+    backgroundColor: '#0f172a',
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 4,
+  },
+  timerBadgeText: {
+    fontFamily: FONTS.family,
+    fontSize: 11,
+    fontWeight: '800',
+    color: '#ffffff',
   },
   pulseDot: {
     width: 7,
