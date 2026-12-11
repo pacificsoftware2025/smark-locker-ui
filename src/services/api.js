@@ -455,3 +455,55 @@ export async function fetchStationPricing(stationId) {
 
   return null;
 }
+
+/**
+ * Verifies the 6-digit Kiosk Master Setup PIN against the PostgreSQL platform_settings table.
+ * Returns { reachable: true, valid, message } when server responds,
+ * or { reachable: false } when offline/unreachable so the kiosk can use its local fallback.
+ */
+export async function verifyMasterSetupPin(pin) {
+  const url = `${ENV.apiBaseUrl}/stations/verify-master-pin`;
+
+  try {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(function () {
+      controller.abort();
+    }, 8000);
+
+    const response = await kioskFetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pin: String(pin || '').trim() }),
+      signal: controller.signal,
+    });
+
+    clearTimeout(timeoutId);
+
+    let json = {};
+    try {
+      json = await response.json();
+    } catch (parseErr) {
+      json = {};
+    }
+
+    if (response.ok) {
+      return {
+        reachable: true,
+        valid: Boolean(json && json.success),
+        message: (json && json.message) || '',
+      };
+    }
+
+    if (response.status === 400 || response.status === 401 || response.status === 403) {
+      return {
+        reachable: true,
+        valid: false,
+        message: (json && json.message) || 'Incorrect Master Security PIN. Access denied.',
+      };
+    }
+
+    return { reachable: false };
+  } catch (err) {
+    return { reachable: false };
+  }
+}

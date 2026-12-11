@@ -229,3 +229,103 @@ CREATE TABLE IF NOT EXISTS face_scan_testing (
   embedding JSONB NOT NULL,
   created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );
+
+-- ==============================================================================
+-- 12. SUPER ADMIN & PLATFORM GOVERNANCE TABLES (Normalized 3NF)
+-- ==============================================================================
+
+-- 12A. Super Admins (Platform Administrators)
+CREATE TABLE IF NOT EXISTS super_admins (
+  id SERIAL PRIMARY KEY,
+  name VARCHAR(150) NOT NULL,
+  email VARCHAR(150) UNIQUE NOT NULL,
+  password_hash VARCHAR(255) NOT NULL,
+  status VARCHAR(20) NOT NULL DEFAULT 'active',
+  last_login_at TIMESTAMP WITH TIME ZONE,
+  created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_super_admins_email ON super_admins(email);
+
+-- 12B. Operator Feature Settings (1:1 with operators — feature gates managed by Super Admin)
+CREATE TABLE IF NOT EXISTS operator_feature_settings (
+  operator_id INT PRIMARY KEY REFERENCES operators(id) ON DELETE CASCADE,
+  sms_enabled BOOLEAN NOT NULL DEFAULT FALSE,
+  epayment_enabled BOOLEAN NOT NULL DEFAULT FALSE,
+  updated_by_admin_id INT REFERENCES super_admins(id) ON DELETE SET NULL,
+  created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+);
+
+-- 12C. Station Payment Gateways (1:1 per locker station — ePayment credentials & status)
+CREATE TABLE IF NOT EXISTS station_payment_gateways (
+  id SERIAL PRIMARY KEY,
+  station_id VARCHAR(50) UNIQUE NOT NULL REFERENCES locker_stations(id) ON DELETE CASCADE,
+  provider VARCHAR(50) NOT NULL DEFAULT 'paymongo',
+  mode VARCHAR(20) NOT NULL DEFAULT 'sandbox',
+  public_key VARCHAR(255),
+  secret_key_encrypted TEXT,
+  webhook_secret_encrypted TEXT,
+  is_enabled BOOLEAN NOT NULL DEFAULT FALSE,
+  configured_by_admin_id INT REFERENCES super_admins(id) ON DELETE SET NULL,
+  created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_station_payment_gateways_station ON station_payment_gateways(station_id);
+
+-- 12D. Operator SMS Gateways (1:1 per operator — SMS provider credentials & status)
+CREATE TABLE IF NOT EXISTS operator_sms_gateways (
+  id SERIAL PRIMARY KEY,
+  operator_id INT UNIQUE NOT NULL REFERENCES operators(id) ON DELETE CASCADE,
+  provider VARCHAR(50) NOT NULL DEFAULT 'semaphore',
+  sender_name VARCHAR(50),
+  api_key_encrypted TEXT,
+  is_enabled BOOLEAN NOT NULL DEFAULT FALSE,
+  configured_by_admin_id INT REFERENCES super_admins(id) ON DELETE SET NULL,
+  created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_operator_sms_gateways_op ON operator_sms_gateways(operator_id);
+
+-- 12E. SMS Delivery Audit Logs (1:Many from operators and orders)
+CREATE TABLE IF NOT EXISTS sms_logs (
+  id SERIAL PRIMARY KEY,
+  operator_id INT REFERENCES operators(id) ON DELETE SET NULL,
+  order_id VARCHAR(50) REFERENCES orders(id) ON DELETE SET NULL,
+  recipient_phone VARCHAR(30) NOT NULL,
+  provider VARCHAR(50) NOT NULL,
+  sender_name VARCHAR(50),
+  message_body TEXT NOT NULL,
+  status VARCHAR(20) NOT NULL DEFAULT 'queued',
+  provider_response TEXT,
+  sent_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_sms_logs_op_sent ON sms_logs(operator_id, sent_at DESC);
+CREATE INDEX IF NOT EXISTS idx_sms_logs_order ON sms_logs(order_id);
+
+-- 12F. Super Admin Audit Logs (Immutable trail of platform admin actions)
+CREATE TABLE IF NOT EXISTS admin_audit_logs (
+  id SERIAL PRIMARY KEY,
+  super_admin_id INT REFERENCES super_admins(id) ON DELETE SET NULL,
+  action VARCHAR(100) NOT NULL,
+  target_type VARCHAR(50),
+  target_id VARCHAR(100),
+  details JSONB NOT NULL DEFAULT '{}'::jsonb,
+  ip_address VARCHAR(64),
+  created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_admin_audit_logs_admin ON admin_audit_logs(super_admin_id);
+CREATE INDEX IF NOT EXISTS idx_admin_audit_logs_created ON admin_audit_logs(created_at DESC);
+
+-- 12G. Platform Settings (Key-Value system settings such as hashed Kiosk Master PIN)
+CREATE TABLE IF NOT EXISTS platform_settings (
+  key VARCHAR(80) PRIMARY KEY,
+  value TEXT NOT NULL,
+  updated_by_admin_id INT REFERENCES super_admins(id) ON DELETE SET NULL,
+  updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+);

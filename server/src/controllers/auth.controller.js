@@ -95,6 +95,13 @@ export async function handleGetMe(req, res, next) {
       return res.status(404).json({ success: false, message: 'Operator not found' });
     }
 
+    if (operator.status !== 'active') {
+      return res.status(403).json({
+        success: false,
+        message: `Account is ${operator.status}. Please contact system administrator.`,
+      });
+    }
+
     return res.status(200).json({
       success: true,
       operator,

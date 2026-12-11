@@ -11,6 +11,16 @@ app.use(cors({ origin: ENV.corsOrigin }));
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 
+// Lightweight HTTP request logger (omits headers and request bodies to protect secrets/PINs)
+app.use((req, res, next) => {
+  const startedAt = Date.now();
+  res.on('finish', () => {
+    const durationMs = Date.now() - startedAt;
+    console.log(`[HTTP] ${req.method} ${req.originalUrl} -> ${res.statusCode} (${durationMs}ms)`);
+  });
+  next();
+});
+
 // Root welcome
 app.get('/', (req, res) => {
   res.json({

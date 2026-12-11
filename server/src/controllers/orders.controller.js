@@ -1,4 +1,5 @@
 import * as orderService from '../services/orderService.js';
+import { createKioskCheckoutForOrder } from '../services/paymentGatewayService.js';
 import { extractBearerToken, verifyJwt } from '../middleware/auth.js';
 
 // ==============================================================================
@@ -44,6 +45,30 @@ export async function handleVerifyPin(req, res, next) {
     const weightKg = order.weight_kg ? parseFloat(order.weight_kg) : 4.5;
     const isPaid = Boolean(order.is_paid);
 
+    let paymentProvider = 'qrph';
+    let gatewayMode = 'fallback';
+    let checkoutUrl = null;
+    let qrCodeUrl =
+      `https://api.qrserver.com/v1/create-qr-code/?size=320x320&data=00020101021226600016PH.GCASH.MERCHANT0114SMARTLOCKER0208${order.id}520459995303608540${billedAmount.toFixed(2)}5802PH5912SMARTLOCKER6006MANILA6304`;
+
+    if (!isPaid) {
+      try {
+        const checkoutResult = await createKioskCheckoutForOrder(order);
+        if (checkoutResult && checkoutResult.gatewayConfigured) {
+          paymentProvider = checkoutResult.provider;
+          gatewayMode = checkoutResult.gatewayMode;
+          if (checkoutResult.checkoutUrl) {
+            checkoutUrl = checkoutResult.checkoutUrl;
+          }
+          if (checkoutResult.qrCodeUrl) {
+            qrCodeUrl = checkoutResult.qrCodeUrl;
+          }
+        }
+      } catch (gatewayErr) {
+        console.warn('[OrdersController] Non-blocking gateway checkout fallback:', gatewayErr.message);
+      }
+    }
+
     return res.status(200).json({
       success: true,
       message: 'Claim PIN verified successfully.',
@@ -55,7 +80,10 @@ export async function handleVerifyPin(req, res, next) {
         weightKg: weightKg,
         amount: billedAmount,
         isPaid: isPaid,
-        qrCodeUrl: `https://api.qrserver.com/v1/create-qr-code/?size=320x320&data=00020101021226600016PH.GCASH.MERCHANT0114SMARTLOCKER0208${order.id}520459995303608540${billedAmount.toFixed(2)}5802PH5912SMARTLOCKER6006MANILA6304`,
+        paymentProvider: paymentProvider,
+        gatewayMode: gatewayMode,
+        checkoutUrl: checkoutUrl,
+        qrCodeUrl: qrCodeUrl,
       },
     });
   } catch (err) {

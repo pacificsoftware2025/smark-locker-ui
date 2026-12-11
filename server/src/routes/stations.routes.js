@@ -35,4 +35,7 @@ router.post('/:stationId/compartments/:boxNumber/status', requireAuth('operator'
 router.post('/:stationId/remote-open', requireAuth('operator', 'rider'), stationsController.handleRemoteOpenDoor);
 router.get('/:stationId/remote-commands', requireKioskAuth, stationsController.handlePollRemoteCommands);
 
+// Kiosk technician Master Setup PIN verification
+router.post('/verify-master-pin', requireKioskAuth, stationsController.handleVerifyMasterPin);
+
 export default router;

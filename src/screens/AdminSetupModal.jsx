@@ -15,7 +15,7 @@ import {
 import { COLORS } from '../theme/colors';
 import { openLockerDoor } from '../native/LockerBridge';
 import { saveMachineConfig, resetMachineConfigToUnbound } from '../services/storage';
-import { syncStationConfig, pollPairingStatus } from '../services/api';
+import { syncStationConfig, pollPairingStatus, verifyMasterSetupPin } from '../services/api';
 import { LoggerService } from '../services/logger';
 
 // ==============================================================================
@@ -26,7 +26,7 @@ import { LoggerService } from '../services/logger';
 // Strictly zero emojis.
 // ==============================================================================
 
-const MASTER_PIN = '999999';
+const OFFLINE_FALLBACK_MASTER_PIN = '999999';
 
 const FONT_FAMILY = Platform.select({
   web: "'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif",
@@ -59,6 +59,7 @@ export function AdminSetupModal(props) {
   const [viewState, setViewState] = useState('AUTH');
   const [pinInput, setPinInput] = useState('');
   const [authError, setAuthError] = useState('');
+  const [isVerifyingPin, setIsVerifyingPin] = useState(false);
 
   // Active Navigation Tab: 'identity' | 'capacity' | 'relays' | 'logs'
   const [activeTab, setActiveTab] = useState('identity');
@@ -234,18 +235,49 @@ export function AdminSetupModal(props) {
     };
   }, []);
 
-  // Authenticate Master PIN
-  function verifyPinCode(codeToVerify) {
+  // Authenticate Master PIN (DB-managed via backend first, offline fallback if unreachable)
+  async function verifyPinCode(codeToVerify) {
+    if (isVerifyingPin) {
+      return;
+    }
     const code = codeToVerify || pinInput;
-    if (code === MASTER_PIN) {
-      setViewState('SETUP');
-      setPinInput('');
-      setAuthError('');
-      LoggerService.addLog('INFO', 'AUTH', 'Master Technician authenticated successfully (PIN verified).');
-    } else {
-      setAuthError('Incorrect Master Security PIN. Access denied.');
-      setPinInput('');
-      LoggerService.addLog('WARN', 'AUTH', 'Unauthorized Master PIN attempt rejected.');
+    if (!code || code.length !== 6) {
+      return;
+    }
+
+    setIsVerifyingPin(true);
+    setAuthError('');
+
+    try {
+      const verifyResult = await verifyMasterSetupPin(code);
+
+      if (verifyResult.reachable) {
+        if (verifyResult.valid) {
+          setViewState('SETUP');
+          setPinInput('');
+          setAuthError('');
+          LoggerService.addLog('INFO', 'AUTH', 'Master Technician authenticated successfully (Server PIN verified).');
+        } else {
+          setAuthError(verifyResult.message || 'Incorrect Master Security PIN. Access denied.');
+          setPinInput('');
+          LoggerService.addLog('WARN', 'AUTH', 'Unauthorized Master PIN attempt rejected by server.');
+        }
+        return;
+      }
+
+      // Offline fallback when server is completely unreachable
+      if (code === OFFLINE_FALLBACK_MASTER_PIN) {
+        setViewState('SETUP');
+        setPinInput('');
+        setAuthError('');
+        LoggerService.addLog('INFO', 'AUTH', 'Master Technician authenticated via offline fallback PIN.');
+      } else {
+        setAuthError('Incorrect Master Security PIN. Access denied.');
+        setPinInput('');
+        LoggerService.addLog('WARN', 'AUTH', 'Unauthorized offline Master PIN attempt rejected.');
+      }
+    } finally {
+      setIsVerifyingPin(false);
     }
   }
 
@@ -614,13 +646,15 @@ export function AdminSetupModal(props) {
                 <TouchableOpacity
                   style={[
                     styles.authSubmitBtn,
-                    pinInput.length !== 6 && styles.authSubmitBtnDisabled,
+                    (pinInput.length !== 6 || isVerifyingPin) && styles.authSubmitBtnDisabled,
                   ]}
                   onPress={() => verifyPinCode()}
-                  disabled={pinInput.length !== 6}
+                  disabled={pinInput.length !== 6 || isVerifyingPin}
                   activeOpacity={0.85}
                 >
-                  <Text style={styles.authSubmitBtnText}>Unlock Admin Panel</Text>
+                  <Text style={styles.authSubmitBtnText}>
+                    {isVerifyingPin ? 'Verifying PIN...' : 'Unlock Admin Panel'}
+                  </Text>
                 </TouchableOpacity>
               </View>
 
@@ -798,7 +832,7 @@ export function AdminSetupModal(props) {
 
                   <View style={styles.sessionCard}>
                     <Text style={styles.sessionTitle}>Master Session Active</Text>
-                    <Text style={styles.sessionSub}>PIN Authenticated (999999)</Text>
+                    <Text style={styles.sessionSub}>Master PIN Verified</Text>
                   </View>
                 </View>
               )}

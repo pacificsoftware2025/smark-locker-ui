@@ -1,4 +1,5 @@
 import * as lockerService from '../services/lockerService.js';
+import * as adminService from '../services/adminService.js';
 
 // ==============================================================================
 // CONTROLLER: Stations & Locker Compartments
@@ -349,6 +350,34 @@ export async function handlePollRemoteCommands(req, res, next) {
     return res.status(200).json({
       success: true,
       commands,
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
+// POST /api/stations/verify-master-pin (Kiosk technician unlocks Admin Setup Panel)
+export async function handleVerifyMasterPin(req, res, next) {
+  try {
+    const { pin } = req.body || {};
+    if (!pin || typeof pin !== 'string' || !pin.trim()) {
+      return res.status(400).json({
+        success: false,
+        message: 'Master PIN is required.',
+      });
+    }
+
+    const isValid = await adminService.verifyKioskMasterPin(pin);
+    if (!isValid) {
+      return res.status(200).json({
+        success: false,
+        message: 'Incorrect Master Security PIN. Access denied.',
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+      message: 'Master PIN verified.',
     });
   } catch (err) {
     next(err);

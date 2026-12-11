@@ -69,20 +69,20 @@ export function PickupPaymentModal(props) {
         }, 1200);
       } else {
         setPaymentState('WAITING');
-        setErrorMessage(response?.message || 'Payment not detected yet. Please try again.');
+        let failMessage = 'Payment not detected yet. Please try again.';
+        if (response && response.message) {
+          failMessage = response.message;
+        }
+        setErrorMessage(failMessage);
       }
     } catch (err) {
       console.warn('[PickupPaymentModal] Error confirming payment:', err.message);
-      // Demo / offline fallback
-      setPaymentState('PAID');
-      setTimeout(() => {
-        if (onPaymentSuccess) {
-          onPaymentSuccess({
-            ...order,
-            isPaid: true,
-          });
-        }
-      }, 1200);
+      setPaymentState('WAITING');
+      let netErrorMessage = 'Unable to confirm payment with the server. Please check network connection and try again.';
+      if (err && err.message) {
+        netErrorMessage = err.message;
+      }
+      setErrorMessage(netErrorMessage);
     }
   }
 

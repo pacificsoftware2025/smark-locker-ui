@@ -1,0 +1,701 @@
+import { pool, query } from '../config/db.js';
+import { hashPassword, verifyPassword } from './authService.js';
+import { ensureAdminTables } from './adminAuthService.js';
+
+// ==============================================================================
+// SUPER ADMIN PLATFORM SERVICE: adminService.js
+// Handles platform analytics, operator management, fleet views, and audit logs.
+// ==============================================================================
+
+/**
+ * Writes an immutable audit log entry for Super Admin actions.
+ */
+export async function recordAdminAuditLog({
+  superAdminId,
+  action,
+  targetType = null,
+  targetId = null,
+  details = {},
+  ipAddress = null,
+}) {
+  await ensureAdminTables();
+
+  await query(
+    `INSERT INTO admin_audit_logs (super_admin_id, action, target_type, target_id, details, ip_address)
+     VALUES ($1, $2, $3, $4, $5::jsonb, $6)`,
+    [
+      superAdminId ? Number(superAdminId) : null,
+      String(action),
+      targetType ? String(targetType) : null,
+      targetId !== null && targetId !== undefined ? String(targetId) : null,
+      JSON.stringify(details || {}),
+      ipAddress ? String(ipAddress).slice(0, 64) : null,
+    ]
+  );
+}
+
+/**
+ * Returns platform-wide KPIs for the Super Admin Analytics Overview.
+ */
+export async function getPlatformAnalytics() {
+  await ensureAdminTables();
+
+  const [operatorRes, stationRes, compRes, orderRes, paymentRes] = await Promise.all([
+    query(`
+      SELECT
+        COUNT(*)::INT AS total_operators,
+        COUNT(*) FILTER (WHERE status = 'active')::INT AS active_operators,
+        COUNT(*) FILTER (WHERE status != 'active')::INT AS suspended_operators
+      FROM operators;
+    `),
+    query(`
+      SELECT
+        COUNT(*)::INT AS total_stations,
+        COUNT(*) FILTER (WHERE binding_status = 'BOUND_ACTIVE')::INT AS bound_stations,
+        COUNT(*) FILTER (WHERE binding_status = 'BOUND_ACTIVE' AND status = 'online')::INT AS online_stations,
+        COUNT(*) FILTER (WHERE binding_status = 'PENDING_CONFIRMATION')::INT AS pending_stations
+      FROM locker_stations;
+    `),
+    query(`
+      SELECT
+        COUNT(*)::INT AS total_compartments,
+        COUNT(*) FILTER (WHERE status = 'occupied')::INT AS occupied_compartments,
+        COUNT(*) FILTER (WHERE status = 'available')::INT AS available_compartments,
+        COUNT(*) FILTER (WHERE status = 'maintenance')::INT AS maintenance_compartments
+      FROM locker_compartments;
+    `),
+    query(`
+      SELECT
+        COUNT(*)::INT AS total_orders,
+        COUNT(*) FILTER (WHERE status NOT IN ('completed', 'cancelled'))::INT AS active_orders,
+        COUNT(*) FILTER (WHERE status = 'completed')::INT AS completed_orders
+      FROM orders;
+    `),
+    query(`
+      SELECT
+        COALESCE(SUM(amount), 0) AS platform_revenue,
+        COUNT(*)::INT AS total_transactions
+      FROM payments
+      WHERE status = 'paid';
+    `),
+  ]);
+
+  const opRow = operatorRes.rows[0];
+  const stRow = stationRes.rows[0];
+  const compRow = compRes.rows[0];
+  const ordRow = orderRes.rows[0];
+  const payRow = paymentRes.rows[0];
+
+  return {
+    totalOperators: Number(opRow.total_operators),
+    activeOperators: Number(opRow.active_operators),
+    suspendedOperators: Number(opRow.suspended_operators),
+    totalStations: Number(stRow.total_stations),
+    boundStations: Number(stRow.bound_stations),
+    onlineStations: Number(stRow.online_stations),
+    pendingStations: Number(stRow.pending_stations),
+    totalCompartments: Number(compRow.total_compartments),
+    occupiedCompartments: Number(compRow.occupied_compartments),
+    availableCompartments: Number(compRow.available_compartments),
+    maintenanceCompartments: Number(compRow.maintenance_compartments),
+    totalOrders: Number(ordRow.total_orders),
+    activeOrders: Number(ordRow.active_orders),
+    completedOrders: Number(ordRow.completed_orders),
+    platformRevenue: parseFloat(payRow.platform_revenue) || 0,
+    totalTransactions: Number(payRow.total_transactions),
+  };
+}
+
+/**
+ * Lists all operators along with their locker counts, order counts, revenue, and feature settings.
+ * Uses pre-aggregated CTEs to avoid join multiplication between orders and payments.
+ */
+export async function listOperatorsWithMetrics() {
+  await ensureAdminTables();
+
+  const sql = `
+    WITH station_counts AS (
+      SELECT
+        operator_id,
+        COUNT(*) FILTER (WHERE binding_status = 'BOUND_ACTIVE')::INT AS bound_locker_count,
+        COUNT(*)::INT AS total_station_count
+      FROM locker_stations
+      WHERE operator_id IS NOT NULL
+      GROUP BY operator_id
+    ),
+    order_counts AS (
+      SELECT
+        s.operator_id,
+        COUNT(o.id)::INT AS order_count
+      FROM orders o
+      INNER JOIN locker_stations s ON UPPER(s.id) = UPPER(o.station_id)
+      WHERE s.operator_id IS NOT NULL
+      GROUP BY s.operator_id
+    ),
+    payment_totals AS (
+      SELECT
+        s.operator_id,
+        COALESCE(SUM(p.amount), 0) AS total_revenue
+      FROM payments p
+      INNER JOIN locker_stations s ON UPPER(s.id) = UPPER(p.station_id)
+      WHERE s.operator_id IS NOT NULL AND p.status = 'paid'
+      GROUP BY s.operator_id
+    )
+    SELECT
+      op.id,
+      op.name,
+      op.email,
+      op.phone,
+      op.status,
+      op.last_login_at,
+      op.created_at,
+      op.updated_at,
+      COALESCE(sc.bound_locker_count, 0)::INT AS locker_count,
+      COALESCE(sc.total_station_count, 0)::INT AS total_station_count,
+      COALESCE(oc.order_count, 0)::INT AS order_count,
+      COALESCE(pt.total_revenue, 0) AS revenue,
+      COALESCE(ofs.sms_enabled, FALSE) AS sms_enabled,
+      COALESCE(ofs.epayment_enabled, FALSE) AS epayment_enabled
+    FROM operators op
+    LEFT JOIN station_counts sc ON sc.operator_id = op.id
+    LEFT JOIN order_counts oc ON oc.operator_id = op.id
+    LEFT JOIN payment_totals pt ON pt.operator_id = op.id
+    LEFT JOIN operator_feature_settings ofs ON ofs.operator_id = op.id
+    ORDER BY op.id ASC;
+  `;
+
+  const result = await query(sql);
+
+  return result.rows.map((row) => ({
+    id: Number(row.id),
+    name: row.name,
+    email: row.email,
+    phone: row.phone,
+    status: row.status,
+    lastLoginAt: row.last_login_at,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    lockerCount: Number(row.locker_count),
+    totalStationCount: Number(row.total_station_count),
+    orderCount: Number(row.order_count),
+    revenue: parseFloat(row.revenue) || 0,
+    featureSettings: {
+      smsEnabled: Boolean(row.sms_enabled),
+      epaymentEnabled: Boolean(row.epayment_enabled),
+    },
+  }));
+}
+
+/**
+ * Creates a new operator account, initializes default feature settings, and writes an audit log.
+ */
+export async function createOperatorAccount({
+  name,
+  email,
+  phone,
+  password,
+  adminId,
+  ipAddress,
+}) {
+  await ensureAdminTables();
+
+  const normalizedEmail = email.trim().toLowerCase();
+  const cleanName = name.trim();
+  const cleanPhone = phone && phone.trim() !== '' ? phone.trim() : null;
+  const passwordHash = hashPassword(password);
+
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+
+    const existingCheck = await client.query(
+      'SELECT id FROM operators WHERE LOWER(email) = $1 LIMIT 1',
+      [normalizedEmail]
+    );
+    if (existingCheck.rows.length > 0) {
+      const error = new Error('An operator with this email address already exists');
+      error.statusCode = 409;
+      throw error;
+    }
+
+    const opInsert = await client.query(
+      `INSERT INTO operators (name, email, phone, password_hash, status)
+       VALUES ($1, $2, $3, $4, 'active')
+       RETURNING id, name, email, phone, status, last_login_at, created_at, updated_at`,
+      [cleanName, normalizedEmail, cleanPhone, passwordHash]
+    );
+    const createdOp = opInsert.rows[0];
+
+    await client.query(
+      `INSERT INTO operator_feature_settings (operator_id, sms_enabled, epayment_enabled, updated_by_admin_id)
+       VALUES ($1, FALSE, FALSE, $2)
+       ON CONFLICT (operator_id) DO NOTHING`,
+      [createdOp.id, adminId ? Number(adminId) : null]
+    );
+
+    await client.query(
+      `INSERT INTO admin_audit_logs (super_admin_id, action, target_type, target_id, details, ip_address)
+       VALUES ($1, 'CREATE_OPERATOR', 'operator', $2, $3::jsonb, $4)`,
+      [
+        adminId ? Number(adminId) : null,
+        String(createdOp.id),
+        JSON.stringify({
+          name: createdOp.name,
+          email: createdOp.email,
+          phone: createdOp.phone,
+        }),
+        ipAddress ? String(ipAddress).slice(0, 64) : null,
+      ]
+    );
+
+    await client.query('COMMIT');
+
+    return {
+      id: Number(createdOp.id),
+      name: createdOp.name,
+      email: createdOp.email,
+      phone: createdOp.phone,
+      status: createdOp.status,
+      lastLoginAt: createdOp.last_login_at,
+      createdAt: createdOp.created_at,
+      updatedAt: createdOp.updated_at,
+      lockerCount: 0,
+      totalStationCount: 0,
+      orderCount: 0,
+      revenue: 0,
+      featureSettings: {
+        smsEnabled: false,
+        epaymentEnabled: false,
+      },
+    };
+  } catch (err) {
+    await client.query('ROLLBACK');
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+/**
+ * Updates an operator's status ('active' or 'suspended') and records an audit log.
+ */
+export async function updateOperatorStatus({
+  operatorId,
+  status,
+  adminId,
+  ipAddress,
+}) {
+  await ensureAdminTables();
+
+  const cleanStatus = String(status || '').trim().toLowerCase();
+  if (cleanStatus !== 'active' && cleanStatus !== 'suspended') {
+    const error = new Error("Invalid status. Must be 'active' or 'suspended'.");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  const numericId = Number(operatorId);
+  if (!Number.isInteger(numericId) || numericId <= 0) {
+    const error = new Error('Valid numeric operator ID is required.');
+    error.statusCode = 400;
+    throw error;
+  }
+
+  const existingRes = await query(
+    'SELECT id, name, email, status FROM operators WHERE id = $1 LIMIT 1',
+    [numericId]
+  );
+  if (existingRes.rows.length === 0) {
+    const error = new Error(`Operator #${numericId} not found.`);
+    error.statusCode = 404;
+    throw error;
+  }
+
+  const previous = existingRes.rows[0];
+
+  const updateRes = await query(
+    `UPDATE operators
+     SET status = $1, updated_at = CURRENT_TIMESTAMP
+     WHERE id = $2
+     RETURNING id, name, email, phone, status, last_login_at, created_at, updated_at`,
+    [cleanStatus, numericId]
+  );
+  const updated = updateRes.rows[0];
+
+  await recordAdminAuditLog({
+    superAdminId: adminId,
+    action: 'UPDATE_OPERATOR_STATUS',
+    targetType: 'operator',
+    targetId: String(numericId),
+    details: {
+      operatorEmail: previous.email,
+      previousStatus: previous.status,
+      newStatus: cleanStatus,
+    },
+    ipAddress,
+  });
+
+  return {
+    id: Number(updated.id),
+    name: updated.name,
+    email: updated.email,
+    phone: updated.phone,
+    status: updated.status,
+    lastLoginAt: updated.last_login_at,
+    createdAt: updated.created_at,
+    updatedAt: updated.updated_at,
+  };
+}
+
+/**
+ * Returns a specific operator's profile and all locker stations assigned to them.
+ */
+export async function getOperatorLockers(operatorId) {
+  await ensureAdminTables();
+
+  const numericId = Number(operatorId);
+  if (!Number.isInteger(numericId) || numericId <= 0) {
+    const error = new Error('Valid numeric operator ID is required.');
+    error.statusCode = 400;
+    throw error;
+  }
+
+  const opRes = await query(
+    `SELECT id, name, email, phone, status, last_login_at, created_at
+     FROM operators
+     WHERE id = $1
+     LIMIT 1`,
+    [numericId]
+  );
+
+  if (opRes.rows.length === 0) {
+    const error = new Error(`Operator #${numericId} not found.`);
+    error.statusCode = 404;
+    throw error;
+  }
+
+  const op = opRes.rows[0];
+
+  const stationsSql = `
+    WITH comp_stats AS (
+      SELECT
+        UPPER(station_id) AS station_key,
+        COUNT(*)::INT AS compartment_rows,
+        COUNT(*) FILTER (WHERE status = 'occupied')::INT AS occupied_count,
+        COUNT(*) FILTER (WHERE status = 'available')::INT AS available_count,
+        COUNT(*) FILTER (WHERE status = 'maintenance')::INT AS maintenance_count
+      FROM locker_compartments
+      GROUP BY UPPER(station_id)
+    ),
+    order_stats AS (
+      SELECT
+        UPPER(station_id) AS station_key,
+        COUNT(*)::INT AS order_count
+      FROM orders
+      GROUP BY UPPER(station_id)
+    ),
+    payment_stats AS (
+      SELECT
+        UPPER(station_id) AS station_key,
+        COALESCE(SUM(amount), 0) AS revenue
+      FROM payments
+      WHERE status = 'paid'
+      GROUP BY UPPER(station_id)
+    )
+    SELECT
+      s.id,
+      s.name,
+      s.address,
+      s.total_compartments,
+      s.status,
+      s.binding_status,
+      s.operator_id,
+      s.created_at,
+      s.updated_at,
+      COALESCE(cs.occupied_count, 0)::INT AS occupied_count,
+      COALESCE(cs.available_count, 0)::INT AS available_count,
+      COALESCE(cs.maintenance_count, 0)::INT AS maintenance_count,
+      COALESCE(os.order_count, 0)::INT AS order_count,
+      COALESCE(ps.revenue, 0) AS revenue
+    FROM locker_stations s
+    LEFT JOIN comp_stats cs ON cs.station_key = UPPER(s.id)
+    LEFT JOIN order_stats os ON os.station_key = UPPER(s.id)
+    LEFT JOIN payment_stats ps ON ps.station_key = UPPER(s.id)
+    WHERE s.operator_id = $1
+    ORDER BY s.updated_at DESC;
+  `;
+
+  const stationsRes = await query(stationsSql, [numericId]);
+
+  return {
+    operator: {
+      id: Number(op.id),
+      name: op.name,
+      email: op.email,
+      phone: op.phone,
+      status: op.status,
+      lastLoginAt: op.last_login_at,
+      createdAt: op.created_at,
+    },
+    lockers: stationsRes.rows.map((st) => ({
+      id: st.id,
+      name: st.name,
+      address: st.address,
+      totalCompartments: Number(st.total_compartments) || 0,
+      status: st.status,
+      bindingStatus: st.binding_status,
+      operatorId: st.operator_id ? Number(st.operator_id) : null,
+      occupiedCount: Number(st.occupied_count),
+      availableCount: Number(st.available_count),
+      maintenanceCount: Number(st.maintenance_count),
+      orderCount: Number(st.order_count),
+      revenue: parseFloat(st.revenue) || 0,
+      createdAt: st.created_at,
+      updatedAt: st.updated_at,
+    })),
+  };
+}
+
+/**
+ * Returns the full fleet of all locker stations across all operators (bound & unbound).
+ */
+export async function listAllStationsFleet() {
+  await ensureAdminTables();
+
+  const sql = `
+    WITH comp_stats AS (
+      SELECT
+        UPPER(station_id) AS station_key,
+        COUNT(*) FILTER (WHERE status = 'occupied')::INT AS occupied_count,
+        COUNT(*) FILTER (WHERE status = 'available')::INT AS available_count,
+        COUNT(*) FILTER (WHERE status = 'maintenance')::INT AS maintenance_count
+      FROM locker_compartments
+      GROUP BY UPPER(station_id)
+    ),
+    order_stats AS (
+      SELECT
+        UPPER(station_id) AS station_key,
+        COUNT(*)::INT AS order_count
+      FROM orders
+      GROUP BY UPPER(station_id)
+    ),
+    payment_stats AS (
+      SELECT
+        UPPER(station_id) AS station_key,
+        COALESCE(SUM(amount), 0) AS revenue
+      FROM payments
+      WHERE status = 'paid'
+      GROUP BY UPPER(station_id)
+    )
+    SELECT
+      s.id,
+      s.name,
+      s.address,
+      s.total_compartments,
+      s.status,
+      s.binding_status,
+      s.operator_id,
+      o.name AS operator_name,
+      o.email AS operator_email,
+      o.status AS operator_status,
+      s.created_at,
+      s.updated_at,
+      COALESCE(cs.occupied_count, 0)::INT AS occupied_count,
+      COALESCE(cs.available_count, 0)::INT AS available_count,
+      COALESCE(cs.maintenance_count, 0)::INT AS maintenance_count,
+      COALESCE(os.order_count, 0)::INT AS order_count,
+      COALESCE(ps.revenue, 0) AS revenue
+    FROM locker_stations s
+    LEFT JOIN operators o ON o.id = s.operator_id
+    LEFT JOIN comp_stats cs ON cs.station_key = UPPER(s.id)
+    LEFT JOIN order_stats os ON os.station_key = UPPER(s.id)
+    LEFT JOIN payment_stats ps ON ps.station_key = UPPER(s.id)
+    ORDER BY s.updated_at DESC, s.id ASC;
+  `;
+
+  const result = await query(sql);
+
+  return result.rows.map((st) => ({
+    id: st.id,
+    name: st.name,
+    address: st.address,
+    totalCompartments: Number(st.total_compartments) || 0,
+    status: st.status,
+    bindingStatus: st.binding_status,
+    operatorId: st.operator_id ? Number(st.operator_id) : null,
+    operatorName: st.operator_name || null,
+    operatorEmail: st.operator_email || null,
+    operatorStatus: st.operator_status || null,
+    occupiedCount: Number(st.occupied_count),
+    availableCount: Number(st.available_count),
+    maintenanceCount: Number(st.maintenance_count),
+    orderCount: Number(st.order_count),
+    revenue: parseFloat(st.revenue) || 0,
+    createdAt: st.created_at,
+    updatedAt: st.updated_at,
+  }));
+}
+
+/**
+ * Lists recent Super Admin audit logs joined with super_admins name and email.
+ */
+export async function listAdminAuditLogs({ action = '', limit = 100 } = {}) {
+  await ensureAdminTables();
+
+  let safeLimit = Number(limit);
+  if (!Number.isInteger(safeLimit) || safeLimit <= 0) {
+    safeLimit = 100;
+  }
+  if (safeLimit > 200) {
+    safeLimit = 200;
+  }
+
+  const params = [];
+  let whereClause = '';
+  const cleanAction = String(action || '').trim().toUpperCase();
+  if (cleanAction !== '') {
+    params.push(cleanAction);
+    whereClause = 'WHERE al.action = $1';
+  }
+
+  params.push(safeLimit);
+  const limitIdx = params.length;
+
+  const sql = `
+    SELECT
+      al.id,
+      al.super_admin_id,
+      sa.name AS admin_name,
+      sa.email AS admin_email,
+      al.action,
+      al.target_type,
+      al.target_id,
+      al.details,
+      al.ip_address,
+      al.created_at
+    FROM admin_audit_logs al
+    LEFT JOIN super_admins sa ON sa.id = al.super_admin_id
+    ${whereClause}
+    ORDER BY al.created_at DESC, al.id DESC
+    LIMIT $${limitIdx};
+  `;
+
+  const result = await query(sql, params);
+  return result.rows.map((row) => ({
+    id: Number(row.id),
+    superAdminId: row.super_admin_id ? Number(row.super_admin_id) : null,
+    adminName: row.admin_name || null,
+    adminEmail: row.admin_email || null,
+    action: row.action,
+    targetType: row.target_type || null,
+    targetId: row.target_id || null,
+    details: row.details || {},
+    ipAddress: row.ip_address || null,
+    createdAt: row.created_at,
+  }));
+}
+
+const MASTER_PIN_SETTING_KEY = 'kiosk_master_pin';
+
+/**
+ * Returns whether a custom Kiosk Master Setup PIN is set in platform_settings
+ * along with its last update metadata (never returns the PIN or hash).
+ */
+export async function getKioskMasterPinStatus() {
+  await ensureAdminTables();
+
+  const res = await query(
+    `SELECT
+       ps.key,
+       ps.updated_at,
+       sa.name AS updated_by_name,
+       sa.email AS updated_by_email
+     FROM platform_settings ps
+     LEFT JOIN super_admins sa ON sa.id = ps.updated_by_admin_id
+     WHERE ps.key = $1
+     LIMIT 1`,
+    [MASTER_PIN_SETTING_KEY]
+  );
+
+  if (res.rows.length === 0) {
+    return {
+      isCustomPinSet: false,
+      updatedAt: null,
+      updatedByName: null,
+      updatedByEmail: null,
+    };
+  }
+
+  const row = res.rows[0];
+  return {
+    isCustomPinSet: true,
+    updatedAt: row.updated_at,
+    updatedByName: row.updated_by_name || null,
+    updatedByEmail: row.updated_by_email || null,
+  };
+}
+
+/**
+ * Validates and updates the hashed 6-digit Kiosk Master Setup PIN in platform_settings.
+ */
+export async function updateKioskMasterPin({ pin, adminId, ipAddress }) {
+  await ensureAdminTables();
+
+  const cleanPin = String(pin || '').trim();
+  if (!/^\d{6}$/.test(cleanPin)) {
+    const err = new Error('Kiosk Master Setup PIN must be exactly 6 numeric digits.');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const hashedPin = hashPassword(cleanPin);
+
+  await query(
+    `INSERT INTO platform_settings (key, value, updated_by_admin_id, updated_at)
+     VALUES ($1, $2, $3, CURRENT_TIMESTAMP)
+     ON CONFLICT (key) DO UPDATE SET
+       value = EXCLUDED.value,
+       updated_by_admin_id = EXCLUDED.updated_by_admin_id,
+       updated_at = CURRENT_TIMESTAMP`,
+    [MASTER_PIN_SETTING_KEY, hashedPin, adminId ? Number(adminId) : null]
+  );
+
+  await recordAdminAuditLog({
+    superAdminId: adminId,
+    action: 'UPDATE_MASTER_PIN',
+    targetType: 'platform_setting',
+    targetId: MASTER_PIN_SETTING_KEY,
+    details: { updated: true },
+    ipAddress: ipAddress,
+  });
+
+  return getKioskMasterPinStatus();
+}
+
+/**
+ * Verifies a 6-digit Kiosk Master Setup PIN against platform_settings (hashed)
+ * or falls back to process.env.KIOSK_MASTER_PIN || '999999' when not yet configured in DB.
+ */
+export async function verifyKioskMasterPin(pin) {
+  await ensureAdminTables();
+
+  const cleanPin = String(pin || '').trim();
+  if (!cleanPin) {
+    return false;
+  }
+
+  const res = await query(
+    'SELECT value FROM platform_settings WHERE key = $1 LIMIT 1',
+    [MASTER_PIN_SETTING_KEY]
+  );
+
+  if (res.rows.length > 0 && res.rows[0].value) {
+    return verifyPassword(cleanPin, res.rows[0].value);
+  }
+
+  let fallbackPin = '999999';
+  if (process.env.KIOSK_MASTER_PIN && process.env.KIOSK_MASTER_PIN.trim() !== '') {
+    fallbackPin = process.env.KIOSK_MASTER_PIN.trim();
+  }
+  return cleanPin === fallbackPin;
+}

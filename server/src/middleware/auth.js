@@ -1,5 +1,6 @@
 import crypto from 'crypto';
 import { ENV } from '../config/env.js';
+import { query } from '../config/db.js';
 
 function base64UrlEncode(input) {
   return Buffer.from(input)
@@ -88,11 +89,60 @@ export function extractBearerToken(req) {
 }
 
 /**
- * Middleware: Requires a valid Operator or Rider JWT.
+ * Verifies in PostgreSQL that the authenticated JWT account still exists and is 'active'.
+ */
+async function verifyActiveAccountStatus(payload) {
+  let tableSql = '';
+  if (payload.role === 'operator') {
+    tableSql = 'SELECT status FROM operators WHERE id = $1 LIMIT 1';
+  } else if (payload.role === 'super_admin') {
+    tableSql = 'SELECT status FROM super_admins WHERE id = $1 LIMIT 1';
+  } else if (payload.role === 'rider') {
+    tableSql = 'SELECT status FROM riders WHERE id = $1 LIMIT 1';
+  } else {
+    return {
+      ok: false,
+      statusCode: 403,
+      message: 'Forbidden: Insufficient permissions for this action.',
+    };
+  }
+
+  const userId = Number(payload.id);
+  if (!Number.isInteger(userId) || userId <= 0) {
+    return {
+      ok: false,
+      statusCode: 401,
+      message: 'Unauthorized: Valid authentication token is required.',
+    };
+  }
+
+  const result = await query(tableSql, [userId]);
+  if (!result.rows || result.rows.length === 0) {
+    return {
+      ok: false,
+      statusCode: 401,
+      message: 'Unauthorized: Account not found.',
+    };
+  }
+
+  const accountStatus = result.rows[0].status;
+  if (accountStatus !== 'active') {
+    return {
+      ok: false,
+      statusCode: 403,
+      message: `Account is ${accountStatus}. Access denied.`,
+    };
+  }
+
+  return { ok: true };
+}
+
+/**
+ * Middleware: Requires a valid, active Operator, Rider, or Super Admin JWT.
  * Usage: requireAuth() or requireAuth('operator') or requireAuth('operator', 'rider')
  */
 export function requireAuth(...allowedRoles) {
-  return function (req, res, next) {
+  return async function (req, res, next) {
     const token = extractBearerToken(req);
     const payload = verifyJwt(token);
 
@@ -110,8 +160,20 @@ export function requireAuth(...allowedRoles) {
       });
     }
 
-    req.user = payload;
-    next();
+    try {
+      const statusCheck = await verifyActiveAccountStatus(payload);
+      if (!statusCheck.ok) {
+        return res.status(statusCheck.statusCode).json({
+          success: false,
+          message: statusCheck.message,
+        });
+      }
+
+      req.user = payload;
+      return next();
+    } catch (err) {
+      return next(err);
+    }
   };
 }
 
@@ -131,9 +193,9 @@ export function requireKioskAuth(req, res, next) {
 }
 
 /**
- * Middleware: Accepts either a valid Operator/Rider JWT OR a valid Kiosk key.
+ * Middleware: Accepts either a valid active Operator/Rider JWT OR a valid Kiosk key.
  */
-export function requireOperatorOrKiosk(req, res, next) {
+export async function requireOperatorOrKiosk(req, res, next) {
   const providedKey = req.get('x-kiosk-key') || '';
   if (providedKey && safeEqual(providedKey, ENV.kioskApiKey)) {
     req.isKiosk = true;
@@ -142,15 +204,27 @@ export function requireOperatorOrKiosk(req, res, next) {
 
   const token = extractBearerToken(req);
   const payload = verifyJwt(token);
-  if (payload && payload.id && payload.role) {
-    req.user = payload;
-    return next();
+  if (!payload || !payload.id || !payload.role) {
+    return res.status(401).json({
+      success: false,
+      message: 'Unauthorized: Authentication required.',
+    });
   }
 
-  return res.status(401).json({
-    success: false,
-    message: 'Unauthorized: Authentication required.',
-  });
+  try {
+    const statusCheck = await verifyActiveAccountStatus(payload);
+    if (!statusCheck.ok) {
+      return res.status(statusCheck.statusCode).json({
+        success: false,
+        message: statusCheck.message,
+      });
+    }
+
+    req.user = payload;
+    return next();
+  } catch (err) {
+    return next(err);
+  }
 }
 
 /**
@@ -170,9 +244,9 @@ export function requireOperatorRegisterKey(req, res, next) {
 
 /**
  * Middleware: Protects rider registration endpoints from open public self-registration.
- * Requires either `x-admin-register-key` (matching ADMIN_REGISTER_KEY) or an authenticated operator JWT.
+ * Requires either `x-admin-register-key` (matching ADMIN_REGISTER_KEY) or an authenticated active operator JWT.
  */
-export function requireAdminRegisterAccess(req, res, next) {
+export async function requireAdminRegisterAccess(req, res, next) {
   const regKey = req.get('x-admin-register-key') || '';
   if (ENV.adminRegisterKey && regKey && safeEqual(regKey, ENV.adminRegisterKey)) {
     return next();
@@ -181,8 +255,20 @@ export function requireAdminRegisterAccess(req, res, next) {
   const token = extractBearerToken(req);
   const payload = verifyJwt(token);
   if (payload && payload.role === 'operator') {
-    req.user = payload;
-    return next();
+    try {
+      const statusCheck = await verifyActiveAccountStatus(payload);
+      if (!statusCheck.ok) {
+        return res.status(statusCheck.statusCode).json({
+          success: false,
+          message: statusCheck.message,
+        });
+      }
+
+      req.user = payload;
+      return next();
+    } catch (err) {
+      return next(err);
+    }
   }
 
   return res.status(403).json({

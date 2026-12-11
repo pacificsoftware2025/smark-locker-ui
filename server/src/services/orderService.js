@@ -1,6 +1,7 @@
 import { query } from '../config/db.js';
 import { ENV } from '../config/env.js';
 import { allocateCompartment, markCompartmentOccupied, markCompartmentAvailable } from './lockerService.js';
+import { sendSmsForOperator } from './smsService.js';
 
 // In-memory fallback for local development when PostgreSQL is not yet connected
 const inMemoryOrders = [];
@@ -558,6 +559,48 @@ export async function deliverCleanOrder(orderId, stationId, boxNumber) {
 
   // Mark compartment occupied
   await markCompartmentOccupied(stationId, boxNumber, orderId);
+
+  // Optional SMS notification hook (non-blocking: silently skips if SMS is disabled)
+  try {
+    const infoRes = await query(
+      `SELECT
+         s.operator_id,
+         s.name AS station_name,
+         c.name AS customer_name,
+         c.phone AS customer_phone
+       FROM orders o
+       LEFT JOIN locker_stations s ON UPPER(s.id) = UPPER(o.station_id)
+       LEFT JOIN customers c ON c.id = o.customer_id
+       WHERE o.id = $1
+       LIMIT 1;`,
+      [orderId]
+    );
+
+    if (infoRes.rows && infoRes.rows.length > 0) {
+      const info = infoRes.rows[0];
+      if (info.operator_id && info.customer_phone) {
+        let customerDisplayName = 'Customer';
+        if (info.customer_name && String(info.customer_name).trim() !== '') {
+          customerDisplayName = String(info.customer_name).trim();
+        }
+        let stationDisplayName = String(stationId);
+        if (info.station_name && String(info.station_name).trim() !== '') {
+          stationDisplayName = String(info.station_name).trim();
+        }
+        const smsMessage =
+          `Hi ${customerDisplayName}, your clean laundry (Order #${orderId}) is ready at ${stationDisplayName} Box #${boxNumber}. Pickup PIN: ${claimPin}.`;
+
+        await sendSmsForOperator({
+          operatorId: info.operator_id,
+          orderId: orderId,
+          recipientPhone: info.customer_phone,
+          messageBody: smsMessage,
+        });
+      }
+    }
+  } catch (smsErr) {
+    console.warn('[OrderService] Non-blocking SMS notification warning:', smsErr.message);
+  }
 
   return updatedOrder.rows[0];
 }

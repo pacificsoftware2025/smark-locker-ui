@@ -4,6 +4,7 @@ import stationsRouter from './stations.routes.js';
 import authRouter from './auth.routes.js';
 import pricingRouter from './pricing.routes.js';
 import faceTestRouter from './faceTest.routes.js';
+import adminRouter from './admin.routes.js';
 
 const apiRouter = Router();
 
@@ -18,5 +19,6 @@ apiRouter.use('/orders', ordersRouter);
 apiRouter.use('/stations', stationsRouter);
 apiRouter.use('/pricing', pricingRouter);
 apiRouter.use('/face-test', faceTestRouter);
+apiRouter.use('/admin', adminRouter);
 
 export default apiRouter;
