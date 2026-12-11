@@ -8,10 +8,16 @@ import * as adminService from '../services/adminService.js';
 // GET /api/stations (Fleet stations list for dashboard)
 export async function handleGetAllStations(req, res, next) {
   try {
-    const operatorId =
-      req.user && req.user.role === 'operator'
-        ? req.user.id
-        : req.query.operatorId || req.query.operator_id || null;
+    let operatorId = null;
+    if (req.user && req.user.role === 'operator') {
+      operatorId = Number(req.user.id);
+    } else if (req.user && req.user.role === 'rider' && req.user.operatorId) {
+      operatorId = Number(req.user.operatorId);
+    } else if (req.query.operatorId) {
+      operatorId = req.query.operatorId;
+    } else if (req.query.operator_id) {
+      operatorId = req.query.operator_id;
+    }
     const stations = await lockerService.getAllLockerStations(operatorId);
     return res.status(200).json({
       success: true,
@@ -216,6 +222,8 @@ export async function handleGetCompartments(req, res, next) {
     const { id } = req.params;
     if (req.user && req.user.role === 'operator') {
       await lockerService.assertOperatorOwnsStation(id, req.user.id);
+    } else if (req.user && req.user.role === 'rider' && req.user.operatorId) {
+      await lockerService.assertOperatorOwnsStation(id, req.user.operatorId);
     }
     const compartments = await lockerService.getStationCompartments(id);
 
@@ -325,6 +333,9 @@ export async function handleRemoteOpenDoor(req, res, next) {
     if (req.user && req.user.role === 'operator') {
       await lockerService.assertOperatorOwnsStation(stationId, req.user.id);
     } else if (req.user && req.user.role === 'rider') {
+      if (req.user.operatorId) {
+        await lockerService.assertOperatorOwnsStation(stationId, req.user.operatorId);
+      }
       await lockerService.assertRiderCanOpenDoor(stationId, boxNumber, orderId);
     }
 

@@ -157,13 +157,16 @@ CREATE TABLE IF NOT EXISTS riders (
   password_hash VARCHAR(255) NOT NULL,
   vehicle_plate VARCHAR(100) DEFAULT 'Assigned Fleet Van',
   assigned_route VARCHAR(150) DEFAULT 'Metro Central Route',
+  operator_id INT REFERENCES operators(id) ON DELETE SET NULL,
   status VARCHAR(20) NOT NULL DEFAULT 'active',
   last_login_at TIMESTAMP WITH TIME ZONE,
   created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
   updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );
 
+ALTER TABLE riders ADD COLUMN IF NOT EXISTS operator_id INT REFERENCES operators(id) ON DELETE SET NULL;
 CREATE INDEX IF NOT EXISTS idx_riders_email ON riders(email);
+CREATE INDEX IF NOT EXISTS idx_riders_operator ON riders(operator_id);
 
 -- 7. Operator Service & Pricing Tables (Normalized per-operator services, weight rules, and add-ons)
 CREATE TABLE IF NOT EXISTS operator_services (

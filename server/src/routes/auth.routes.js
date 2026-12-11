@@ -25,7 +25,7 @@ const router = Router();
 router.post('/register', requireOperatorRegisterKey, handleRegister);
 router.post('/login', handleLogin);
 router.get('/me', requireAuth('operator'), handleGetMe);
-router.get('/operators', requireAuth('operator'), handleListOperators);
+router.get('/operators', requireAuth('super_admin'), handleListOperators);
 
 // Rider / Delivery Driver Authentication & Directory
 router.post('/rider/register', requireAdminRegisterAccess, handleRegisterRider);

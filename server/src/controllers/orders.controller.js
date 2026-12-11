@@ -1,4 +1,6 @@
 import * as orderService from '../services/orderService.js';
+import * as lockerService from '../services/lockerService.js';
+import * as authService from '../services/authService.js';
 import { createKioskCheckoutForOrder } from '../services/paymentGatewayService.js';
 import { extractBearerToken, verifyJwt } from '../middleware/auth.js';
 
@@ -173,6 +175,11 @@ export async function handleGetOrder(req, res, next) {
 
     if (authUser.role === 'operator') {
       await orderService.assertOperatorOwnsOrder(id, authUser.id);
+    } else if (authUser.role === 'rider') {
+      const riderRecord = await authService.getRiderById(authUser.id);
+      if (riderRecord && riderRecord.operatorId) {
+        await orderService.assertOperatorOwnsOrder(id, riderRecord.operatorId);
+      }
     }
 
     return res.status(200).json({
@@ -191,10 +198,16 @@ export async function handleGetOrder(req, res, next) {
 export async function handleListOrders(req, res, next) {
   try {
     const { status, operatorId, operator_id } = req.query;
-    const opId =
-      req.user && req.user.role === 'operator'
-        ? req.user.id
-        : operatorId || operator_id || null;
+    let opId = null;
+    if (req.user && req.user.role === 'operator') {
+      opId = Number(req.user.id);
+    } else if (req.user && req.user.role === 'rider' && req.user.operatorId) {
+      opId = Number(req.user.operatorId);
+    } else if (operatorId) {
+      opId = operatorId;
+    } else if (operator_id) {
+      opId = operator_id;
+    }
     const orders = await orderService.listOrders(status, opId);
 
     return res.status(200).json({
@@ -211,6 +224,9 @@ export async function handleListOrders(req, res, next) {
 export async function handleDriverCollect(req, res, next) {
   try {
     const { id } = req.params;
+    if (req.user && req.user.role === 'rider' && req.user.operatorId) {
+      await orderService.assertOperatorOwnsOrder(id, req.user.operatorId);
+    }
     const order = await orderService.collectOrderByDriver(id);
 
     return res.status(200).json({
@@ -219,6 +235,9 @@ export async function handleDriverCollect(req, res, next) {
       data: order,
     });
   } catch (err) {
+    if (err.statusCode) {
+      return res.status(err.statusCode).json({ success: false, message: err.message });
+    }
     next(err);
   }
 }
@@ -269,7 +288,12 @@ export async function handleDriverDeliver(req, res, next) {
   try {
     const { id } = req.params;
     const { stationId, boxNumber } = req.body;
-    const order = await orderService.deliverCleanOrder(id, stationId || 'CMH-01', boxNumber);
+    const targetStationId = stationId || 'CMH-01';
+    if (req.user && req.user.role === 'rider' && req.user.operatorId) {
+      await orderService.assertOperatorOwnsOrder(id, req.user.operatorId);
+      await lockerService.assertOperatorOwnsStation(targetStationId, req.user.operatorId);
+    }
+    const order = await orderService.deliverCleanOrder(id, targetStationId, boxNumber);
 
     return res.status(200).json({
       success: true,
@@ -281,6 +305,9 @@ export async function handleDriverDeliver(req, res, next) {
       },
     });
   } catch (err) {
+    if (err.statusCode) {
+      return res.status(err.statusCode).json({ success: false, message: err.message });
+    }
     next(err);
   }
 }

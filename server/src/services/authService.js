@@ -235,13 +235,16 @@ export async function ensureRidersTable() {
       password_hash VARCHAR(255) NOT NULL,
       vehicle_plate VARCHAR(100) DEFAULT 'Assigned Fleet Van',
       assigned_route VARCHAR(150) DEFAULT 'Metro Central Route',
+      operator_id INT REFERENCES operators(id) ON DELETE SET NULL,
       status VARCHAR(20) NOT NULL DEFAULT 'active',
       last_login_at TIMESTAMP WITH TIME ZONE,
       created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
       updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
     );
   `);
+  await query(`ALTER TABLE riders ADD COLUMN IF NOT EXISTS operator_id INT REFERENCES operators(id) ON DELETE SET NULL;`);
   await query(`CREATE INDEX IF NOT EXISTS idx_riders_email ON riders(email);`);
+  await query(`CREATE INDEX IF NOT EXISTS idx_riders_operator ON riders(operator_id);`);
   ridersTableEnsured = true;
 }
 
@@ -255,14 +258,30 @@ export function generateRiderSessionToken(riderId) {
 /**
  * Registers a new rider / delivery driver account in PostgreSQL.
  */
-export async function registerRider({ name, email, phone, password, vehiclePlate, assignedRoute }) {
+export async function registerRider({ name, email, phone, password, vehiclePlate, assignedRoute, operatorId = null }) {
   await ensureRidersTable();
 
   const normalizedEmail = email.trim().toLowerCase();
   const cleanName = name.trim();
-  const cleanPhone = phone && phone.trim() !== '' ? phone.trim() : null;
-  const cleanPlate = vehiclePlate && vehiclePlate.trim() !== '' ? vehiclePlate.trim() : 'Assigned Fleet Van';
-  const cleanRoute = assignedRoute && assignedRoute.trim() !== '' ? assignedRoute.trim() : 'Metro Central Route';
+  let cleanPhone = null;
+  if (phone && phone.trim() !== '') {
+    cleanPhone = phone.trim();
+  }
+  let cleanPlate = 'Assigned Fleet Van';
+  if (vehiclePlate && vehiclePlate.trim() !== '') {
+    cleanPlate = vehiclePlate.trim();
+  }
+  let cleanRoute = 'Metro Central Route';
+  if (assignedRoute && assignedRoute.trim() !== '') {
+    cleanRoute = assignedRoute.trim();
+  }
+  let validOperatorId = null;
+  if (operatorId !== null && operatorId !== undefined && operatorId !== '') {
+    const parsedOpId = Number(operatorId);
+    if (Number.isInteger(parsedOpId) && parsedOpId > 0) {
+      validOperatorId = parsedOpId;
+    }
+  }
 
   // 1. Check duplicate email
   const existingCheck = await query(
@@ -280,10 +299,10 @@ export async function registerRider({ name, email, phone, password, vehiclePlate
 
   // 3. Insert new rider record
   const insertResult = await query(
-    `INSERT INTO riders (name, email, phone, password_hash, vehicle_plate, assigned_route, status)
-     VALUES ($1, $2, $3, $4, $5, $6, 'active')
-     RETURNING id, name, email, phone, vehicle_plate, assigned_route, status, created_at, updated_at`,
-    [cleanName, normalizedEmail, cleanPhone, passwordHash, cleanPlate, cleanRoute]
+    `INSERT INTO riders (name, email, phone, password_hash, vehicle_plate, assigned_route, operator_id, status)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, 'active')
+     RETURNING id, name, email, phone, vehicle_plate, assigned_route, operator_id, status, created_at, updated_at`,
+    [cleanName, normalizedEmail, cleanPhone, passwordHash, cleanPlate, cleanRoute, validOperatorId]
   );
 
   const newRider = insertResult.rows[0];
@@ -297,6 +316,7 @@ export async function registerRider({ name, email, phone, password, vehiclePlate
       phone: newRider.phone,
       vehiclePlate: newRider.vehicle_plate,
       assignedRoute: newRider.assigned_route,
+      operatorId: newRider.operator_id ? Number(newRider.operator_id) : null,
       status: newRider.status,
       createdAt: newRider.created_at,
     },
@@ -314,7 +334,7 @@ export async function authenticateRider(email, password) {
 
   // 1. Query rider by email
   const riderResult = await query(
-    `SELECT id, name, email, phone, password_hash, vehicle_plate, assigned_route, status, last_login_at
+    `SELECT id, name, email, phone, password_hash, vehicle_plate, assigned_route, operator_id, status, last_login_at
      FROM riders
      WHERE LOWER(email) = $1`,
     [normalizedEmail]
@@ -363,6 +383,7 @@ export async function authenticateRider(email, password) {
       phone: rider.phone,
       vehiclePlate: rider.vehicle_plate,
       assignedRoute: rider.assigned_route,
+      operatorId: rider.operator_id ? Number(rider.operator_id) : null,
       status: rider.status,
       lastLoginAt: now,
     },
@@ -377,7 +398,7 @@ export async function getRiderById(riderId) {
   await ensureRidersTable();
 
   const result = await query(
-    `SELECT id, name, email, phone, vehicle_plate, assigned_route, status, last_login_at, created_at
+    `SELECT id, name, email, phone, vehicle_plate, assigned_route, operator_id, status, last_login_at, created_at
      FROM riders WHERE id = $1`,
     [riderId]
   );
@@ -394,6 +415,7 @@ export async function getRiderById(riderId) {
     phone: r.phone,
     vehiclePlate: r.vehicle_plate,
     assignedRoute: r.assigned_route,
+    operatorId: r.operator_id ? Number(r.operator_id) : null,
     status: r.status,
     lastLoginAt: r.last_login_at,
     createdAt: r.created_at,
@@ -401,16 +423,27 @@ export async function getRiderById(riderId) {
 }
 
 /**
- * Lists all registered riders for fleet management.
+ * Lists registered riders, scoped to a specific operator when operatorId is provided.
  */
-export async function getAllRiders() {
+export async function getAllRiders(operatorId = null) {
   await ensureRidersTable();
 
-  const result = await query(
-    `SELECT id, name, email, phone, vehicle_plate, assigned_route, status, last_login_at, created_at
-     FROM riders
-     ORDER BY id ASC`
-  );
+  let result;
+  if (operatorId !== null && operatorId !== undefined) {
+    result = await query(
+      `SELECT id, name, email, phone, vehicle_plate, assigned_route, operator_id, status, last_login_at, created_at
+       FROM riders
+       WHERE operator_id = $1
+       ORDER BY id ASC`,
+      [Number(operatorId)]
+    );
+  } else {
+    result = await query(
+      `SELECT id, name, email, phone, vehicle_plate, assigned_route, operator_id, status, last_login_at, created_at
+       FROM riders
+       ORDER BY id ASC`
+    );
+  }
 
   return result.rows.map((row) => ({
     id: row.id,
@@ -419,6 +452,7 @@ export async function getAllRiders() {
     phone: row.phone,
     vehiclePlate: row.vehicle_plate,
     assignedRoute: row.assigned_route,
+    operatorId: row.operator_id ? Number(row.operator_id) : null,
     status: row.status,
     lastLoginAt: row.last_login_at,
     createdAt: row.created_at,

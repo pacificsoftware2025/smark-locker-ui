@@ -98,7 +98,7 @@ async function verifyActiveAccountStatus(payload) {
   } else if (payload.role === 'super_admin') {
     tableSql = 'SELECT status FROM super_admins WHERE id = $1 LIMIT 1';
   } else if (payload.role === 'rider') {
-    tableSql = 'SELECT status FROM riders WHERE id = $1 LIMIT 1';
+    tableSql = 'SELECT * FROM riders WHERE id = $1 LIMIT 1';
   } else {
     return {
       ok: false,
@@ -125,7 +125,8 @@ async function verifyActiveAccountStatus(payload) {
     };
   }
 
-  const accountStatus = result.rows[0].status;
+  const row = result.rows[0];
+  const accountStatus = row.status;
   if (accountStatus !== 'active') {
     return {
       ok: false,
@@ -134,7 +135,12 @@ async function verifyActiveAccountStatus(payload) {
     };
   }
 
-  return { ok: true };
+  let operatorId = null;
+  if (payload.role === 'rider' && row.operator_id !== null && row.operator_id !== undefined) {
+    operatorId = Number(row.operator_id);
+  }
+
+  return { ok: true, operatorId: operatorId };
 }
 
 /**
@@ -169,7 +175,10 @@ export function requireAuth(...allowedRoles) {
         });
       }
 
-      req.user = payload;
+      req.user = {
+        ...payload,
+        operatorId: statusCheck.operatorId,
+      };
       return next();
     } catch (err) {
       return next(err);
@@ -220,7 +229,10 @@ export async function requireOperatorOrKiosk(req, res, next) {
       });
     }
 
-    req.user = payload;
+    req.user = {
+      ...payload,
+      operatorId: statusCheck.operatorId,
+    };
     return next();
   } catch (err) {
     return next(err);
@@ -264,7 +276,10 @@ export async function requireAdminRegisterAccess(req, res, next) {
         });
       }
 
-      req.user = payload;
+      req.user = {
+        ...payload,
+        operatorId: statusCheck.operatorId,
+      };
       return next();
     } catch (err) {
       return next(err);

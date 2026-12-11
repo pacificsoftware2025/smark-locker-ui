@@ -150,6 +150,13 @@ export async function handleRegisterRider(req, res, next) {
       return res.status(400).json({ success: false, message: 'Password must be at least 6 characters long' });
     }
 
+    let ownerOperatorId = null;
+    if (req.user && req.user.role === 'operator') {
+      ownerOperatorId = Number(req.user.id);
+    } else if (req.body && req.body.operatorId) {
+      ownerOperatorId = Number(req.body.operatorId);
+    }
+
     const result = await authService.registerRider({
       name,
       email,
@@ -157,6 +164,7 @@ export async function handleRegisterRider(req, res, next) {
       password,
       vehiclePlate,
       assignedRoute,
+      operatorId: ownerOperatorId,
     });
 
     return res.status(201).json({
@@ -238,7 +246,11 @@ export async function handleGetRiderMe(req, res, next) {
  */
 export async function handleListRiders(req, res, next) {
   try {
-    const riders = await authService.getAllRiders();
+    let ownerOperatorId = null;
+    if (req.user && req.user.role === 'operator') {
+      ownerOperatorId = Number(req.user.id);
+    }
+    const riders = await authService.getAllRiders(ownerOperatorId);
 
     return res.status(200).json({
       success: true,
