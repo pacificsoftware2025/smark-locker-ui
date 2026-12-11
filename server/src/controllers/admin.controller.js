@@ -461,6 +461,30 @@ export async function handleTestStationPaymentConnection(req, res, next) {
   }
 }
 
+/**
+ * GET /api/admin/payments/stations/:stationId/logs
+ * Lists recent ePayment gateway logs strictly for one locker station.
+ */
+export async function handleListStationPaymentLogs(req, res, next) {
+  try {
+    const { stationId } = req.params;
+    const { status, limit } = req.query || {};
+    const result = await paymentGatewayService.listStationPaymentLogs(stationId, {
+      status,
+      limit,
+    });
+    return res.status(200).json({
+      success: true,
+      ...result,
+    });
+  } catch (err) {
+    if (err.statusCode) {
+      return res.status(err.statusCode).json({ success: false, message: err.message });
+    }
+    next(err);
+  }
+}
+
 // ==============================================================================
 // AUDIT LOGS & PLATFORM SETTINGS HANDLERS (Phase 4)
 // ==============================================================================

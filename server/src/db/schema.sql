@@ -329,3 +329,21 @@ CREATE TABLE IF NOT EXISTS platform_settings (
   updated_by_admin_id INT REFERENCES super_admins(id) ON DELETE SET NULL,
   updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );
+
+-- 12H. Per-Machine ePayment Gateway Logs (Strictly scoped per locker station)
+CREATE TABLE IF NOT EXISTS station_payment_logs (
+  id SERIAL PRIMARY KEY,
+  station_id VARCHAR(50) NOT NULL REFERENCES locker_stations(id) ON DELETE CASCADE,
+  order_id VARCHAR(50) REFERENCES orders(id) ON DELETE SET NULL,
+  provider VARCHAR(50) NOT NULL,
+  mode VARCHAR(20) NOT NULL DEFAULT 'sandbox',
+  event_type VARCHAR(40) NOT NULL,
+  status VARCHAR(20) NOT NULL,
+  http_status INT,
+  reference_id VARCHAR(120),
+  response_summary TEXT,
+  created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_station_payment_logs_station_created
+  ON station_payment_logs(station_id, created_at DESC);

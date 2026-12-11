@@ -2,6 +2,7 @@ import { query } from '../config/db.js';
 import { ENV } from '../config/env.js';
 import { allocateCompartment, markCompartmentOccupied, markCompartmentAvailable } from './lockerService.js';
 import { sendSmsForOperator } from './smsService.js';
+import { recordStationPaymentLog } from './paymentGatewayService.js';
 
 // In-memory fallback for local development when PostgreSQL is not yet connected
 const inMemoryOrders = [];
@@ -263,6 +264,36 @@ export async function confirmOrderPayment(orderId, paymentMethod = 'qrph', refer
     );
   } catch (err) {
     console.warn('[OrderService] Warning inserting to payments table:', err.message);
+  }
+
+  // Non-blocking per-machine ePayment log entry
+  if (order.station_id) {
+    try {
+      let gwProvider = paymentMethod || 'gcash';
+      let gwMode = 'sandbox';
+      const gwRes = await query(
+        'SELECT provider, mode FROM station_payment_gateways WHERE UPPER(station_id) = UPPER($1) LIMIT 1',
+        [order.station_id]
+      );
+      if (gwRes.rows && gwRes.rows.length > 0) {
+        gwProvider = gwRes.rows[0].provider;
+        gwMode = gwRes.rows[0].mode;
+      }
+
+      await recordStationPaymentLog({
+        stationId: order.station_id,
+        orderId: orderId,
+        provider: gwProvider,
+        mode: gwMode,
+        eventType: 'confirm_payment',
+        status: 'success',
+        httpStatus: 200,
+        referenceId: payRef,
+        responseSummary: `Payment confirmed (${paymentMethod || 'gcash'}, PHP ${payAmount.toFixed(2)}).`,
+      });
+    } catch (logErr) {
+      console.warn('[OrderService] Non-blocking station_payment_logs warning:', logErr.message);
+    }
   }
 
   return updatedOrder.rows[0];

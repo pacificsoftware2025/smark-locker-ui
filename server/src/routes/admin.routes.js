@@ -16,6 +16,7 @@ import {
   handleListStationPaymentConfigs,
   handleUpdateStationPaymentConfig,
   handleTestStationPaymentConnection,
+  handleListStationPaymentLogs,
   handleListAuditLogs,
   handleGetMasterPinStatus,
   handleUpdateMasterPin,
@@ -54,6 +55,7 @@ router.get('/sms/logs', requireAuth('super_admin'), handleListSmsLogs);
 router.get('/payments/stations', requireAuth('super_admin'), handleListStationPaymentConfigs);
 router.put('/payments/stations/:stationId', requireAuth('super_admin'), handleUpdateStationPaymentConfig);
 router.post('/payments/stations/:stationId/test', requireAuth('super_admin'), handleTestStationPaymentConnection);
+router.get('/payments/stations/:stationId/logs', requireAuth('super_admin'), handleListStationPaymentLogs);
 
 // Audit Logs & Platform Settings (Phase 4)
 router.get('/audit-logs', requireAuth('super_admin'), handleListAuditLogs);

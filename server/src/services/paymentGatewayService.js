@@ -421,6 +421,20 @@ export async function testStationPaymentConnection({ stationId, adminId, ipAddre
     ipAddress: ipAddress,
   });
 
+  let logStatus = 'failed';
+  if (connected) {
+    logStatus = 'success';
+  }
+  await recordStationPaymentLog({
+    stationId: row.station_id,
+    provider: provider,
+    mode: mode,
+    eventType: 'test_connection',
+    status: logStatus,
+    httpStatus: statusCode || null,
+    responseSummary: message,
+  });
+
   return {
     stationId: row.station_id,
     provider: provider,
@@ -428,6 +442,153 @@ export async function testStationPaymentConnection({ stationId, adminId, ipAddre
     connected: connected,
     statusCode: statusCode,
     message: message,
+  };
+}
+
+/**
+ * Records a per-machine ePayment gateway event into station_payment_logs (non-blocking).
+ * Never stores secret keys or Authorization headers.
+ */
+export async function recordStationPaymentLog({
+  stationId,
+  orderId = null,
+  provider,
+  mode = 'sandbox',
+  eventType,
+  status,
+  httpStatus = null,
+  referenceId = null,
+  responseSummary = null,
+}) {
+  if (!stationId) {
+    return null;
+  }
+
+  try {
+    await ensureAdminTables();
+
+    let cleanSummary = null;
+    if (responseSummary !== null && responseSummary !== undefined) {
+      cleanSummary = String(responseSummary).slice(0, 1000);
+    }
+
+    let numericHttpStatus = null;
+    if (httpStatus !== null && httpStatus !== undefined && Number.isInteger(Number(httpStatus)) && Number(httpStatus) > 0) {
+      numericHttpStatus = Number(httpStatus);
+    }
+
+    const res = await query(
+      `INSERT INTO station_payment_logs (
+         station_id, order_id, provider, mode, event_type, status, http_status, reference_id, response_summary
+       )
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+       RETURNING id, station_id, order_id, provider, mode, event_type, status, http_status, reference_id, response_summary, created_at`,
+      [
+        String(stationId).trim().slice(0, 50),
+        orderId ? String(orderId).trim().slice(0, 50) : null,
+        String(provider || 'paymongo').trim().slice(0, 50),
+        String(mode || 'sandbox').trim().slice(0, 20),
+        String(eventType || 'unknown').trim().slice(0, 40),
+        String(status || 'failed').trim().slice(0, 20),
+        numericHttpStatus,
+        referenceId ? String(referenceId).trim().slice(0, 120) : null,
+        cleanSummary,
+      ]
+    );
+    return res.rows[0];
+  } catch (err) {
+    console.warn('[PaymentGatewayService] Non-blocking station_payment_logs write failed:', err.message);
+    return null;
+  }
+}
+
+/**
+ * Lists recent ePayment gateway logs strictly scoped to a single locker station.
+ */
+export async function listStationPaymentLogs(stationId, { status = '', limit = 50 } = {}) {
+  await ensureAdminTables();
+
+  const rawStationId = String(stationId || '').trim();
+  if (!rawStationId) {
+    const err = new Error('Station ID is required.');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const stationRes = await query(
+    'SELECT id, name FROM locker_stations WHERE UPPER(id) = UPPER($1) LIMIT 1',
+    [rawStationId]
+  );
+  if (stationRes.rows.length === 0) {
+    const err = new Error(`Locker station ${rawStationId} not found.`);
+    err.statusCode = 404;
+    throw err;
+  }
+  const stationRow = stationRes.rows[0];
+
+  const cleanStatus = String(status || '').trim().toLowerCase();
+  if (cleanStatus !== '' && cleanStatus !== 'success' && cleanStatus !== 'failed') {
+    const err = new Error("Invalid status filter. Must be 'success' or 'failed'.");
+    err.statusCode = 400;
+    throw err;
+  }
+
+  let safeLimit = Number(limit);
+  if (!Number.isInteger(safeLimit) || safeLimit <= 0) {
+    safeLimit = 50;
+  }
+  if (safeLimit > 200) {
+    safeLimit = 200;
+  }
+
+  const params = [stationRow.id];
+  let statusClause = '';
+  if (cleanStatus !== '') {
+    params.push(cleanStatus);
+    statusClause = 'AND status = $2';
+  }
+  params.push(safeLimit);
+  const limitIdx = params.length;
+
+  const logsRes = await query(
+    `SELECT
+       id,
+       station_id,
+       order_id,
+       provider,
+       mode,
+       event_type,
+       status,
+       http_status,
+       reference_id,
+       response_summary,
+       created_at
+     FROM station_payment_logs
+     WHERE UPPER(station_id) = UPPER($1)
+     ${statusClause}
+     ORDER BY created_at DESC, id DESC
+     LIMIT $${limitIdx};`,
+    params
+  );
+
+  return {
+    station: {
+      stationId: stationRow.id,
+      stationName: stationRow.name,
+    },
+    logs: logsRes.rows.map((row) => ({
+      id: Number(row.id),
+      stationId: row.station_id,
+      orderId: row.order_id || null,
+      provider: row.provider,
+      mode: row.mode,
+      eventType: row.event_type,
+      status: row.status,
+      httpStatus: row.http_status !== null && row.http_status !== undefined ? Number(row.http_status) : null,
+      referenceId: row.reference_id || null,
+      responseSummary: row.response_summary || '',
+      createdAt: row.created_at,
+    })),
   };
 }
 
@@ -456,15 +617,32 @@ export async function createKioskCheckoutForOrder(order) {
   }
 
   const gw = gwRes.rows[0];
+  const provider = gw.provider || 'paymongo';
+  const mode = gw.mode || 'sandbox';
   const decryptedSecret = decryptSecret(gw.secret_key_encrypted);
   if (!decryptedSecret) {
+    await recordStationPaymentLog({
+      stationId: gw.station_id,
+      orderId: order.id,
+      provider: provider,
+      mode: mode,
+      eventType: 'create_checkout',
+      status: 'failed',
+      responseSummary: 'Saved secret key could not be decrypted.',
+    });
     return { gatewayConfigured: false };
   }
 
-  const provider = gw.provider || 'paymongo';
-  const mode = gw.mode || 'sandbox';
-
   if (provider !== 'paymongo') {
+    await recordStationPaymentLog({
+      stationId: gw.station_id,
+      orderId: order.id,
+      provider: provider,
+      mode: mode,
+      eventType: 'create_checkout',
+      status: 'success',
+      responseSummary: `${provider.toUpperCase()} checkout initialized (QRPH fallback payload).`,
+    });
     return {
       gatewayConfigured: true,
       provider: provider,
@@ -511,6 +689,18 @@ export async function createKioskCheckoutForOrder(order) {
         'https://api.qrserver.com/v1/create-qr-code/?size=320x320&data=' +
         encodeURIComponent(checkoutUrl);
 
+      await recordStationPaymentLog({
+        stationId: gw.station_id,
+        orderId: order.id,
+        provider: 'paymongo',
+        mode: mode,
+        eventType: 'create_checkout',
+        status: 'success',
+        httpStatus: apiRes.status,
+        referenceId: json.data.id || null,
+        responseSummary: `PayMongo payment link created (PHP ${amountPhp.toFixed(2)}).`,
+      });
+
       return {
         gatewayConfigured: true,
         provider: 'paymongo',
@@ -521,12 +711,38 @@ export async function createKioskCheckoutForOrder(order) {
       };
     }
 
+    let errSummary = `PayMongo link creation returned HTTP ${apiRes.status}.`;
+    if (json && Array.isArray(json.errors) && json.errors.length > 0 && json.errors[0].detail) {
+      errSummary = `HTTP ${apiRes.status}: ${json.errors[0].detail}`;
+    }
+
+    await recordStationPaymentLog({
+      stationId: gw.station_id,
+      orderId: order.id,
+      provider: 'paymongo',
+      mode: mode,
+      eventType: 'create_checkout',
+      status: 'failed',
+      httpStatus: apiRes.status,
+      responseSummary: errSummary,
+    });
+
     return {
       gatewayConfigured: false,
       provider: 'paymongo',
       gatewayMode: mode,
     };
   } catch (err) {
+    await recordStationPaymentLog({
+      stationId: gw.station_id,
+      orderId: order.id,
+      provider: 'paymongo',
+      mode: mode,
+      eventType: 'create_checkout',
+      status: 'failed',
+      responseSummary: 'PayMongo request failed: ' + err.message,
+    });
+
     return {
       gatewayConfigured: false,
       provider: 'paymongo',
