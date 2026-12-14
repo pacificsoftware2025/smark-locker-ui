@@ -249,33 +249,58 @@ export async function requestStationPairing({ stationId, stationName, address, b
   const displayName = String(stationName || `Station ${normStationId}`).trim();
   const displayAddress = String(address || branchTag || 'Provisioned Branch Location').trim();
 
-  // Validation: Block pairing requests if station is already bound and active
-  try {
-    const existingCheck = await query(
-      'SELECT id, binding_status, operator_id FROM locker_stations WHERE id = $1',
-      [normStationId]
+  // Validate target operator exists and is active
+  const validOperatorId = operatorId ? Number(operatorId) : null;
+  if (!validOperatorId || !Number.isInteger(validOperatorId) || validOperatorId <= 0) {
+    const err = new Error('Target operatorId is required to bind a locker station.');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const operatorRes = await query(
+    'SELECT id, name, status FROM operators WHERE id = $1 LIMIT 1;',
+    [validOperatorId]
+  );
+  if (!operatorRes.rows || operatorRes.rows.length === 0) {
+    const err = new Error(`Target operator #${validOperatorId} was not found.`);
+    err.statusCode = 404;
+    throw err;
+  }
+  if (operatorRes.rows[0].status !== 'active') {
+    const err = new Error(`Operator "${operatorRes.rows[0].name}" is ${operatorRes.rows[0].status}. Activate the operator before binding a locker.`);
+    err.statusCode = 400;
+    throw err;
+  }
+
+  // Validation: Ensure kiosk terminal is registered/online (not missing or detached UNREGISTERED)
+  // and block pairing requests if station is already bound and active
+  const existingCheck = await query(
+    'SELECT id, binding_status, operator_id FROM locker_stations WHERE id = $1',
+    [normStationId]
+  );
+  if (!existingCheck.rows || existingCheck.rows.length === 0) {
+    const err = new Error(
+      `Station ${normStationId} was not found. Power on the physical kiosk, generate this Locker ID, and tap Save Settings first.`
     );
-    if (existingCheck.rows && existingCheck.rows.length > 0) {
-      const existing = existingCheck.rows[0];
-      if (existing.binding_status === 'BOUND_ACTIVE') {
-        if (
-          existing.operator_id &&
-          operatorId &&
-          Number(existing.operator_id) !== Number(operatorId)
-        ) {
-          const err = new Error(`Station ${normStationId} is already bound to another operator.`);
-          err.statusCode = 403;
-          throw err;
-        }
-        const err = new Error(
-          `Station ${normStationId} is already bound and active. Unbind it first before sending a new pairing request.`
-        );
-        err.statusCode = 409;
-        throw err;
-      }
-    }
-  } catch (err) {
-    if (err.statusCode) throw err;
+    err.statusCode = 404;
+    throw err;
+  }
+
+  const existing = existingCheck.rows[0];
+  if (existing.binding_status === 'UNREGISTERED') {
+    const err = new Error(
+      `Station ${normStationId} was previously unbound and detached. Generate and save a Locker ID on the physical kiosk before pairing.`
+    );
+    err.statusCode = 409;
+    throw err;
+  }
+
+  if (existing.binding_status === 'BOUND_ACTIVE') {
+    const err = new Error(
+      `Station ${normStationId} is already bound and active. Unbind it first before sending a new pairing request.`
+    );
+    err.statusCode = 409;
+    throw err;
   }
 
   // Detect real capacity if kiosk already created compartments or station exists
@@ -294,7 +319,6 @@ export async function requestStationPairing({ stationId, stationName, address, b
 
   // Generate 6-digit pairing verification code
   const pairingCode = String(Math.floor(100000 + Math.random() * 900000));
-  const validOperatorId = operatorId ? Number(operatorId) : null;
 
   const sql = `
     INSERT INTO locker_stations (

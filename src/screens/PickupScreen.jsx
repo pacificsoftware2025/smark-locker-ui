@@ -5,7 +5,6 @@ import { verifyPickupPin, verifyPickupFace } from '../services/api';
 import {
   FaceScanCameraPreview,
   getFaceCameraStatus,
-  switchFaceCamera,
   captureFaceEmbedding,
 } from '../native/FaceScanBridge';
 
@@ -53,19 +52,6 @@ export function PickupScreen(props) {
       clearInterval(timer);
     };
   }, [pickupMode]);
-
-  async function handleSwitchCam() {
-    try {
-      await switchFaceCamera();
-      const st = await getFaceCameraStatus();
-      if (st) {
-        setCameraReady(Boolean(st.ready));
-        setCameraLabel(st.label || 'Camera');
-      }
-    } catch (err) {
-      // ignore
-    }
-  }
 
   async function handleScanPickupFace() {
     if (isScanning || isVerifying) return;
@@ -182,7 +168,7 @@ export function PickupScreen(props) {
     <View style={styles.container}>
       
       {/* ------------------------------------------------------------- */}
-      {/* HEADER: Back Button & Title Badge                             */}
+      {/* HEADER: Back Button                                           */}
       {/* ------------------------------------------------------------- */}
       <View style={styles.header}>
         <TouchableOpacity
@@ -194,22 +180,6 @@ export function PickupScreen(props) {
           <Text style={styles.backBtnArrow}>←</Text>
           <Text style={styles.backBtnText}>Home</Text>
         </TouchableOpacity>
-
-        <View style={styles.headerRight}>
-          {pickupMode === 'face' && (
-            <TouchableOpacity
-              activeOpacity={0.75}
-              onPress={handleSwitchCam}
-              disabled={isScanning}
-              style={styles.switchCamBtn}
-            >
-              <Text style={styles.switchCamText}>Switch Cam</Text>
-            </TouchableOpacity>
-          )}
-          <View style={styles.headerBadge}>
-            <Text style={styles.headerBadgeText}>LAUNDRY PICKUP</Text>
-          </View>
-        </View>
       </View>
 
       {/* ------------------------------------------------------------- */}
@@ -436,40 +406,6 @@ const styles = StyleSheet.create({
     fontSize: 14,
     fontWeight: '700',
     color: COLORS.slate800,
-  },
-  headerBadge: {
-    backgroundColor: COLORS.slate100,
-    borderWidth: 1,
-    borderColor: COLORS.slate200,
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: 4,
-  },
-  headerBadgeText: {
-    fontFamily: FONTS.family,
-    fontSize: 11,
-    fontWeight: '800',
-    color: COLORS.slate600,
-    letterSpacing: 0.5,
-  },
-  headerRight: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-  },
-  switchCamBtn: {
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: 4,
-    backgroundColor: COLORS.slate100,
-    borderWidth: 1,
-    borderColor: COLORS.slate200,
-  },
-  switchCamText: {
-    fontFamily: FONTS.family,
-    fontSize: 11,
-    fontWeight: '700',
-    color: COLORS.slate700,
   },
   cameraBox: {
     width: '100%',

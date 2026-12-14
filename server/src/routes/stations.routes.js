@@ -11,12 +11,12 @@ const router = Router();
 // Fleet locker stations list for operator dashboard & rider
 router.get('/', requireAuth('operator', 'rider'), stationsController.handleGetAllStations);
 
-// Pairing & binding lifecycle routes
-router.post('/pair-request', requireAuth('operator'), stationsController.handlePairRequest);
+// Pairing & binding lifecycle routes (provisioned by Super Admin; confirmed/polled by physical kiosk)
+router.post('/pair-request', requireAuth('super_admin'), stationsController.handlePairRequest);
 router.get('/:stationId/pairing-status', requireOperatorOrKiosk, stationsController.handleGetPairingStatus);
 router.post('/pair-confirm', requireKioskAuth, stationsController.handlePairConfirm);
 router.post('/pair-decline', requireKioskAuth, stationsController.handlePairDecline);
-router.post('/:stationId/unbind', requireAuth('operator'), stationsController.handleUnbindStation);
+router.post('/:stationId/unbind', requireAuth('super_admin'), stationsController.handleUnbindStation);
 
 // Save and synchronize locker station settings and door sizes to database
 router.post('/sync', requireKioskAuth, stationsController.handleSyncSettings);
@@ -24,8 +24,8 @@ router.post('/sync', requireKioskAuth, stationsController.handleSyncSettings);
 // Live compartment availability for kiosk display
 router.get('/:id/availability', requireOperatorOrKiosk, stationsController.handleGetAvailability);
 
-// Live full compartment telemetry for Operator Dashboard & Rider
-router.get('/:id/compartments', requireAuth('operator', 'rider'), stationsController.handleGetCompartments);
+// Live full compartment telemetry for Operator Dashboard, Rider & Super Admin
+router.get('/:id/compartments', requireAuth('operator', 'rider', 'super_admin'), stationsController.handleGetCompartments);
 
 // Activate or deactivate a specific compartment door (maintenance toggle)
 router.patch('/:stationId/compartments/:boxNumber/status', requireAuth('operator'), stationsController.handleUpdateCompartmentStatus);

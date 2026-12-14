@@ -12,7 +12,6 @@ import {
 import {
   FaceScanCameraPreview,
   getFaceCameraStatus,
-  switchFaceCamera,
   captureFaceEmbedding,
 } from '../native/FaceScanBridge';
 import { COLORS } from '../theme/colors';
@@ -24,7 +23,6 @@ const FONT_FAMILY = Platform.select({
 
 export function FaceScanModal(props) {
   const visible = props.visible;
-  const stationId = props.stationId || 'STATION';
   const onComplete = props.onComplete; // ({ contactNumber, faceEmbedding, customerName })
   const onSwitchToManual = props.onSwitchToManual;
   const onClose = props.onClose;
@@ -87,19 +85,6 @@ export function FaceScanModal(props) {
     }
   }
 
-  async function handleSwitchCam() {
-    try {
-      await switchFaceCamera();
-      const st = await getFaceCameraStatus();
-      if (st) {
-        setCameraReady(Boolean(st.ready));
-        setCameraLabel(st.label || 'Camera');
-      }
-    } catch (err) {
-      // ignore
-    }
-  }
-
   function handlePhoneChange(txt) {
     const digitsOnly = String(txt || '').replace(/\D/g, '');
     if (digitsOnly.length <= 10) {
@@ -142,28 +127,13 @@ export function FaceScanModal(props) {
         <View style={styles.card}>
           {/* Header */}
           <View style={styles.headerRow}>
-            <View style={styles.stationPill}>
-              <View style={styles.stationDot} />
-              <Text style={styles.stationText}>{stationId}</Text>
-            </View>
-            <View style={styles.headerActions}>
-              {step === 'scan' && (
-                <TouchableOpacity
-                  activeOpacity={0.75}
-                  onPress={handleSwitchCam}
-                  style={styles.switchCamBtn}
-                >
-                  <Text style={styles.switchCamText}>Switch Cam</Text>
-                </TouchableOpacity>
-              )}
-              <TouchableOpacity
-                activeOpacity={0.75}
-                onPress={onClose}
-                style={styles.closeBtn}
-              >
-                <Text style={styles.closeText}>✕</Text>
-              </TouchableOpacity>
-            </View>
+            <TouchableOpacity
+              activeOpacity={0.75}
+              onPress={onClose}
+              style={styles.closeBtn}
+            >
+              <Text style={styles.closeText}>✕</Text>
+            </TouchableOpacity>
           </View>
 
           {step === 'scan' ? (
@@ -303,50 +273,8 @@ const styles = StyleSheet.create({
   headerRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
-    marginBottom: 12,
-  },
-  headerActions: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-  },
-  stationPill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    backgroundColor: COLORS.emeraldSubtle,
-    borderWidth: 1,
-    borderColor: COLORS.emeraldBorder,
-    borderRadius: 4,
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-  },
-  stationDot: {
-    width: 7,
-    height: 7,
-    borderRadius: 4,
-    backgroundColor: COLORS.emerald,
-  },
-  stationText: {
-    fontFamily: FONT_FAMILY,
-    fontSize: 12,
-    fontWeight: '800',
-    color: COLORS.emeraldDark,
-  },
-  switchCamBtn: {
-    paddingHorizontal: 10,
-    paddingVertical: 7,
-    borderRadius: 6,
-    backgroundColor: COLORS.slate100,
-    borderWidth: 1,
-    borderColor: COLORS.slate200,
-  },
-  switchCamText: {
-    fontFamily: FONT_FAMILY,
-    fontSize: 12,
-    fontWeight: '700',
-    color: COLORS.slate700,
+    justifyContent: 'flex-end',
+    marginBottom: 6,
   },
   closeBtn: {
     width: 34,

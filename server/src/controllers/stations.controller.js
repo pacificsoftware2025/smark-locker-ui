@@ -37,16 +37,31 @@ function isValidMachineId(id) {
   return clean.length >= 3 && clean.length <= 30 && MACHINE_ID_REGEX.test(clean);
 }
 
-// POST /api/stations/pair-request (Operator initiates remote pairing)
+function getClientIp(req) {
+  const forwarded = req.headers['x-forwarded-for'];
+  if (typeof forwarded === 'string' && forwarded.trim() !== '') {
+    return forwarded.split(',')[0].trim();
+  }
+  return req.ip || null;
+}
+
+// POST /api/stations/pair-request (Super Admin initiates remote pairing and assigns to an Operator)
 export async function handlePairRequest(req, res, next) {
   try {
-    const { stationId, stationName, address, branchTag, totalDoors, operatorName } = req.body;
-    let authOperatorId = null;
-    if (req.user && req.user.role === 'operator') {
-      authOperatorId = Number(req.user.id);
+    const { stationId, stationName, address, branchTag, totalDoors, operatorId, operatorName } = req.body || {};
+    if (!req.user || req.user.role !== 'super_admin') {
+      return res.status(403).json({
+        success: false,
+        message: 'Super Admin authorization is required to pair and assign a locker station.',
+      });
     }
-    if (!authOperatorId) {
-      return res.status(403).json({ success: false, message: 'Operator authentication required to pair a station.' });
+
+    const targetOperatorId = Number(operatorId);
+    if (!Number.isInteger(targetOperatorId) || targetOperatorId <= 0) {
+      return res.status(400).json({
+        success: false,
+        message: 'Please select a valid target Operator account for this locker station.',
+      });
     }
 
     if (!stationId || !isValidMachineId(stationId)) {
@@ -62,9 +77,26 @@ export async function handlePairRequest(req, res, next) {
       address,
       branchTag,
       totalDoors,
-      operatorId: authOperatorId,
+      operatorId: targetOperatorId,
       operatorName,
     });
+
+    try {
+      await adminService.recordAdminAuditLog({
+        superAdminId: req.user.id,
+        action: 'REQUEST_STATION_PAIRING',
+        targetType: 'station',
+        targetId: String(stationId).trim().toUpperCase(),
+        details: {
+          operatorId: targetOperatorId,
+          stationName: result.name || stationName || null,
+          bindingStatus: result.binding_status || 'PENDING_CONFIRMATION',
+        },
+        ipAddress: getClientIp(req),
+      });
+    } catch (auditErr) {
+      console.warn('[StationsController] Non-blocking audit log warning:', auditErr.message);
+    }
 
     return res.status(200).json({
       success: true,
@@ -164,11 +196,17 @@ export async function handlePairDecline(req, res, next) {
   }
 }
 
-// POST /api/stations/:stationId/unbind (Operator detaches a bound locker station)
+// POST /api/stations/:stationId/unbind (Super Admin detaches a bound locker station)
 export async function handleUnbindStation(req, res, next) {
   try {
     const { stationId } = req.params;
-    const { operatorId } = req.body || {};
+
+    if (!req.user || req.user.role !== 'super_admin') {
+      return res.status(403).json({
+        success: false,
+        message: 'Super Admin authorization is required to unbind a locker station.',
+      });
+    }
 
     if (!stationId || !isValidMachineId(stationId)) {
       return res.status(400).json({
@@ -177,15 +215,23 @@ export async function handleUnbindStation(req, res, next) {
       });
     }
 
-    let authOperatorId = null;
-    if (req.user && req.user.role === 'operator') {
-      authOperatorId = Number(req.user.id);
-    }
-    if (!authOperatorId) {
-      return res.status(403).json({ success: false, message: 'Operator authentication required to unbind a station.' });
-    }
+    const result = await lockerService.unbindLockerStation(stationId, null);
 
-    const result = await lockerService.unbindLockerStation(stationId, authOperatorId);
+    try {
+      await adminService.recordAdminAuditLog({
+        superAdminId: req.user.id,
+        action: 'UNBIND_STATION',
+        targetType: 'station',
+        targetId: String(stationId).trim().toUpperCase(),
+        details: {
+          stationName: result.name || null,
+          bindingStatus: result.binding_status || 'UNREGISTERED',
+        },
+        ipAddress: getClientIp(req),
+      });
+    } catch (auditErr) {
+      console.warn('[StationsController] Non-blocking audit log warning:', auditErr.message);
+    }
 
     return res.status(200).json({
       success: true,
