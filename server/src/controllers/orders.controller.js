@@ -246,9 +246,9 @@ export async function handleDriverCollect(req, res, next) {
 export async function handleOrderIntake(req, res, next) {
   try {
     const { id } = req.params;
-    const { weightKg, amount } = req.body;
+    const { weightKg, amount, selectedAddons } = req.body;
     await orderService.assertOperatorOwnsOrder(id, req.user.id);
-    const order = await orderService.updateOrderIntake(id, weightKg, amount);
+    const order = await orderService.updateOrderIntake(id, weightKg, amount, selectedAddons);
 
     return res.status(200).json({
       success: true,

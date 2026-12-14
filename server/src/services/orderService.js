@@ -582,8 +582,8 @@ export async function collectOrderByDriver(orderId) {
   return updatedOrder.rows[0];
 }
 
-// Facility updates laundry weight & price, marks in_wash, and ensures drop-off box is freed
-export async function updateOrderIntake(orderId, weightKg, amount) {
+// Facility updates laundry weight & price, marks in_wash, optionally updates order_addons, and ensures drop-off box is freed
+export async function updateOrderIntake(orderId, weightKg, amount, selectedAddons = null) {
   await ensureOrderTimestampColumns();
   const updated = await query(
     `UPDATE orders 
@@ -597,6 +597,31 @@ export async function updateOrderIntake(orderId, weightKg, amount) {
     [weightKg, amount, orderId]
   );
   const order = updated.rows[0];
+  if (order && Array.isArray(selectedAddons)) {
+    await query('DELETE FROM order_addons WHERE order_id = $1;', [orderId]);
+    for (let i = 0; i < selectedAddons.length; i += 1) {
+      const ad = selectedAddons[i];
+      if (!ad || !ad.label) continue;
+      const qty = Math.max(1, parseInt(ad.quantity || 1, 10) || 1);
+      const unitPrice = Math.max(0, parseFloat(ad.unitPrice !== undefined ? ad.unitPrice : ad.price) || 0);
+      const lineTotal = ad.lineTotal !== undefined && ad.lineTotal !== null
+        ? Math.max(0, parseFloat(ad.lineTotal) || 0)
+        : Math.round(unitPrice * qty * 100) / 100;
+      await query(
+        `INSERT INTO order_addons (order_id, addon_id, addon_name, category, unit_price, quantity, line_total)
+         VALUES ($1, $2, $3, $4, $5, $6, $7);`,
+        [
+          orderId,
+          ad.id ? String(ad.id) : null,
+          String(ad.label).slice(0, 120),
+          ad.category ? String(ad.category).slice(0, 50) : null,
+          unitPrice,
+          qty,
+          lineTotal,
+        ]
+      );
+    }
+  }
   if (order && order.station_id && order.dropoff_box_number) {
     await markCompartmentAvailable(order.station_id, order.dropoff_box_number);
   }

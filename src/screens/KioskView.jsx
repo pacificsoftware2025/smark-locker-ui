@@ -27,7 +27,7 @@ import {
   getTerminalHardwareId,
   resetMachineConfigToUnbound,
 } from '../services/storage';
-import { COLORS } from '../theme/colors';
+import { COLORS, FONTS } from '../theme';
 import { ENV } from '../config/env';
 
 // ==============================================================================
@@ -696,7 +696,7 @@ export function KioskView() {
           <View style={styles.errModalBackdrop}>
             <View style={styles.errModalCard}>
               <View style={styles.errBadge}>
-                <Text style={styles.errBadgeText}>HARDWARE ALERT</Text>
+                <Text style={styles.errBadgeText}>LOCKER UNAVAILABLE</Text>
               </View>
 
               <Text style={styles.errTitle}>
@@ -705,15 +705,9 @@ export function KioskView() {
 
               <Text style={styles.errBody}>
                 {doorErrorModal && doorErrorModal.mode === 'dropoff'
-                  ? 'The compartment door did not unlock. Your order was cancelled so you were not charged, and this compartment has been temporarily deactivated for maintenance.'
-                  : 'The pickup compartment door did not unlock. Tap Retry Unlock or ask an operator for assistance.'}
+                  ? 'This locker door could not be opened. No order was placed—please tap Try Again to continue with another available compartment.'
+                  : 'This locker door could not be opened. Please tap Retry Unlock or contact support for assistance.'}
               </Text>
-
-              {doorErrorModal && Boolean(doorErrorModal.message) && (
-                <View style={styles.errReasonBox}>
-                  <Text style={styles.errReasonText}>{doorErrorModal.message}</Text>
-                </View>
-              )}
 
               <View style={styles.errActionsRow}>
                 <TouchableOpacity
@@ -784,32 +778,23 @@ const styles = StyleSheet.create({
     paddingHorizontal: 8,
   },
   errBadgeText: {
+    fontFamily: FONTS.family,
     fontSize: 10,
     fontWeight: '800',
     color: '#b91c1c',
     letterSpacing: 0.6,
   },
   errTitle: {
+    fontFamily: FONTS.family,
     fontSize: 20,
     fontWeight: '800',
     color: '#0f172a',
   },
   errBody: {
+    fontFamily: FONTS.family,
     fontSize: 13,
-    lineHeight: 19,
+    lineHeight: 20,
     color: '#475569',
-  },
-  errReasonBox: {
-    backgroundColor: '#f8fafc',
-    borderWidth: 1,
-    borderColor: '#e2e8f0',
-    borderRadius: 4,
-    padding: 10,
-  },
-  errReasonText: {
-    fontSize: 12,
-    fontWeight: '600',
-    color: '#b91c1c',
   },
   errActionsRow: {
     flexDirection: 'row',
@@ -826,6 +811,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   errSecondaryBtnText: {
+    fontFamily: FONTS.family,
     fontSize: 14,
     fontWeight: '700',
     color: '#334155',
@@ -838,6 +824,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   errPrimaryBtnText: {
+    fontFamily: FONTS.family,
     fontSize: 14,
     fontWeight: '800',
     color: COLORS.white,
