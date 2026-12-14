@@ -81,6 +81,12 @@ public class LockerModule extends ReactContextBaseJavaModule {
         try {
             ensureInitialized();
 
+            if (!isInitialized) {
+                Log.w(TAG, "No physical RS485 serial port attached; returning dev fallback.");
+                promise.resolve("SUCCESS_NO_HARDWARE");
+                return;
+            }
+
             int pulse = timeoutMs > 0 ? timeoutMs : 200;
             SerialControl.ResultMsg result = SerialServer.getInstance().OpenBox(boardId, doorNumber, pulse);
 
@@ -89,14 +95,18 @@ public class LockerModule extends ReactContextBaseJavaModule {
                 promise.resolve("SUCCESS");
             } else {
                 String errMsg = result != null ? result.getErrMsg() : "Unknown hardware error";
-                Log.w(TAG, "Hardware returned error: " + errMsg);
-                // Return success in demo/mock fallback if hardware not physically attached
-                promise.resolve("SUCCESS_FALLBACK");
+                if (errMsg == null || errMsg.trim().isEmpty()) {
+                    errMsg = result != null && result.getErrType() != null
+                        ? result.getErrType().name()
+                        : "Lock controller did not respond";
+                }
+                Log.e(TAG, "Hardware returned error on Door #" + doorNumber + ": " + errMsg);
+                promise.reject("DOOR_OPEN_FAILED", errMsg);
             }
         } catch (Throwable e) {
-            Log.w(TAG, "Hardware exception opening box, fallback simulated: " + e.getMessage());
-            // Graceful fallback so kiosk UI never freezes
-            promise.resolve("SUCCESS_FALLBACK");
+            String errMsg = e.getMessage() != null ? e.getMessage() : "Hardware serial communication failure";
+            Log.e(TAG, "Hardware exception opening Door #" + doorNumber + ": " + errMsg);
+            promise.reject("DOOR_OPEN_FAILED", errMsg);
         }
     }
 

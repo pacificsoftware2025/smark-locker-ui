@@ -89,6 +89,11 @@ CREATE TABLE IF NOT EXISTS orders (
   claim_pin VARCHAR(10),                        -- 6-digit PIN generated when placed in pickup locker
   weight_kg NUMERIC(5,2),                       -- Measured weight at laundry facility
   amount NUMERIC(10,2),                         -- Billed price in PHP
+  collected_at TIMESTAMP WITH TIME ZONE,        -- Rider collected from dropoff locker
+  in_wash_at TIMESTAMP WITH TIME ZONE,          -- Operator weighed & started wash
+  ready_for_delivery_at TIMESTAMP WITH TIME ZONE, -- Operator marked wash done / for delivery
+  delivered_at TIMESTAMP WITH TIME ZONE,        -- Rider placed in pickup locker
+  completed_at TIMESTAMP WITH TIME ZONE,        -- Customer paid & claimed from locker
   created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
   updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );
@@ -100,6 +105,11 @@ ALTER TABLE orders ADD COLUMN IF NOT EXISTS weight_kg NUMERIC(5,2);
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS amount NUMERIC(10,2);
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS is_paid BOOLEAN DEFAULT FALSE;
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS payment_reference VARCHAR(100);
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS collected_at TIMESTAMP WITH TIME ZONE;
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS in_wash_at TIMESTAMP WITH TIME ZONE;
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS ready_for_delivery_at TIMESTAMP WITH TIME ZONE;
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS delivered_at TIMESTAMP WITH TIME ZONE;
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS completed_at TIMESTAMP WITH TIME ZONE;
 ALTER TABLE orders DROP COLUMN IF EXISTS fabric_softener;
 ALTER TABLE orders DROP COLUMN IF EXISTS customer_name;
 ALTER TABLE orders DROP COLUMN IF EXISTS customer_phone;

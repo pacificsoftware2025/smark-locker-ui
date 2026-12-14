@@ -311,3 +311,26 @@ export async function handleDriverDeliver(req, res, next) {
     next(err);
   }
 }
+
+// POST /api/orders/:id/hardware-failed (Kiosk rolls back uncommitted drop-off & deactivates faulty door)
+export async function handleHardwareFailedRollback(req, res, next) {
+  try {
+    const { id } = req.params;
+    const deactivateDoor = req.body && req.body.deactivateDoor !== undefined
+      ? Boolean(req.body.deactivateDoor)
+      : true;
+
+    const result = await orderService.rollbackFailedDropoffOrder(id, deactivateDoor);
+
+    return res.status(200).json({
+      success: true,
+      message: `Order ${id} cancelled due to locker door error. Box #${result.boxNumber} marked ${result.compartmentStatus}.`,
+      data: result,
+    });
+  } catch (err) {
+    if (err.statusCode) {
+      return res.status(err.statusCode).json({ success: false, message: err.message });
+    }
+    next(err);
+  }
+}

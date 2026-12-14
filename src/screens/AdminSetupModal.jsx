@@ -13,7 +13,7 @@ import {
   useWindowDimensions,
 } from 'react-native';
 import { COLORS } from '../theme/colors';
-import { openLockerDoor } from '../native/LockerBridge';
+import { openLockerDoor, getSimulatedFaultDoor, setSimulatedFaultDoor } from '../native/LockerBridge';
 import { saveMachineConfig, resetMachineConfigToUnbound } from '../services/storage';
 import { syncStationConfig, pollPairingStatus, verifyMasterSetupPin } from '../services/api';
 import { LoggerService } from '../services/logger';
@@ -80,6 +80,21 @@ export function AdminSetupModal(props) {
     return currentConfig.bindingStatus === 'BOUND_ACTIVE';
   });
   const [boundOperatorName, setBoundOperatorName] = useState(currentConfig.operatorName || '');
+  const [simFaultDoor, setSimFaultDoor] = useState(function () {
+    return getSimulatedFaultDoor();
+  });
+
+  function handleSelectSimFault(target) {
+    const saved = setSimulatedFaultDoor(target);
+    setSimFaultDoor(saved);
+    if (saved === null) {
+      LoggerService.addLog('SYSTEM', 'RELAY', 'Fault simulation disabled (normal door operation).');
+    } else if (saved === 'ALL') {
+      LoggerService.addLog('WARN', 'RELAY', 'Fault simulation enabled for ALL doors.');
+    } else {
+      LoggerService.addLog('WARN', 'RELAY', `Fault simulation enabled for Box #${String(saved).padStart(2, '0')}.`);
+    }
+  }
 
   // 1. Sync form inputs whenever the modal opens or parent machineConfig updates (e.g. after Unbind).
   // When the modal closes (!visible), reset viewState back to 'AUTH' (like resetting a dialog in Vanilla JS)
@@ -1143,6 +1158,91 @@ export function AdminSetupModal(props) {
                           </TouchableOpacity>
                         );
                       })}
+                    </View>
+
+                    {/* Door Open Failure Simulation Controls (For End-to-End Testing) */}
+                    <View style={styles.simFaultCard}>
+                      <View style={styles.simFaultHead}>
+                        <View style={styles.relayUtilityLeft}>
+                          <Text style={styles.relaySectionTitle}>FAULT SIMULATION (TEST MODE)</Text>
+                          <Text style={styles.relaySectionSub}>
+                            Force openLockerDoor() to fail for a door so you can verify rollback, Deactivated status, and pre-filled retry.
+                          </Text>
+                        </View>
+                      </View>
+
+                      <View style={styles.simFaultChips}>
+                        <TouchableOpacity
+                          style={[
+                            styles.simChipBtn,
+                            simFaultDoor === null && styles.simChipBtnOffActive,
+                          ]}
+                          onPress={() => handleSelectSimFault(null)}
+                          activeOpacity={0.8}
+                        >
+                          <Text
+                            style={[
+                              styles.simChipText,
+                              simFaultDoor === null && styles.simChipTextActive,
+                            ]}
+                          >
+                            Off (Normal)
+                          </Text>
+                        </TouchableOpacity>
+
+                        <TouchableOpacity
+                          style={[
+                            styles.simChipBtn,
+                            simFaultDoor === 'ALL' && styles.simChipBtnDangerActive,
+                          ]}
+                          onPress={() => handleSelectSimFault('ALL')}
+                          activeOpacity={0.8}
+                        >
+                          <Text
+                            style={[
+                              styles.simChipText,
+                              simFaultDoor === 'ALL' && styles.simChipTextActive,
+                            ]}
+                          >
+                            Fail All Doors
+                          </Text>
+                        </TouchableOpacity>
+
+                        {Array.from({ length: totalDoors }, (_, idx) => idx + 1).map((doorNum) => {
+                          const isSelected = simFaultDoor === doorNum;
+                          const label = doorNum < 10 ? `Box #0${doorNum}` : `Box #${doorNum}`;
+                          return (
+                            <TouchableOpacity
+                              key={`sim_${doorNum}`}
+                              style={[
+                                styles.simChipBtn,
+                                isSelected && styles.simChipBtnDangerActive,
+                              ]}
+                              onPress={() => handleSelectSimFault(doorNum)}
+                              activeOpacity={0.8}
+                            >
+                              <Text
+                                style={[
+                                  styles.simChipText,
+                                  isSelected && styles.simChipTextActive,
+                                ]}
+                              >
+                                {label}
+                              </Text>
+                            </TouchableOpacity>
+                          );
+                        })}
+                      </View>
+
+                      {simFaultDoor !== null && (
+                        <View style={styles.simFaultNotice}>
+                          <Text style={styles.simFaultNoticeText}>
+                            {simFaultDoor === 'ALL'
+                              ? 'Active: Every door unlock will throw a simulated RS485 error until turned Off.'
+                              : `Active: Box #${String(simFaultDoor).padStart(2, '0')} will throw a simulated RS485 error and auto-deactivate on drop-off.`}
+                          </Text>
+                        </View>
+                      )}
                     </View>
 
                   </View>
@@ -2252,6 +2352,64 @@ const styles = StyleSheet.create({
     fontSize: 11,
     fontWeight: '800',
     color: COLORS.white,
+  },
+  simFaultCard: {
+    backgroundColor: COLORS.white,
+    borderWidth: 1,
+    borderColor: COLORS.slate200,
+    borderRadius: 4,
+    padding: 12,
+    gap: 10,
+  },
+  simFaultHead: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  simFaultChips: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+  },
+  simChipBtn: {
+    paddingVertical: 6,
+    paddingHorizontal: 10,
+    borderRadius: 4,
+    borderWidth: 1,
+    borderColor: COLORS.slate200,
+    backgroundColor: COLORS.slate50,
+  },
+  simChipBtnOffActive: {
+    backgroundColor: COLORS.slate900,
+    borderColor: COLORS.slate900,
+  },
+  simChipBtnDangerActive: {
+    backgroundColor: '#dc2626',
+    borderColor: '#dc2626',
+  },
+  simChipText: {
+    fontFamily: FONT_FAMILY,
+    fontSize: 11,
+    fontWeight: '700',
+    color: COLORS.slate700,
+  },
+  simChipTextActive: {
+    color: COLORS.white,
+    fontWeight: '800',
+  },
+  simFaultNotice: {
+    backgroundColor: '#fef2f2',
+    borderWidth: 1,
+    borderColor: '#fecaca',
+    borderRadius: 4,
+    paddingVertical: 7,
+    paddingHorizontal: 10,
+  },
+  simFaultNoticeText: {
+    fontFamily: FONT_FAMILY,
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#b91c1c',
   },
   // Logs Control Bar
   logsControlBar: {

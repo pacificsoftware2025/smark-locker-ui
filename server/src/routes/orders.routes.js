@@ -11,6 +11,9 @@ router.get('/', requireAuth('operator', 'rider'), ordersController.handleListOrd
 // Drop-off order creation (when customer taps Save & Unlock on Kiosk)
 router.post('/dropoff', requireKioskAuth, validateDropoffPayload, ordersController.handleDropoff);
 
+// Rollback drop-off & deactivate compartment if physical locker door fails to open on Kiosk
+router.post('/:id/hardware-failed', requireKioskAuth, ordersController.handleHardwareFailedRollback);
+
 // Claim PIN verification (when customer inputs PIN on Kiosk Pickup screen)
 router.post('/verify-pin', requireKioskAuth, validatePinPayload, ordersController.handleVerifyPin);
 

@@ -8,6 +8,8 @@ import {
   handleLoginRider,
   handleGetRiderMe,
   handleListRiders,
+  handleUpdateRiderPassword,
+  handleDeleteRider,
 } from '../controllers/auth.controller.js';
 
 import {
@@ -32,5 +34,7 @@ router.post('/rider/register', requireAdminRegisterAccess, handleRegisterRider);
 router.post('/rider/login', handleLoginRider);
 router.get('/rider/me', requireAuth('rider'), handleGetRiderMe);
 router.get('/riders', requireAuth('operator'), handleListRiders);
+router.patch('/riders/:id/password', requireAuth('operator'), handleUpdateRiderPassword);
+router.delete('/riders/:id', requireAuth('operator'), handleDeleteRider);
 
 export default router;

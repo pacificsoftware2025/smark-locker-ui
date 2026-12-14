@@ -7,6 +7,25 @@ import { recordStationPaymentLog } from './paymentGatewayService.js';
 // In-memory fallback for local development when PostgreSQL is not yet connected
 const inMemoryOrders = [];
 
+let orderTimestampColsEnsured = false;
+
+/**
+ * Ensures stage-by-stage process timestamp columns exist on `orders`.
+ */
+async function ensureOrderTimestampColumns() {
+  if (orderTimestampColsEnsured || !ENV.databaseUrl) {
+    return;
+  }
+  await query(`
+    ALTER TABLE orders ADD COLUMN IF NOT EXISTS collected_at TIMESTAMP WITH TIME ZONE;
+    ALTER TABLE orders ADD COLUMN IF NOT EXISTS in_wash_at TIMESTAMP WITH TIME ZONE;
+    ALTER TABLE orders ADD COLUMN IF NOT EXISTS ready_for_delivery_at TIMESTAMP WITH TIME ZONE;
+    ALTER TABLE orders ADD COLUMN IF NOT EXISTS delivered_at TIMESTAMP WITH TIME ZONE;
+    ALTER TABLE orders ADD COLUMN IF NOT EXISTS completed_at TIMESTAMP WITH TIME ZONE;
+  `);
+  orderTimestampColsEnsured = true;
+}
+
 // ==============================================================================
 // SERVICE: Order Management & Pin Verification
 // ==============================================================================
@@ -218,7 +237,15 @@ export async function verifyClaimPin(pin) {
 
   // If already paid, mark order completed and release compartment immediately
   if (order.is_paid) {
-    await query(`UPDATE orders SET status = 'completed', updated_at = CURRENT_TIMESTAMP WHERE id = $1`, [order.id]);
+    await ensureOrderTimestampColumns();
+    await query(
+      `UPDATE orders
+       SET status = 'completed',
+           completed_at = COALESCE(completed_at, CURRENT_TIMESTAMP),
+           updated_at = CURRENT_TIMESTAMP
+       WHERE id = $1`,
+      [order.id]
+    );
     if (order.pickup_box_number) {
       await markCompartmentAvailable(order.station_id, order.pickup_box_number);
     }
@@ -238,11 +265,13 @@ export async function confirmOrderPayment(orderId, paymentMethod = 'qrph', refer
   const payRef = reference || `PAY-${Date.now().toString().slice(-6)}`;
 
   // Mark order paid and completed
+  await ensureOrderTimestampColumns();
   const updatedOrder = await query(
     `UPDATE orders 
      SET is_paid = TRUE, 
          payment_reference = $1, 
          status = 'completed', 
+         completed_at = COALESCE(completed_at, CURRENT_TIMESTAMP),
          updated_at = CURRENT_TIMESTAMP 
      WHERE id = $2 
      RETURNING *`,
@@ -390,6 +419,7 @@ export async function assertOperatorOwnsOrder(orderId, operatorId) {
 
 // Fetches order by ID (joining normalized customers, order_preferences, and order_addons)
 export async function getOrderById(orderId) {
+  await ensureOrderTimestampColumns();
   const sql = `
     SELECT
       o.id,
@@ -404,6 +434,11 @@ export async function getOrderById(orderId) {
       o.amount,
       o.is_paid,
       o.payment_reference,
+      o.collected_at,
+      o.in_wash_at,
+      o.ready_for_delivery_at,
+      o.delivered_at,
+      o.completed_at,
       o.created_at,
       o.updated_at,
       s.name AS station_name,
@@ -440,6 +475,7 @@ export async function getOrderById(orderId) {
 
 // Lists orders with optional status and multi-tenant operator filter
 export async function listOrders(statusFilter, operatorId) {
+  await ensureOrderTimestampColumns();
   let sql = `
     SELECT
       o.id,
@@ -454,6 +490,11 @@ export async function listOrders(statusFilter, operatorId) {
       o.amount,
       o.is_paid,
       o.payment_reference,
+      o.collected_at,
+      o.in_wash_at,
+      o.ready_for_delivery_at,
+      o.delivered_at,
+      o.completed_at,
       o.created_at,
       o.updated_at,
       s.name AS station_name,
@@ -517,6 +558,7 @@ export async function listOrders(statusFilter, operatorId) {
 
 // Driver collects dirty laundry from locker compartment
 export async function collectOrderByDriver(orderId) {
+  await ensureOrderTimestampColumns();
   const orderResult = await query('SELECT * FROM orders WHERE id = $1', [orderId]);
   if (orderResult.rows.length === 0) {
     throw new Error('Order not found');
@@ -525,7 +567,12 @@ export async function collectOrderByDriver(orderId) {
 
   // Update order status to in_transit
   const updatedOrder = await query(
-    `UPDATE orders SET status = 'in_transit', updated_at = CURRENT_TIMESTAMP WHERE id = $1 RETURNING *`,
+    `UPDATE orders
+     SET status = 'in_transit',
+         collected_at = CURRENT_TIMESTAMP,
+         updated_at = CURRENT_TIMESTAMP
+     WHERE id = $1
+     RETURNING *`,
     [orderId]
   );
 
@@ -537,11 +584,13 @@ export async function collectOrderByDriver(orderId) {
 
 // Facility updates laundry weight & price, marks in_wash, and ensures drop-off box is freed
 export async function updateOrderIntake(orderId, weightKg, amount) {
+  await ensureOrderTimestampColumns();
   const updated = await query(
     `UPDATE orders 
      SET status = 'in_wash', 
          weight_kg = $1, 
          amount = $2, 
+         in_wash_at = CURRENT_TIMESTAMP,
          updated_at = CURRENT_TIMESTAMP 
      WHERE id = $3 
      RETURNING *`,
@@ -556,9 +605,11 @@ export async function updateOrderIntake(orderId, weightKg, amount) {
 
 // Facility marks washed laundry as ready for rider delivery
 export async function markOrderReadyForDelivery(orderId) {
+  await ensureOrderTimestampColumns();
   const updated = await query(
     `UPDATE orders
      SET status = 'ready_for_delivery',
+         ready_for_delivery_at = CURRENT_TIMESTAMP,
          updated_at = CURRENT_TIMESTAMP
      WHERE id = $1
      RETURNING *`,
@@ -572,6 +623,7 @@ export async function markOrderReadyForDelivery(orderId) {
 
 // Driver delivers clean laundry back to a locker compartment
 export async function deliverCleanOrder(orderId, stationId, boxNumber) {
+  await ensureOrderTimestampColumns();
   // Generate 6-digit claim PIN
   const claimPin = Math.floor(100000 + Math.random() * 900000).toString();
 
@@ -582,6 +634,7 @@ export async function deliverCleanOrder(orderId, stationId, boxNumber) {
          pickup_box_number = $1, 
          compartment_number = $1,
          claim_pin = $2, 
+         delivered_at = CURRENT_TIMESTAMP,
          updated_at = CURRENT_TIMESTAMP 
      WHERE id = $3 
      RETURNING *`,
@@ -634,4 +687,52 @@ export async function deliverCleanOrder(orderId, stationId, boxNumber) {
   }
 
   return updatedOrder.rows[0];
+}
+
+// Rolls back an uncommitted drop-off order when the locker door physically fails to open,
+// and optionally deactivates ('maintenance') the faulty compartment so future orders skip it.
+export async function rollbackFailedDropoffOrder(orderId, deactivateDoor = true) {
+  const orderRes = await query(
+    `SELECT id, station_id, dropoff_box_number, compartment_number, status
+     FROM orders
+     WHERE id = $1
+     LIMIT 1;`,
+    [orderId]
+  );
+
+  if (!orderRes.rows || orderRes.rows.length === 0) {
+    const err = new Error('Order not found for rollback.');
+    err.statusCode = 404;
+    throw err;
+  }
+
+  const order = orderRes.rows[0];
+  if (order.status !== 'dropped_off') {
+    const err = new Error(`Order ${orderId} cannot be rolled back in status '${order.status}'.`);
+    err.statusCode = 409;
+    throw err;
+  }
+
+  const boxNum = String(order.dropoff_box_number || order.compartment_number || '').trim().padStart(2, '0');
+  const nextCompStatus = deactivateDoor !== false ? 'maintenance' : 'available';
+
+  if (order.station_id && boxNum) {
+    await query(
+      `UPDATE locker_compartments
+       SET status = $1,
+           current_order_id = NULL,
+           updated_at = CURRENT_TIMESTAMP
+       WHERE UPPER(station_id) = UPPER($2) AND box_number = $3;`,
+      [nextCompStatus, order.station_id, boxNum]
+    );
+  }
+
+  await query('DELETE FROM orders WHERE id = $1;', [orderId]);
+
+  return {
+    orderId: order.id,
+    stationId: order.station_id,
+    boxNumber: boxNum,
+    compartmentStatus: nextCompStatus,
+  };
 }

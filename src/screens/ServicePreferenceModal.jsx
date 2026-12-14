@@ -178,6 +178,7 @@ export function ServicePreferenceModal(props) {
       if (props.initialPreferences.serviceTier) setSelectedService(props.initialPreferences.serviceTier);
       if (props.initialPreferences.serviceSize) setSelectedSize(props.initialPreferences.serviceSize);
       if (props.initialPreferences.temperature) setTemperature(props.initialPreferences.temperature);
+      if (props.initialPreferences.addonQuantities) setAddonQuantities(props.initialPreferences.addonQuantities);
       if (props.initialPreferences.specialInstructions !== undefined) setSpecialInstructions(props.initialPreferences.specialInstructions);
     }
   }, [visible, props.initialPreferences]);

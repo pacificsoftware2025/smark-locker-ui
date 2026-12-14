@@ -56,9 +56,6 @@ export function DoorOpenScreen(props) {
       setSecondsRemaining(function (prev) {
         if (prev <= 1) {
           clearInterval(timerId);
-          if (onFinish) {
-            onFinish();
-          }
           return 0;
         }
         return prev - 1;
@@ -68,7 +65,14 @@ export function DoorOpenScreen(props) {
     return function () {
       clearInterval(timerId);
     };
-  }, [onFinish]);
+  }, []);
+
+  // Trigger onFinish cleanly after countdown reaches 0 (never inside setSecondsRemaining updater)
+  useEffect(function () {
+    if (secondsRemaining === 0 && onFinish) {
+      onFinish();
+    }
+  }, [secondsRemaining, onFinish]);
 
   // Poll hardware magnetic door sensor during drop-off while waiting for door close
   useEffect(function () {

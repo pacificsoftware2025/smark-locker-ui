@@ -10,13 +10,73 @@ import { LoggerService } from '../services/logger';
 
 const { LockerModule } = NativeModules;
 
+const SIM_FAULT_STORAGE_KEY = 'SMART_LOCKER_SIM_FAULT_DOOR';
+let simulatedFaultDoorMem = null;
+
+export function getSimulatedFaultDoor() {
+  if (simulatedFaultDoorMem !== null) {
+    return simulatedFaultDoorMem;
+  }
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      const saved = window.localStorage.getItem(SIM_FAULT_STORAGE_KEY);
+      if (saved === 'ALL') {
+        simulatedFaultDoorMem = 'ALL';
+        return 'ALL';
+      }
+      const parsed = parseInt(saved, 10);
+      if (!isNaN(parsed) && parsed > 0) {
+        simulatedFaultDoorMem = parsed;
+        return parsed;
+      }
+    }
+  } catch (err) {
+    // Ignore storage read errors
+  }
+  return null;
+}
+
+export function setSimulatedFaultDoor(doorTarget) {
+  let cleanVal = null;
+  if (doorTarget === 'ALL') {
+    cleanVal = 'ALL';
+  } else {
+    const parsed = parseInt(doorTarget, 10);
+    if (!isNaN(parsed) && parsed > 0) {
+      cleanVal = parsed;
+    }
+  }
+  simulatedFaultDoorMem = cleanVal;
+
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      if (cleanVal === null) {
+        window.localStorage.removeItem(SIM_FAULT_STORAGE_KEY);
+      } else {
+        window.localStorage.setItem(SIM_FAULT_STORAGE_KEY, String(cleanVal));
+      }
+    }
+  } catch (err) {
+    // Ignore storage write errors
+  }
+  return cleanVal;
+}
+
 export async function openLockerDoor(boardId, doorNumber, timeoutMs = ENV.serialTimeoutMs) {
+  const activeFault = getSimulatedFaultDoor();
+  if (activeFault === 'ALL' || (typeof activeFault === 'number' && activeFault === Number(doorNumber))) {
+    const boxTag = String(doorNumber).padStart(2, '0');
+    const simErr = new Error(`Simulated RS485 failure: Box #${boxTag} solenoid did not respond.`);
+    LoggerService.addLog('ERROR', 'SERIAL_RS485', simErr.message);
+    throw simErr;
+  }
+
   // If running inside the compiled Android APK on the physical tablet:
   if (LockerModule && typeof LockerModule.openBox === 'function') {
     try {
       const result = await LockerModule.openBox(boardId, doorNumber, timeoutMs);
       LoggerService.addLog('SUCCESS', 'RELAY', `Hardware openBox: Board ${boardId}, Door #${doorNumber} (${result}).`);
-      return result; // "SUCCESS"
+      return result; // "SUCCESS" or "SUCCESS_NO_HARDWARE"
     } catch (hardwareError) {
       console.error('Serial hardware error:', hardwareError.message);
       LoggerService.addLog('ERROR', 'SERIAL_RS485', `RS485 openBox error: Board ${boardId}, Door #${doorNumber}: ${hardwareError.message}`);

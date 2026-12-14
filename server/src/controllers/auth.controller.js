@@ -260,3 +260,59 @@ export async function handleListRiders(req, res, next) {
     next(err);
   }
 }
+
+/**
+ * PATCH /api/auth/riders/:id/password
+ * Updates a rider's password (scoped to the authenticated Operator's riders).
+ */
+export async function handleUpdateRiderPassword(req, res, next) {
+  try {
+    const { id } = req.params;
+    const { password } = req.body;
+    const operatorId = req.user ? req.user.id : null;
+
+    if (!password || typeof password !== 'string' || password.length < 6) {
+      return res.status(400).json({
+        success: false,
+        message: 'New password must be at least 6 characters long',
+      });
+    }
+
+    const rider = await authService.updateRiderPasswordByOperator(id, operatorId, password);
+
+    return res.status(200).json({
+      success: true,
+      message: 'Rider password updated successfully',
+      rider,
+    });
+  } catch (err) {
+    if (err.statusCode) {
+      return res.status(err.statusCode).json({ success: false, message: err.message });
+    }
+    next(err);
+  }
+}
+
+/**
+ * DELETE /api/auth/riders/:id
+ * Deletes a rider account (scoped to the authenticated Operator's riders).
+ */
+export async function handleDeleteRider(req, res, next) {
+  try {
+    const { id } = req.params;
+    const operatorId = req.user ? req.user.id : null;
+
+    const removed = await authService.deleteRiderByOperator(id, operatorId);
+
+    return res.status(200).json({
+      success: true,
+      message: 'Rider removed successfully',
+      rider: removed,
+    });
+  } catch (err) {
+    if (err.statusCode) {
+      return res.status(err.statusCode).json({ success: false, message: err.message });
+    }
+    next(err);
+  }
+}

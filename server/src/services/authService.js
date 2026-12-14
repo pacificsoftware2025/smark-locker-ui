@@ -458,3 +458,99 @@ export async function getAllRiders(operatorId = null) {
     createdAt: row.created_at,
   }));
 }
+
+/**
+ * Updates a rider's password, verifying the rider belongs to the requesting operator.
+ */
+export async function updateRiderPasswordByOperator(riderId, operatorId, newPassword) {
+  await ensureRidersTable();
+
+  const numRiderId = Number(riderId);
+  const numOpId = Number(operatorId);
+  if (!numRiderId || isNaN(numRiderId)) {
+    const err = new Error('Invalid rider ID.');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  if (!newPassword || typeof newPassword !== 'string' || newPassword.length < 6) {
+    const err = new Error('New password must be at least 6 characters long.');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const existingRes = await query(
+    'SELECT id, name, email, vehicle_plate, operator_id FROM riders WHERE id = $1 LIMIT 1',
+    [numRiderId]
+  );
+  if (existingRes.rows.length === 0) {
+    const err = new Error('Rider account not found.');
+    err.statusCode = 404;
+    throw err;
+  }
+
+  const rider = existingRes.rows[0];
+  if (Number(rider.operator_id) !== numOpId) {
+    const err = new Error('Forbidden: You do not have access to this rider.');
+    err.statusCode = 403;
+    throw err;
+  }
+
+  const passwordHash = hashPassword(newPassword);
+  await query(
+    `UPDATE riders
+     SET password_hash = $1, updated_at = CURRENT_TIMESTAMP
+     WHERE id = $2 AND operator_id = $3`,
+    [passwordHash, numRiderId, numOpId]
+  );
+
+  return {
+    id: rider.id,
+    name: rider.name,
+    email: rider.email,
+    vehiclePlate: rider.vehicle_plate,
+  };
+}
+
+/**
+ * Deletes a rider account, verifying the rider belongs to the requesting operator.
+ */
+export async function deleteRiderByOperator(riderId, operatorId) {
+  await ensureRidersTable();
+
+  const numRiderId = Number(riderId);
+  const numOpId = Number(operatorId);
+  if (!numRiderId || isNaN(numRiderId)) {
+    const err = new Error('Invalid rider ID.');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const existingRes = await query(
+    'SELECT id, name, email, operator_id FROM riders WHERE id = $1 LIMIT 1',
+    [numRiderId]
+  );
+  if (existingRes.rows.length === 0) {
+    const err = new Error('Rider account not found.');
+    err.statusCode = 404;
+    throw err;
+  }
+
+  const rider = existingRes.rows[0];
+  if (Number(rider.operator_id) !== numOpId) {
+    const err = new Error('Forbidden: You do not have access to this rider.');
+    err.statusCode = 403;
+    throw err;
+  }
+
+  await query(
+    'DELETE FROM riders WHERE id = $1 AND operator_id = $2',
+    [numRiderId, numOpId]
+  );
+
+  return {
+    id: rider.id,
+    name: rider.name,
+    email: rider.email,
+  };
+}

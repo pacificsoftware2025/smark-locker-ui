@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { View, StyleSheet, SafeAreaView, Alert } from 'react-native';
+import { View, Text, TouchableOpacity, Modal, StyleSheet, SafeAreaView, Alert } from 'react-native';
 import { HomeScreen } from './HomeScreen';
 import { ContactDetailsScreen } from './ContactDetailsScreen';
 import { ServicePreferenceModal } from './ServicePreferenceModal';
@@ -12,7 +12,15 @@ import { IncomingPairingModal } from './IncomingPairingModal';
 import { DropoffMethodModal } from './DropoffMethodModal';
 import { FaceScanModal } from './FaceScanModal';
 import { openLockerDoor } from '../native/LockerBridge';
-import { submitDropoffOrder, fetchStationAvailability, pollPairingStatus, confirmPairingHandshake, declinePairingHandshake, pollRemoteCommands } from '../services/api';
+import {
+  submitDropoffOrder,
+  reportOrderDoorOpenFailure,
+  fetchStationAvailability,
+  pollPairingStatus,
+  confirmPairingHandshake,
+  declinePairingHandshake,
+  pollRemoteCommands,
+} from '../services/api';
 import {
   loadMachineConfig,
   saveMachineConfig,
@@ -52,6 +60,9 @@ export function KioskView() {
   // Drop-off Method & Face Scan Modal states
   const [isDropoffMethodVisible, setIsDropoffMethodVisible] = useState(false);
   const [isFaceScanVisible, setIsFaceScanVisible] = useState(false);
+
+  // Preventive hardware error modal when openLockerDoor() fails
+  const [doorErrorModal, setDoorErrorModal] = useState(null);
 
   // Load persisted machine profile on boot
   useEffect(function () {
@@ -291,6 +302,7 @@ export function KioskView() {
   function handleResetToHome() {
     setIsDropoffMethodVisible(false);
     setIsFaceScanVisible(false);
+    setDoorErrorModal(null);
     setCurrentStep('HOME');
     setIsSubmittingOrder(false);
     setSessionOrder({
@@ -302,6 +314,36 @@ export function KioskView() {
       assignedBox: '03',
       compartmentNumber: '03',
     });
+  }
+
+  function refreshStationAvailabilityNow() {
+    if (!stationId || stationId === 'SETUP REQUIRED') {
+      return;
+    }
+    fetchStationAvailability(stationId).then(function (res) {
+      if (res && res.success) {
+        setStationAvailability({
+          totalAvailable: res.totalAvailable,
+          isStationFull: res.isStationFull,
+          sizeAvailability: res.sizeAvailability || { small: 4, medium: 8, large: 4 },
+        });
+      }
+    });
+  }
+
+  function handleDoorErrorTryAgain() {
+    const currentError = doorErrorModal;
+    setDoorErrorModal(null);
+    if (!currentError) {
+      return;
+    }
+    if (currentError.mode === 'pickup' && currentError.orderData) {
+      executeDoorUnlock(currentError.orderData);
+      return;
+    }
+    // Return to Laundry Preferences with past customer preferences preserved in sessionOrder
+    refreshStationAvailabilityNow();
+    setCurrentStep('DROPOFF_PREFERENCE');
   }
 
   // 1. Customer taps "DROP OFF LAUNDRY" -> Show Face Scan vs Manual choice
@@ -409,6 +451,7 @@ export function KioskView() {
       }
 
       const assignedCompartment = apiResponse.compartmentNumber || '01';
+      const paddedBox = String(assignedCompartment).padStart(2, '0');
       const boxNumber = parseInt(assignedCompartment, 10);
       const boardId = 1;
 
@@ -416,8 +459,25 @@ export function KioskView() {
         // Trigger native Java hardware bridge via React Native NativeModules
         // Note: openLockerDoor, 9600 baud, /dev/ttyS3, 200ms pulse remain strictly untouched
         await openLockerDoor(boardId, boxNumber);
-      } catch (err) {
-        console.error('Failed to actuate locker door:', err);
+      } catch (doorErr) {
+        console.error('Failed to actuate locker door:', doorErr);
+
+        let rollbackOk = false;
+        if (apiResponse.orderId) {
+          const rollbackRes = await reportOrderDoorOpenFailure(apiResponse.orderId, true);
+          rollbackOk = Boolean(rollbackRes && rollbackRes.success);
+        }
+
+        refreshStationAvailabilityNow();
+
+        setDoorErrorModal({
+          mode: 'dropoff',
+          boxNumber: paddedBox,
+          orderId: apiResponse.orderId || '',
+          message: doorErr && doorErr.message ? doorErr.message : 'The locker door did not respond.',
+          deactivated: rollbackOk,
+        });
+        return;
       }
 
       setSessionOrder(function (prev) {
@@ -464,13 +524,25 @@ export function KioskView() {
   // Actuates physical solenoid and completes pickup
   async function executeDoorUnlock(orderData) {
     const boxNumber = parseInt(orderData.assignedBox || '5', 10);
+    const paddedBox = String(boxNumber).padStart(2, '0');
     const boardId = 1;
+
+    setIsPaymentModalVisible(false);
 
     try {
       // Trigger native Java hardware bridge (untouched & identical)
       await openLockerDoor(boardId, boxNumber);
     } catch (err) {
       console.error('Failed to unlock pickup box:', err);
+      setDoorErrorModal({
+        mode: 'pickup',
+        boxNumber: paddedBox,
+        orderId: orderData.orderId || '',
+        message: err && err.message ? err.message : 'Unable to unlock pickup compartment.',
+        deactivated: false,
+        orderData: orderData,
+      });
+      return;
     }
 
     setSessionOrder(function (prev) {
@@ -483,7 +555,6 @@ export function KioskView() {
       };
     });
 
-    setIsPaymentModalVisible(false);
     setCurrentStep('DOOR_OPENED');
   }
 
@@ -615,6 +686,58 @@ export function KioskView() {
           onClose={() => setIsFaceScanVisible(false)}
         />
 
+        {/* PREVENTIVE HARDWARE ERROR MODAL WHEN LOCKER DOOR FAILS TO OPEN */}
+        <Modal
+          visible={Boolean(doorErrorModal)}
+          transparent={true}
+          animationType="fade"
+          onRequestClose={handleResetToHome}
+        >
+          <View style={styles.errModalBackdrop}>
+            <View style={styles.errModalCard}>
+              <View style={styles.errBadge}>
+                <Text style={styles.errBadgeText}>HARDWARE ALERT</Text>
+              </View>
+
+              <Text style={styles.errTitle}>
+                Unable to Open Box #{doorErrorModal ? doorErrorModal.boxNumber : '00'}
+              </Text>
+
+              <Text style={styles.errBody}>
+                {doorErrorModal && doorErrorModal.mode === 'dropoff'
+                  ? 'The compartment door did not unlock. Your order was cancelled so you were not charged, and this compartment has been temporarily deactivated for maintenance.'
+                  : 'The pickup compartment door did not unlock. Tap Retry Unlock or ask an operator for assistance.'}
+              </Text>
+
+              {doorErrorModal && Boolean(doorErrorModal.message) && (
+                <View style={styles.errReasonBox}>
+                  <Text style={styles.errReasonText}>{doorErrorModal.message}</Text>
+                </View>
+              )}
+
+              <View style={styles.errActionsRow}>
+                <TouchableOpacity
+                  style={styles.errSecondaryBtn}
+                  onPress={handleResetToHome}
+                  activeOpacity={0.8}
+                >
+                  <Text style={styles.errSecondaryBtnText}>Cancel</Text>
+                </TouchableOpacity>
+
+                <TouchableOpacity
+                  style={styles.errPrimaryBtn}
+                  onPress={handleDoorErrorTryAgain}
+                  activeOpacity={0.85}
+                >
+                  <Text style={styles.errPrimaryBtnText}>
+                    {doorErrorModal && doorErrorModal.mode === 'pickup' ? 'Retry Unlock' : 'Try Again'}
+                  </Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+          </View>
+        </Modal>
+
       </View>
     </SafeAreaView>
   );
@@ -631,5 +754,92 @@ const styles = StyleSheet.create({
   },
   fill: {
     flex: 1,
+  },
+  errModalBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(15, 23, 42, 0.55)',
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: 20,
+  },
+  errModalCard: {
+    width: '100%',
+    maxWidth: 420,
+    backgroundColor: COLORS.white,
+    borderRadius: 6,
+    borderWidth: 1,
+    borderColor: '#fecaca',
+    borderTopWidth: 4,
+    borderTopColor: '#dc2626',
+    padding: 22,
+    gap: 12,
+  },
+  errBadge: {
+    alignSelf: 'flex-start',
+    backgroundColor: '#fef2f2',
+    borderWidth: 1,
+    borderColor: '#fecaca',
+    borderRadius: 4,
+    paddingVertical: 4,
+    paddingHorizontal: 8,
+  },
+  errBadgeText: {
+    fontSize: 10,
+    fontWeight: '800',
+    color: '#b91c1c',
+    letterSpacing: 0.6,
+  },
+  errTitle: {
+    fontSize: 20,
+    fontWeight: '800',
+    color: '#0f172a',
+  },
+  errBody: {
+    fontSize: 13,
+    lineHeight: 19,
+    color: '#475569',
+  },
+  errReasonBox: {
+    backgroundColor: '#f8fafc',
+    borderWidth: 1,
+    borderColor: '#e2e8f0',
+    borderRadius: 4,
+    padding: 10,
+  },
+  errReasonText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: '#b91c1c',
+  },
+  errActionsRow: {
+    flexDirection: 'row',
+    gap: 10,
+    marginTop: 6,
+  },
+  errSecondaryBtn: {
+    flex: 1,
+    paddingVertical: 12,
+    borderRadius: 5,
+    borderWidth: 1,
+    borderColor: '#cbd5e1',
+    backgroundColor: COLORS.white,
+    alignItems: 'center',
+  },
+  errSecondaryBtnText: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: '#334155',
+  },
+  errPrimaryBtn: {
+    flex: 1.4,
+    paddingVertical: 12,
+    borderRadius: 5,
+    backgroundColor: '#ea580c',
+    alignItems: 'center',
+  },
+  errPrimaryBtnText: {
+    fontSize: 14,
+    fontWeight: '800',
+    color: COLORS.white,
   },
 });

@@ -67,6 +67,58 @@ export async function submitDropoffOrder(payload) {
 }
 
 /**
+ * Reports that the physical locker door failed to open after order creation,
+ * cancelling the uncommitted drop-off order and deactivating ('maintenance') the faulty box.
+ */
+export async function reportOrderDoorOpenFailure(orderId, deactivateDoor = true) {
+  if (!orderId) {
+    return { success: false, message: 'Order ID missing.' };
+  }
+
+  const url = `${ENV.apiBaseUrl}/orders/${encodeURIComponent(orderId)}/hardware-failed`;
+
+  try {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(function () {
+      controller.abort();
+    }, 8000);
+
+    const response = await kioskFetch(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ deactivateDoor: Boolean(deactivateDoor) }),
+      signal: controller.signal,
+    });
+
+    clearTimeout(timeoutId);
+
+    const json = await response.json().catch(function () {
+      return {};
+    });
+
+    if (response.ok) {
+      return {
+        success: true,
+        data: json.data || null,
+        message: json.message || 'Order rolled back.',
+      };
+    }
+
+    return {
+      success: false,
+      message: (json && json.message) || 'Failed to roll back order.',
+    };
+  } catch (err) {
+    return {
+      success: false,
+      message: err.message || 'Network error while rolling back failed door.',
+    };
+  }
+}
+
+/**
  * Fetches current locker availability counts from the station.
  * @param {string} stationId Station ID (e.g. SLL-12901 or SETUP REQUIRED)
  */
