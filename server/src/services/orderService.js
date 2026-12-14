@@ -192,25 +192,27 @@ export async function createDropoffOrder(data) {
   return createdOrder;
 }
 
-// Verifies a 6-digit Claim PIN for customer pickup
-export async function verifyClaimPin(pin) {
+// Verifies a 6-digit Claim PIN for customer pickup scoped to the requesting locker station
+export async function verifyClaimPin(pin, stationId) {
   const cleanPin = pin.trim();
+  const normStationId = String(stationId || '').trim().toUpperCase();
+
+  if (!normStationId || normStationId === 'SETUP REQUIRED') {
+    const err = new Error('Station ID is required for PIN verification.');
+    err.statusCode = 400;
+    throw err;
+  }
 
   // If no PostgreSQL database is connected, use in-memory store for local testing
   if (!ENV.databaseUrl) {
-    console.log('[OrderService Dev] Verifying PIN via in-memory store:', cleanPin);
-    const matched = inMemoryOrders.find(o => o.claim_pin === cleanPin) || {
-      id: 'ORD-DEMO',
-      customer_name: 'Maria Santos',
-      pickup_box_number: '05',
-      compartment_number: '05',
-      service_tier: 'Wash, Dry & Fold',
-      weight_kg: 5.2,
-      amount: 210.00,
-      is_paid: false,
-      status: 'ready_for_pickup',
-    };
-    return matched;
+    console.log('[OrderService Dev] Verifying PIN via in-memory store:', cleanPin, 'station:', normStationId);
+    const matched = inMemoryOrders.find(
+      (o) =>
+        o.claim_pin === cleanPin &&
+        String(o.station_id || '').trim().toUpperCase() === normStationId &&
+        o.status === 'ready_for_pickup'
+    );
+    return matched || null;
   }
 
   const sql = `
@@ -225,10 +227,12 @@ export async function verifyClaimPin(pin) {
     LEFT JOIN locker_stations s ON s.id = o.station_id
     LEFT JOIN customers c ON c.id = o.customer_id
     LEFT JOIN order_preferences p ON p.id = o.preference_id
-    WHERE o.claim_pin = $1 AND o.status = 'ready_for_pickup'
+    WHERE o.claim_pin = $1
+      AND UPPER(o.station_id) = $2
+      AND o.status = 'ready_for_pickup'
     LIMIT 1;
   `;
-  const result = await query(sql, [cleanPin]);
+  const result = await query(sql, [cleanPin, normStationId]);
 
   if (result.rows.length === 0) {
     return null;

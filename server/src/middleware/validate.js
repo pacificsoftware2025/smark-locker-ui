@@ -46,12 +46,20 @@ export function validateDropoffPayload(req, res, next) {
 }
 
 export function validatePinPayload(req, res, next) {
-  const { pin } = req.body;
+  const { pin, stationId } = req.body;
 
   if (!pin || typeof pin !== 'string' || pin.trim().length < 4) {
     return res.status(400).json({
       success: false,
       message: 'Invalid PIN. Must be 4 to 6 digits.',
+    });
+  }
+
+  const normStationId = typeof stationId === 'string' ? stationId.trim().toUpperCase() : '';
+  if (!normStationId || normStationId === 'SETUP REQUIRED') {
+    return res.status(400).json({
+      success: false,
+      message: 'Station ID is required for PIN verification.',
     });
   }
 

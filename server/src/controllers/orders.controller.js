@@ -78,13 +78,13 @@ async function buildPickupVerifyPayload(order) {
 // POST /api/orders/verify-pin
 export async function handleVerifyPin(req, res, next) {
   try {
-    const { pin } = req.body;
-    const order = await orderService.verifyClaimPin(pin);
+    const { pin, stationId } = req.body;
+    const order = await orderService.verifyClaimPin(pin, stationId);
 
     if (!order) {
       return res.status(404).json({
         success: false,
-        message: 'Invalid claim PIN or order is not ready for pickup.',
+        message: 'Invalid claim PIN or order is not ready for pickup at this locker.',
       });
     }
 
@@ -96,6 +96,9 @@ export async function handleVerifyPin(req, res, next) {
       data: payload,
     });
   } catch (err) {
+    if (err.statusCode) {
+      return res.status(err.statusCode).json({ success: false, message: err.message });
+    }
     next(err);
   }
 }

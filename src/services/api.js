@@ -180,10 +180,11 @@ export async function fetchStationAvailability(stationId = ENV.stationId) {
 }
 
 /**
- * Verifies a 6-digit claim PIN code for laundry pickup.
+ * Verifies a 6-digit claim PIN code for laundry pickup at a specific station.
  * @param {string} pin Customer PIN
+ * @param {string} stationId Requesting locker station ID
  */
-export async function verifyPickupPin(pin) {
+export async function verifyPickupPin(pin, stationId) {
   const url = `${ENV.apiBaseUrl}/orders/verify-pin`;
 
   try {
@@ -195,7 +196,7 @@ export async function verifyPickupPin(pin) {
       headers: {
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify({ pin: pin }),
+      body: JSON.stringify({ pin: pin, stationId: stationId }),
       signal: controller.signal,
     });
 

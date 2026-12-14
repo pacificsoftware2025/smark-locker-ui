@@ -140,7 +140,7 @@ export function PickupScreen(props) {
     setErrorMessage('');
 
     try {
-      const response = await verifyPickupPin(pin);
+      const response = await verifyPickupPin(pin, stationId);
       setIsVerifying(false);
 
       if (response.success) {
