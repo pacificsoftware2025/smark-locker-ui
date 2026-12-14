@@ -30,6 +30,51 @@ export async function handleDropoff(req, res, next) {
   }
 }
 
+// Shared helper: formats pickup order payload & payment checkout info after PIN or Face verification
+async function buildPickupVerifyPayload(order) {
+  const billedAmount = order.amount ? parseFloat(order.amount) : 180.00;
+  const weightKg = order.weight_kg ? parseFloat(order.weight_kg) : 4.5;
+  const isPaid = Boolean(order.is_paid);
+
+  let paymentProvider = 'qrph';
+  let gatewayMode = 'fallback';
+  let checkoutUrl = null;
+  let qrCodeUrl =
+    `https://api.qrserver.com/v1/create-qr-code/?size=320x320&data=00020101021226600016PH.GCASH.MERCHANT0114SMARTLOCKER0208${order.id}520459995303608540${billedAmount.toFixed(2)}5802PH5912SMARTLOCKER6006MANILA6304`;
+
+  if (!isPaid) {
+    try {
+      const checkoutResult = await createKioskCheckoutForOrder(order);
+      if (checkoutResult && checkoutResult.gatewayConfigured) {
+        paymentProvider = checkoutResult.provider;
+        gatewayMode = checkoutResult.gatewayMode;
+        if (checkoutResult.checkoutUrl) {
+          checkoutUrl = checkoutResult.checkoutUrl;
+        }
+        if (checkoutResult.qrCodeUrl) {
+          qrCodeUrl = checkoutResult.qrCodeUrl;
+        }
+      }
+    } catch (gatewayErr) {
+      console.warn('[OrdersController] Non-blocking gateway checkout fallback:', gatewayErr.message);
+    }
+  }
+
+  return {
+    orderId: order.id,
+    assignedBox: order.pickup_box_number || order.compartment_number,
+    customerName: order.customer_name,
+    serviceTier: order.service_tier,
+    weightKg: weightKg,
+    amount: billedAmount,
+    isPaid: isPaid,
+    paymentProvider: paymentProvider,
+    gatewayMode: gatewayMode,
+    checkoutUrl: checkoutUrl,
+    qrCodeUrl: qrCodeUrl,
+  };
+}
+
 // POST /api/orders/verify-pin
 export async function handleVerifyPin(req, res, next) {
   try {
@@ -43,50 +88,56 @@ export async function handleVerifyPin(req, res, next) {
       });
     }
 
-    const billedAmount = order.amount ? parseFloat(order.amount) : 180.00;
-    const weightKg = order.weight_kg ? parseFloat(order.weight_kg) : 4.5;
-    const isPaid = Boolean(order.is_paid);
-
-    let paymentProvider = 'qrph';
-    let gatewayMode = 'fallback';
-    let checkoutUrl = null;
-    let qrCodeUrl =
-      `https://api.qrserver.com/v1/create-qr-code/?size=320x320&data=00020101021226600016PH.GCASH.MERCHANT0114SMARTLOCKER0208${order.id}520459995303608540${billedAmount.toFixed(2)}5802PH5912SMARTLOCKER6006MANILA6304`;
-
-    if (!isPaid) {
-      try {
-        const checkoutResult = await createKioskCheckoutForOrder(order);
-        if (checkoutResult && checkoutResult.gatewayConfigured) {
-          paymentProvider = checkoutResult.provider;
-          gatewayMode = checkoutResult.gatewayMode;
-          if (checkoutResult.checkoutUrl) {
-            checkoutUrl = checkoutResult.checkoutUrl;
-          }
-          if (checkoutResult.qrCodeUrl) {
-            qrCodeUrl = checkoutResult.qrCodeUrl;
-          }
-        }
-      } catch (gatewayErr) {
-        console.warn('[OrdersController] Non-blocking gateway checkout fallback:', gatewayErr.message);
-      }
-    }
+    const payload = await buildPickupVerifyPayload(order);
 
     return res.status(200).json({
       success: true,
       message: 'Claim PIN verified successfully.',
-      data: {
-        orderId: order.id,
-        assignedBox: order.pickup_box_number || order.compartment_number,
-        customerName: order.customer_name,
-        serviceTier: order.service_tier,
-        weightKg: weightKg,
-        amount: billedAmount,
-        isPaid: isPaid,
-        paymentProvider: paymentProvider,
-        gatewayMode: gatewayMode,
-        checkoutUrl: checkoutUrl,
-        qrCodeUrl: qrCodeUrl,
-      },
+      data: payload,
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
+// POST /api/orders/verify-face
+export async function handleVerifyPickupFace(req, res, next) {
+  try {
+    const { stationId, embedding } = req.body;
+    const matchResult = await orderService.verifyPickupFace(stationId, embedding);
+
+    if (!matchResult || !matchResult.matched || !matchResult.order) {
+      return res.status(404).json({
+        success: false,
+        message: 'Face did not match any order ready for pickup at this locker. Please try again or use your Claim PIN.',
+        similarity: matchResult ? matchResult.similarity : 0,
+      });
+    }
+
+    const payload = await buildPickupVerifyPayload(matchResult.order);
+    payload.similarity = matchResult.similarity;
+
+    return res.status(200).json({
+      success: true,
+      message: 'Face recognized successfully.',
+      data: payload,
+    });
+  } catch (err) {
+    if (err.statusCode) {
+      return res.status(err.statusCode).json({ success: false, message: err.message });
+    }
+    next(err);
+  }
+}
+
+// DELETE /api/orders/:id/face-scan (Deletes ephemeral face embedding after pickup unlock)
+export async function handleDeleteOrderFaceScan(req, res, next) {
+  try {
+    const { id } = req.params;
+    const result = await orderService.deleteOrderFaceScan(id);
+    return res.status(200).json({
+      success: true,
+      deleted: result.deleted,
     });
   } catch (err) {
     next(err);

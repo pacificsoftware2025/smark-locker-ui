@@ -14,8 +14,12 @@ router.post('/dropoff', requireKioskAuth, validateDropoffPayload, ordersControll
 // Rollback drop-off & deactivate compartment if physical locker door fails to open on Kiosk
 router.post('/:id/hardware-failed', requireKioskAuth, ordersController.handleHardwareFailedRollback);
 
-// Claim PIN verification (when customer inputs PIN on Kiosk Pickup screen)
+// Claim PIN or Face Scan verification on Kiosk Pickup screen
 router.post('/verify-pin', requireKioskAuth, validatePinPayload, ordersController.handleVerifyPin);
+router.post('/verify-face', requireKioskAuth, ordersController.handleVerifyPickupFace);
+
+// Delete ephemeral face scan record once customer successfully opens pickup compartment
+router.delete('/:id/face-scan', requireKioskAuth, ordersController.handleDeleteOrderFaceScan);
 
 // Cashless payment confirmation (QRPH / GCash) on Kiosk to unlock compartment
 router.post('/:id/confirm-payment', requireKioskAuth, ordersController.handleConfirmPayment);

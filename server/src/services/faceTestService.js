@@ -24,7 +24,7 @@ async function ensureFaceTestTable() {
 }
 
 // Computes cosine similarity between two equal-length float vectors (-1.0 to 1.0)
-function cosineSimilarity(vecA, vecB) {
+export function cosineSimilarity(vecA, vecB) {
   if (!Array.isArray(vecA) || !Array.isArray(vecB) || vecA.length === 0 || vecA.length !== vecB.length) {
     return -1;
   }

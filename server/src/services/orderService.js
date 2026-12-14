@@ -3,6 +3,7 @@ import { ENV } from '../config/env.js';
 import { allocateCompartment, markCompartmentOccupied, markCompartmentAvailable } from './lockerService.js';
 import { sendSmsForOperator } from './smsService.js';
 import { recordStationPaymentLog } from './paymentGatewayService.js';
+import { cosineSimilarity } from './faceTestService.js';
 
 // In-memory fallback for local development when PostgreSQL is not yet connected
 const inMemoryOrders = [];
@@ -712,6 +713,111 @@ export async function deliverCleanOrder(orderId, stationId, boxNumber) {
   }
 
   return updatedOrder.rows[0];
+}
+
+// Deletes stored face scan vector(s) for an order once pickup unlock completes
+export async function deleteOrderFaceScan(orderId) {
+  if (!orderId || !ENV.databaseUrl) {
+    return { deleted: 0 };
+  }
+  const res = await query(
+    'DELETE FROM order_face_scans WHERE order_id = $1 RETURNING id;',
+    [orderId]
+  );
+  return { deleted: res.rowCount || 0 };
+}
+
+const PICKUP_FACE_MATCH_THRESHOLD = 0.65;
+
+// Matches a live pickup face embedding against ready_for_pickup orders at the given station
+export async function verifyPickupFace(stationId, embedding, threshold = PICKUP_FACE_MATCH_THRESHOLD) {
+  if (!Array.isArray(embedding) || embedding.length < 32) {
+    const err = new Error('Valid face scan vector is required.');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const normStationId = String(stationId || '').trim().toUpperCase();
+  if (!normStationId || normStationId === 'SETUP REQUIRED') {
+    const err = new Error('Station ID is required for face recognition pickup.');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  if (!ENV.databaseUrl) {
+    return { matched: false, order: null, similarity: 0, totalCandidates: 0 };
+  }
+
+  const sql = `
+    SELECT
+      ofs.id AS face_scan_id,
+      ofs.face_embedding,
+      o.*,
+      s.name AS station_name,
+      c.name AS customer_name,
+      c.phone AS customer_phone,
+      p.service_tier AS service_tier,
+      p.service_size AS service_size
+    FROM order_face_scans ofs
+    JOIN orders o ON o.id = ofs.order_id
+    LEFT JOIN locker_stations s ON s.id = o.station_id
+    LEFT JOIN customers c ON c.id = o.customer_id
+    LEFT JOIN order_preferences p ON p.id = o.preference_id
+    WHERE UPPER(o.station_id) = $1
+      AND o.status = 'ready_for_pickup'
+    ORDER BY ofs.id DESC;
+  `;
+
+  const result = await query(sql, [normStationId]);
+  const rows = result.rows || [];
+
+  let bestRow = null;
+  let bestScore = -1;
+
+  for (let i = 0; i < rows.length; i += 1) {
+    const row = rows[i];
+    const storedVec = typeof row.face_embedding === 'string'
+      ? JSON.parse(row.face_embedding)
+      : row.face_embedding;
+    const score = cosineSimilarity(embedding, storedVec);
+    if (score > bestScore) {
+      bestScore = score;
+      bestRow = row;
+    }
+  }
+
+  const matched = Boolean(bestRow && bestScore >= threshold);
+  if (!matched) {
+    return {
+      matched: false,
+      order: null,
+      similarity: bestScore > 0 ? Math.round(bestScore * 10000) / 10000 : 0,
+      totalCandidates: rows.length,
+    };
+  }
+
+  // If order was already pre-paid, mark completed and release compartment (face row deletes after door unlock)
+  if (bestRow.is_paid) {
+    await ensureOrderTimestampColumns();
+    await query(
+      `UPDATE orders
+       SET status = 'completed',
+           completed_at = COALESCE(completed_at, CURRENT_TIMESTAMP),
+           updated_at = CURRENT_TIMESTAMP
+       WHERE id = $1`,
+      [bestRow.id]
+    );
+    if (bestRow.pickup_box_number) {
+      await markCompartmentAvailable(bestRow.station_id, bestRow.pickup_box_number);
+    }
+  }
+
+  return {
+    matched: true,
+    order: bestRow,
+    similarity: Math.round(bestScore * 10000) / 10000,
+    totalCandidates: rows.length,
+  };
 }
 
 // Rolls back an uncommitted drop-off order when the locker door physically fails to open,

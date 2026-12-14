@@ -202,9 +202,11 @@ export function DoorOpenScreen(props) {
               <QrCodeMatrix value={trackingUrl} size={152} />
             </View>
 
-            <Text style={styles.qrSubtitle}>
-              Point your phone camera at the QR code for live wash &amp; pickup updates.
-            </Text>
+            <View style={styles.qrWarningBox}>
+              <Text style={styles.qrWarningText}>
+                This QR code may be used to claim your clothes, please do not share with unauthorized persons.
+              </Text>
+            </View>
           </View>
         )}
 
@@ -458,13 +460,23 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: COLORS.slate200,
   },
-  qrSubtitle: {
+  qrWarningBox: {
+    width: '100%',
+    backgroundColor: '#fffbeb',
+    borderWidth: 1,
+    borderColor: '#fde68a',
+    borderRadius: 8,
+    paddingVertical: 8,
+    paddingHorizontal: 12,
+    marginTop: 2,
+  },
+  qrWarningText: {
     fontFamily: FONTS.family,
-    fontSize: 12,
-    fontWeight: '600',
-    color: COLORS.slate500,
+    fontSize: 11.5,
+    fontWeight: '700',
+    color: '#92400e',
     textAlign: 'center',
-    lineHeight: 17,
+    lineHeight: 16,
   },
 
   // Pickup Confirmation Card

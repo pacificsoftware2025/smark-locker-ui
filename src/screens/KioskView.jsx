@@ -15,6 +15,7 @@ import { openLockerDoor } from '../native/LockerBridge';
 import {
   submitDropoffOrder,
   reportOrderDoorOpenFailure,
+  deletePickupFaceScan,
   fetchStationAvailability,
   pollPairingStatus,
   confirmPairingHandshake,
@@ -532,6 +533,11 @@ export function KioskView() {
     try {
       // Trigger native Java hardware bridge (untouched & identical)
       await openLockerDoor(boardId, boxNumber);
+
+      // Delete stored face biometric row only after locker door unlock succeeds
+      if (orderData && orderData.orderId) {
+        deletePickupFaceScan(orderData.orderId);
+      }
     } catch (err) {
       console.error('Failed to unlock pickup box:', err);
       setDoorErrorModal({
@@ -634,6 +640,7 @@ export function KioskView() {
         {/* STEP 3A: PICKUP PIN ENTRY */}
         {currentStep === 'PICKUP_PIN' && (
           <PickupScreen
+            stationId={stationId}
             onCancel={handleResetToHome}
             onUnlockSuccess={handlePickupUnlocked}
           />

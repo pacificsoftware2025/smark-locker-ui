@@ -234,6 +234,85 @@ export async function verifyPickupPin(pin) {
 }
 
 /**
+ * Matches a live pickup face embedding against ready_for_pickup orders at the station.
+ * @param {string} stationId Current locker station ID
+ * @param {number[]} embedding 128-dim face vector captured from FaceScanBridge
+ */
+export async function verifyPickupFace(stationId, embedding) {
+  const url = `${ENV.apiBaseUrl}/orders/verify-face`;
+
+  try {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 25000);
+
+    const response = await kioskFetch(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ stationId: stationId, embedding: embedding }),
+      signal: controller.signal,
+    });
+
+    clearTimeout(timeoutId);
+
+    const result = await response.json();
+
+    if (response.ok && result.success) {
+      console.log('[Kiosk API] Pickup face verified successfully:', result);
+      return {
+        success: true,
+        orderId: result.data?.orderId || 'ORD-DEMO',
+        assignedBox: result.data?.assignedBox || '05',
+        customerName: result.data?.customerName || 'Customer',
+        serviceTier: result.data?.serviceTier || 'Wash, Dry & Fold',
+        weightKg: result.data?.weightKg || 4.5,
+        amount: result.data?.amount || 180.00,
+        isPaid: Boolean(result.data?.isPaid),
+        qrCodeUrl: result.data?.qrCodeUrl || '',
+        similarity: result.data?.similarity || 0,
+        isOfflineMode: false,
+      };
+    } else {
+      return {
+        success: false,
+        message: result.message || 'Face did not match any order ready for pickup at this locker.',
+      };
+    }
+  } catch (err) {
+    console.warn('[Kiosk API] Pickup face verification server unreachable:', err.message);
+
+    return {
+      success: false,
+      message: 'Unable to verify face right now. Please try again or use your Claim PIN.',
+    };
+  }
+}
+
+/**
+ * Deletes stored face scan vector(s) for an order after pickup door unlock succeeds.
+ * @param {string} orderId Order ID
+ */
+export async function deletePickupFaceScan(orderId) {
+  if (!orderId) return { success: false };
+  const url = `${ENV.apiBaseUrl}/orders/${encodeURIComponent(orderId)}/face-scan`;
+
+  try {
+    const response = await kioskFetch(url, {
+      method: 'DELETE',
+    });
+    const result = await response.json().catch(() => ({}));
+    return {
+      success: Boolean(response.ok && result.success),
+      deleted: result.deleted || 0,
+    };
+  } catch (err) {
+    console.warn('[Kiosk API] Failed to cleanup pickup face scan row:', err.message);
+    return { success: false };
+  }
+}
+
+/**
  * Confirms cashless payment (QRPH / GCash) and triggers locker release.
  * @param {string} orderId Order ID
  * @param {string} paymentMethod e.g. 'gcash', 'maya', 'qrph'
