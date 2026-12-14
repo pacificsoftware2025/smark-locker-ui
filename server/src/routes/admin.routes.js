@@ -7,6 +7,7 @@ import {
   handleListOperators,
   handleCreateOperator,
   handleUpdateOperatorStatus,
+  handleUpdateOperatorValidity,
   handleGetOperatorLockers,
   handleListStationsFleet,
   handleListOperatorSmsConfigs,
@@ -40,6 +41,7 @@ router.get('/analytics', requireAuth('super_admin'), handleGetAnalytics);
 router.get('/operators', requireAuth('super_admin'), handleListOperators);
 router.post('/operators', requireAuth('super_admin'), handleCreateOperator);
 router.patch('/operators/:id/status', requireAuth('super_admin'), handleUpdateOperatorStatus);
+router.patch('/operators/:id/validity', requireAuth('super_admin'), handleUpdateOperatorValidity);
 router.get('/operators/:id/lockers', requireAuth('super_admin'), handleGetOperatorLockers);
 
 // Full Fleet Overview

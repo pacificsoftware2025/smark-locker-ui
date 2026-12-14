@@ -173,7 +173,7 @@ export async function handleListOperators(req, res, next) {
  */
 export async function handleCreateOperator(req, res, next) {
   try {
-    const { name, email, phone, password } = req.body || {};
+    const { name, email, phone, password, validUntil } = req.body || {};
 
     if (!name || typeof name !== 'string' || !name.trim()) {
       return res.status(400).json({ success: false, message: 'Operator name is required' });
@@ -193,6 +193,7 @@ export async function handleCreateOperator(req, res, next) {
       email,
       phone,
       password,
+      validUntil,
       adminId: req.user ? req.user.id : null,
       ipAddress: getClientIp(req),
     });
@@ -229,6 +230,38 @@ export async function handleUpdateOperatorStatus(req, res, next) {
     return res.status(200).json({
       success: true,
       message: `Operator status updated to ${operator.status}`,
+      operator,
+    });
+  } catch (err) {
+    if (err.statusCode) {
+      return res.status(err.statusCode).json({ success: false, message: err.message });
+    }
+    next(err);
+  }
+}
+
+/**
+ * PATCH /api/admin/operators/:id/validity
+ * Sets or extends an operator's validity expiration (`validUntil`).
+ */
+export async function handleUpdateOperatorValidity(req, res, next) {
+  try {
+    const { id } = req.params;
+    const { validUntil, activateIfSuspended } = req.body || {};
+
+    const operator = await adminService.updateOperatorValidity({
+      operatorId: id,
+      validUntil,
+      activateIfSuspended: Boolean(activateIfSuspended),
+      adminId: req.user ? req.user.id : null,
+      ipAddress: getClientIp(req),
+    });
+
+    return res.status(200).json({
+      success: true,
+      message: operator.validUntil
+        ? 'Operator subscription updated successfully'
+        : 'Operator subscription set to No Expiration',
       operator,
     });
   } catch (err) {

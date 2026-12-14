@@ -1,6 +1,19 @@
 import { pool, query } from '../config/db.js';
-import { hashPassword, verifyPassword } from './authService.js';
+import { hashPassword, verifyPassword, syncExpiredOperators } from './authService.js';
 import { ensureAdminTables } from './adminAuthService.js';
+
+function parseValidUntilInput(validUntil) {
+  if (validUntil === undefined || validUntil === null || String(validUntil).trim() === '') {
+    return null;
+  }
+  const parsed = new Date(validUntil);
+  if (Number.isNaN(parsed.getTime())) {
+    const err = new Error('Invalid validity date format.');
+    err.statusCode = 400;
+    throw err;
+  }
+  return parsed.toISOString();
+}
 
 // ==============================================================================
 // SUPER ADMIN PLATFORM SERVICE: adminService.js
@@ -39,6 +52,7 @@ export async function recordAdminAuditLog({
  */
 export async function getPlatformAnalytics() {
   await ensureAdminTables();
+  await syncExpiredOperators();
 
   const [operatorRes, stationRes, compRes, orderRes, paymentRes] = await Promise.all([
     query(`
@@ -112,6 +126,7 @@ export async function getPlatformAnalytics() {
  */
 export async function listOperatorsWithMetrics() {
   await ensureAdminTables();
+  await syncExpiredOperators();
 
   const sql = `
     WITH station_counts AS (
@@ -147,6 +162,7 @@ export async function listOperatorsWithMetrics() {
       op.email,
       op.phone,
       op.status,
+      op.valid_until,
       op.last_login_at,
       op.created_at,
       op.updated_at,
@@ -172,6 +188,7 @@ export async function listOperatorsWithMetrics() {
     email: row.email,
     phone: row.phone,
     status: row.status,
+    validUntil: row.valid_until || null,
     lastLoginAt: row.last_login_at,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -194,6 +211,7 @@ export async function createOperatorAccount({
   email,
   phone,
   password,
+  validUntil = null,
   adminId,
   ipAddress,
 }) {
@@ -202,6 +220,7 @@ export async function createOperatorAccount({
   const normalizedEmail = email.trim().toLowerCase();
   const cleanName = name.trim();
   const cleanPhone = phone && phone.trim() !== '' ? phone.trim() : null;
+  const parsedValidUntil = parseValidUntilInput(validUntil);
   const passwordHash = hashPassword(password);
 
   const client = await pool.connect();
@@ -219,10 +238,10 @@ export async function createOperatorAccount({
     }
 
     const opInsert = await client.query(
-      `INSERT INTO operators (name, email, phone, password_hash, status)
-       VALUES ($1, $2, $3, $4, 'active')
-       RETURNING id, name, email, phone, status, last_login_at, created_at, updated_at`,
-      [cleanName, normalizedEmail, cleanPhone, passwordHash]
+      `INSERT INTO operators (name, email, phone, password_hash, status, valid_until)
+       VALUES ($1, $2, $3, $4, 'active', $5)
+       RETURNING id, name, email, phone, status, valid_until, last_login_at, created_at, updated_at`,
+      [cleanName, normalizedEmail, cleanPhone, passwordHash, parsedValidUntil]
     );
     const createdOp = opInsert.rows[0];
 
@@ -243,6 +262,7 @@ export async function createOperatorAccount({
           name: createdOp.name,
           email: createdOp.email,
           phone: createdOp.phone,
+          validUntil: createdOp.valid_until || null,
         }),
         ipAddress ? String(ipAddress).slice(0, 64) : null,
       ]
@@ -256,6 +276,7 @@ export async function createOperatorAccount({
       email: createdOp.email,
       phone: createdOp.phone,
       status: createdOp.status,
+      validUntil: createdOp.valid_until || null,
       lastLoginAt: createdOp.last_login_at,
       createdAt: createdOp.created_at,
       updatedAt: createdOp.updated_at,
@@ -302,7 +323,7 @@ export async function updateOperatorStatus({
   }
 
   const existingRes = await query(
-    'SELECT id, name, email, status FROM operators WHERE id = $1 LIMIT 1',
+    'SELECT id, name, email, status, valid_until FROM operators WHERE id = $1 LIMIT 1',
     [numericId]
   );
   if (existingRes.rows.length === 0) {
@@ -312,12 +333,23 @@ export async function updateOperatorStatus({
   }
 
   const previous = existingRes.rows[0];
+  if (
+    cleanStatus === 'active' &&
+    previous.valid_until &&
+    new Date(previous.valid_until).getTime() <= Date.now()
+  ) {
+    const error = new Error(
+      'Operator subscription has expired. Extend or set a new subscription date before reactivating.'
+    );
+    error.statusCode = 400;
+    throw error;
+  }
 
   const updateRes = await query(
     `UPDATE operators
      SET status = $1, updated_at = CURRENT_TIMESTAMP
      WHERE id = $2
-     RETURNING id, name, email, phone, status, last_login_at, created_at, updated_at`,
+     RETURNING id, name, email, phone, status, valid_until, last_login_at, created_at, updated_at`,
     [cleanStatus, numericId]
   );
   const updated = updateRes.rows[0];
@@ -341,6 +373,87 @@ export async function updateOperatorStatus({
     email: updated.email,
     phone: updated.phone,
     status: updated.status,
+    validUntil: updated.valid_until || null,
+    lastLoginAt: updated.last_login_at,
+    createdAt: updated.created_at,
+    updatedAt: updated.updated_at,
+  };
+}
+
+/**
+ * Updates an operator's validity expiration (`valid_until`) and optionally reactivates them.
+ */
+export async function updateOperatorValidity({
+  operatorId,
+  validUntil,
+  activateIfSuspended = false,
+  adminId,
+  ipAddress,
+}) {
+  await ensureAdminTables();
+
+  const numericId = Number(operatorId);
+  if (!Number.isInteger(numericId) || numericId <= 0) {
+    const error = new Error('Valid numeric operator ID is required.');
+    error.statusCode = 400;
+    throw error;
+  }
+
+  const parsedValidUntil = parseValidUntilInput(validUntil);
+  if (parsedValidUntil && new Date(parsedValidUntil).getTime() <= Date.now()) {
+    const error = new Error('Subscription date must be in the future (or choose No Expiration).');
+    error.statusCode = 400;
+    throw error;
+  }
+
+  const existingRes = await query(
+    'SELECT id, name, email, status, valid_until FROM operators WHERE id = $1 LIMIT 1',
+    [numericId]
+  );
+  if (existingRes.rows.length === 0) {
+    const error = new Error(`Operator #${numericId} not found.`);
+    error.statusCode = 404;
+    throw error;
+  }
+
+  const previous = existingRes.rows[0];
+  let nextStatus = previous.status;
+  if (activateIfSuspended && previous.status !== 'active') {
+    nextStatus = 'active';
+  }
+
+  const updateRes = await query(
+    `UPDATE operators
+     SET valid_until = $1,
+         status = $2,
+         updated_at = CURRENT_TIMESTAMP
+     WHERE id = $3
+     RETURNING id, name, email, phone, status, valid_until, last_login_at, created_at, updated_at`,
+    [parsedValidUntil, nextStatus, numericId]
+  );
+  const updated = updateRes.rows[0];
+
+  await recordAdminAuditLog({
+    superAdminId: adminId,
+    action: 'UPDATE_OPERATOR_VALIDITY',
+    targetType: 'operator',
+    targetId: String(numericId),
+    details: {
+      operatorEmail: previous.email,
+      previousValidUntil: previous.valid_until || null,
+      newValidUntil: updated.valid_until || null,
+      reactivated: previous.status !== nextStatus,
+    },
+    ipAddress,
+  });
+
+  return {
+    id: Number(updated.id),
+    name: updated.name,
+    email: updated.email,
+    phone: updated.phone,
+    status: updated.status,
+    validUntil: updated.valid_until || null,
     lastLoginAt: updated.last_login_at,
     createdAt: updated.created_at,
     updatedAt: updated.updated_at,

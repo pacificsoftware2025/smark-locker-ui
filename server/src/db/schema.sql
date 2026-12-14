@@ -11,11 +11,13 @@ CREATE TABLE IF NOT EXISTS operators (
   phone VARCHAR(20),
   password_hash VARCHAR(255) NOT NULL,
   status VARCHAR(20) NOT NULL DEFAULT 'active',
+  valid_until TIMESTAMP WITH TIME ZONE,
   last_login_at TIMESTAMP WITH TIME ZONE,
   created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
   updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );
 
+ALTER TABLE operators ADD COLUMN IF NOT EXISTS valid_until TIMESTAMP WITH TIME ZONE;
 CREATE INDEX IF NOT EXISTS idx_operators_email ON operators(email);
 
 -- Cleanup legacy circular foreign key column on operators if present

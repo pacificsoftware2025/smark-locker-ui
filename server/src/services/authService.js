@@ -50,10 +50,67 @@ async function ensureOperatorsSchemaClean() {
   try {
     await query('DROP INDEX IF EXISTS idx_operators_station;');
     await query('ALTER TABLE operators DROP COLUMN IF EXISTS locker_station_id;');
+    await query('ALTER TABLE operators ADD COLUMN IF NOT EXISTS valid_until TIMESTAMP WITH TIME ZONE;');
     operatorsSchemaCleaned = true;
   } catch (err) {
     console.warn('[authService] ensureOperatorsSchemaClean skipped:', err.message);
   }
+}
+
+/**
+ * Automatically suspends any active operator whose valid_until timestamp has elapsed,
+ * and logs an immutable audit entry when admin_audit_logs is available.
+ */
+export async function syncExpiredOperators(operatorId = null) {
+  await ensureOperatorsSchemaClean();
+
+  let expiredRes;
+  if (operatorId !== null && operatorId !== undefined) {
+    const numId = Number(operatorId);
+    if (!Number.isInteger(numId) || numId <= 0) return [];
+    expiredRes = await query(
+      `UPDATE operators
+       SET status = 'suspended', updated_at = CURRENT_TIMESTAMP
+       WHERE id = $1
+         AND status = 'active'
+         AND valid_until IS NOT NULL
+         AND valid_until <= CURRENT_TIMESTAMP
+       RETURNING id, name, email, valid_until`,
+      [numId]
+    );
+  } else {
+    expiredRes = await query(
+      `UPDATE operators
+       SET status = 'suspended', updated_at = CURRENT_TIMESTAMP
+       WHERE status = 'active'
+         AND valid_until IS NOT NULL
+         AND valid_until <= CURRENT_TIMESTAMP
+       RETURNING id, name, email, valid_until`
+    );
+  }
+
+  const expiredRows = expiredRes.rows || [];
+  for (let i = 0; i < expiredRows.length; i += 1) {
+    const row = expiredRows[i];
+    try {
+      await query(
+        `INSERT INTO admin_audit_logs (super_admin_id, action, target_type, target_id, details)
+         VALUES (NULL, 'AUTO_SUSPEND_EXPIRED_OPERATOR', 'operator', $1, $2::jsonb)`,
+        [
+          String(row.id),
+          JSON.stringify({
+            operatorEmail: row.email,
+            validUntil: row.valid_until,
+            reason: 'Validity period expired',
+          }),
+        ]
+      );
+    } catch (auditErr) {
+      // Non-blocking if admin_audit_logs does not exist yet
+    }
+  }
+
+  return expiredRows;
 }
 
 /**
@@ -114,7 +171,7 @@ export async function authenticateOperator(email, password) {
 
   // 1. Query operator by email
   const opResult = await query(
-    `SELECT id, name, email, phone, password_hash, status, last_login_at
+    `SELECT id, name, email, phone, password_hash, status, valid_until, last_login_at
      FROM operators
      WHERE LOWER(email) = $1`,
     [normalizedEmail]
@@ -128,7 +185,19 @@ export async function authenticateOperator(email, password) {
 
   const operator = opResult.rows[0];
 
-  // 2. Check account status
+  // 2. Enforce validity expiration before status check
+  if (
+    operator.status === 'active' &&
+    operator.valid_until &&
+    new Date(operator.valid_until).getTime() <= Date.now()
+  ) {
+    await syncExpiredOperators(operator.id);
+    const error = new Error('Subscription has expired. Please contact system administrator.');
+    error.statusCode = 403;
+    throw error;
+  }
+
+  // 3. Check account status
   if (operator.status !== 'active') {
     const error = new Error(`Account is ${operator.status}. Please contact system administrator.`);
     error.statusCode = 403;
@@ -162,6 +231,7 @@ export async function authenticateOperator(email, password) {
       email: operator.email,
       phone: operator.phone,
       status: operator.status,
+      validUntil: operator.valid_until || null,
       lastLoginAt: now,
     },
     token,
@@ -172,8 +242,9 @@ export async function authenticateOperator(email, password) {
  * Retrieves a single operator by primary key ID.
  */
 export async function getOperatorById(operatorId) {
+  await ensureOperatorsSchemaClean();
   const opResult = await query(
-    `SELECT id, name, email, phone, status, last_login_at, created_at
+    `SELECT id, name, email, phone, status, valid_until, last_login_at, created_at
      FROM operators WHERE id = $1`,
     [operatorId]
   );
@@ -189,6 +260,7 @@ export async function getOperatorById(operatorId) {
     email: op.email,
     phone: op.phone,
     status: op.status,
+    validUntil: op.valid_until || null,
     lastLoginAt: op.last_login_at,
     createdAt: op.created_at,
   };
@@ -353,6 +425,33 @@ export async function authenticateRider(email, password) {
     const error = new Error(`Rider account is ${rider.status}. Please contact system administrator.`);
     error.statusCode = 403;
     throw error;
+  }
+
+  // 2B. Block rider login if parent operator is suspended or expired
+  if (rider.operator_id) {
+    await ensureOperatorsSchemaClean();
+    const opCheck = await query(
+      'SELECT id, status, valid_until FROM operators WHERE id = $1 LIMIT 1',
+      [Number(rider.operator_id)]
+    );
+    if (opCheck.rows.length > 0) {
+      const parentOp = opCheck.rows[0];
+      if (
+        parentOp.status === 'active' &&
+        parentOp.valid_until &&
+        new Date(parentOp.valid_until).getTime() <= Date.now()
+      ) {
+        await syncExpiredOperators(parentOp.id);
+        const error = new Error('Operator subscription has expired. Please contact system administrator.');
+        error.statusCode = 403;
+        throw error;
+      }
+      if (parentOp.status !== 'active') {
+        const error = new Error(`Operator account is ${parentOp.status}. Please contact system administrator.`);
+        error.statusCode = 403;
+        throw error;
+      }
+    }
   }
 
   // 3. Verify password

@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import { ENV } from '../config/env.js';
 import { query } from '../config/db.js';
+import { syncExpiredOperators } from '../services/authService.js';
 
 function base64UrlEncode(input) {
   return Buffer.from(input)
@@ -94,11 +95,11 @@ export function extractBearerToken(req) {
 async function verifyActiveAccountStatus(payload) {
   let tableSql = '';
   if (payload.role === 'operator') {
-    tableSql = 'SELECT status FROM operators WHERE id = $1 LIMIT 1';
+    tableSql = 'SELECT status, valid_until FROM operators WHERE id = $1 LIMIT 1';
   } else if (payload.role === 'super_admin') {
     tableSql = 'SELECT status FROM super_admins WHERE id = $1 LIMIT 1';
   } else if (payload.role === 'rider') {
-    tableSql = 'SELECT * FROM riders WHERE id = $1 LIMIT 1';
+    tableSql = 'SELECT status, operator_id FROM riders WHERE id = $1 LIMIT 1';
   } else {
     return {
       ok: false,
@@ -126,6 +127,20 @@ async function verifyActiveAccountStatus(payload) {
   }
 
   const row = result.rows[0];
+  if (
+    payload.role === 'operator' &&
+    row.status === 'active' &&
+    row.valid_until &&
+    new Date(row.valid_until).getTime() <= Date.now()
+  ) {
+    await syncExpiredOperators(userId);
+    return {
+      ok: false,
+      statusCode: 403,
+      message: 'Subscription has expired. Access denied.',
+    };
+  }
+
   const accountStatus = row.status;
   if (accountStatus !== 'active') {
     return {
@@ -138,6 +153,32 @@ async function verifyActiveAccountStatus(payload) {
   let operatorId = null;
   if (payload.role === 'rider' && row.operator_id !== null && row.operator_id !== undefined) {
     operatorId = Number(row.operator_id);
+    const parentOpRes = await query(
+      'SELECT status, valid_until FROM operators WHERE id = $1 LIMIT 1',
+      [operatorId]
+    );
+    if (parentOpRes.rows.length > 0) {
+      const parentOp = parentOpRes.rows[0];
+      if (
+        parentOp.status === 'active' &&
+        parentOp.valid_until &&
+        new Date(parentOp.valid_until).getTime() <= Date.now()
+      ) {
+        await syncExpiredOperators(operatorId);
+        return {
+          ok: false,
+          statusCode: 403,
+          message: 'Operator subscription has expired. Access denied.',
+        };
+      }
+      if (parentOp.status !== 'active') {
+        return {
+          ok: false,
+          statusCode: 403,
+          message: `Operator account is ${parentOp.status}. Access denied.`,
+        };
+      }
+    }
   }
 
   return { ok: true, operatorId: operatorId };

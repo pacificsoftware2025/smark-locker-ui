@@ -15,6 +15,10 @@ let adminTablesPromise = null;
 async function createAdminTablesInternal() {
 
   await query(`
+    ALTER TABLE operators ADD COLUMN IF NOT EXISTS valid_until TIMESTAMP WITH TIME ZONE;
+  `);
+
+  await query(`
     CREATE TABLE IF NOT EXISTS super_admins (
       id SERIAL PRIMARY KEY,
       name VARCHAR(150) NOT NULL,
