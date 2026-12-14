@@ -212,6 +212,7 @@ export async function createOperatorAccount({
   phone,
   password,
   validUntil = null,
+  durationSeconds = null,
   adminId,
   ipAddress,
 }) {
@@ -220,7 +221,9 @@ export async function createOperatorAccount({
   const normalizedEmail = email.trim().toLowerCase();
   const cleanName = name.trim();
   const cleanPhone = phone && phone.trim() !== '' ? phone.trim() : null;
-  const parsedValidUntil = parseValidUntilInput(validUntil);
+  const parsedDurationSec = Number(durationSeconds);
+  const useDbDuration = Number.isFinite(parsedDurationSec) && parsedDurationSec > 0;
+  const parsedValidUntil = useDbDuration ? null : parseValidUntilInput(validUntil);
   const passwordHash = hashPassword(password);
 
   const client = await pool.connect();
@@ -237,12 +240,19 @@ export async function createOperatorAccount({
       throw error;
     }
 
-    const opInsert = await client.query(
-      `INSERT INTO operators (name, email, phone, password_hash, status, valid_until)
-       VALUES ($1, $2, $3, $4, 'active', $5)
-       RETURNING id, name, email, phone, status, valid_until, last_login_at, created_at, updated_at`,
-      [cleanName, normalizedEmail, cleanPhone, passwordHash, parsedValidUntil]
-    );
+    const opInsert = useDbDuration
+      ? await client.query(
+          `INSERT INTO operators (name, email, phone, password_hash, status, valid_until)
+           VALUES ($1, $2, $3, $4, 'active', CURRENT_TIMESTAMP + ($5 * INTERVAL '1 second'))
+           RETURNING id, name, email, phone, status, valid_until, last_login_at, created_at, updated_at`,
+          [cleanName, normalizedEmail, cleanPhone, passwordHash, Math.round(parsedDurationSec)]
+        )
+      : await client.query(
+          `INSERT INTO operators (name, email, phone, password_hash, status, valid_until)
+           VALUES ($1, $2, $3, $4, 'active', $5)
+           RETURNING id, name, email, phone, status, valid_until, last_login_at, created_at, updated_at`,
+          [cleanName, normalizedEmail, cleanPhone, passwordHash, parsedValidUntil]
+        );
     const createdOp = opInsert.rows[0];
 
     await client.query(
@@ -386,6 +396,7 @@ export async function updateOperatorStatus({
 export async function updateOperatorValidity({
   operatorId,
   validUntil,
+  durationSeconds = null,
   activateIfSuspended = false,
   adminId,
   ipAddress,
@@ -399,8 +410,10 @@ export async function updateOperatorValidity({
     throw error;
   }
 
-  const parsedValidUntil = parseValidUntilInput(validUntil);
-  if (parsedValidUntil && new Date(parsedValidUntil).getTime() <= Date.now()) {
+  const parsedDurationSec = Number(durationSeconds);
+  const useDbDuration = Number.isFinite(parsedDurationSec) && parsedDurationSec > 0;
+  const parsedValidUntil = useDbDuration ? null : parseValidUntilInput(validUntil);
+  if (!useDbDuration && parsedValidUntil && new Date(parsedValidUntil).getTime() <= Date.now()) {
     const error = new Error('Subscription date must be in the future (or choose No Expiration).');
     error.statusCode = 400;
     throw error;
@@ -422,15 +435,25 @@ export async function updateOperatorValidity({
     nextStatus = 'active';
   }
 
-  const updateRes = await query(
-    `UPDATE operators
-     SET valid_until = $1,
-         status = $2,
-         updated_at = CURRENT_TIMESTAMP
-     WHERE id = $3
-     RETURNING id, name, email, phone, status, valid_until, last_login_at, created_at, updated_at`,
-    [parsedValidUntil, nextStatus, numericId]
-  );
+  const updateRes = useDbDuration
+    ? await query(
+        `UPDATE operators
+         SET valid_until = CURRENT_TIMESTAMP + ($1 * INTERVAL '1 second'),
+             status = $2,
+             updated_at = CURRENT_TIMESTAMP
+         WHERE id = $3
+         RETURNING id, name, email, phone, status, valid_until, last_login_at, created_at, updated_at`,
+        [Math.round(parsedDurationSec), nextStatus, numericId]
+      )
+    : await query(
+        `UPDATE operators
+         SET valid_until = $1,
+             status = $2,
+             updated_at = CURRENT_TIMESTAMP
+         WHERE id = $3
+         RETURNING id, name, email, phone, status, valid_until, last_login_at, created_at, updated_at`,
+        [parsedValidUntil, nextStatus, numericId]
+      );
   const updated = updateRes.rows[0];
 
   await recordAdminAuditLog({

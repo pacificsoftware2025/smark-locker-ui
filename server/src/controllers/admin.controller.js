@@ -173,7 +173,7 @@ export async function handleListOperators(req, res, next) {
  */
 export async function handleCreateOperator(req, res, next) {
   try {
-    const { name, email, phone, password, validUntil } = req.body || {};
+    const { name, email, phone, password, validUntil, durationSeconds } = req.body || {};
 
     if (!name || typeof name !== 'string' || !name.trim()) {
       return res.status(400).json({ success: false, message: 'Operator name is required' });
@@ -194,6 +194,7 @@ export async function handleCreateOperator(req, res, next) {
       phone,
       password,
       validUntil,
+      durationSeconds,
       adminId: req.user ? req.user.id : null,
       ipAddress: getClientIp(req),
     });
@@ -247,11 +248,12 @@ export async function handleUpdateOperatorStatus(req, res, next) {
 export async function handleUpdateOperatorValidity(req, res, next) {
   try {
     const { id } = req.params;
-    const { validUntil, activateIfSuspended } = req.body || {};
+    const { validUntil, durationSeconds, activateIfSuspended } = req.body || {};
 
     const operator = await adminService.updateOperatorValidity({
       operatorId: id,
       validUntil,
+      durationSeconds,
       activateIfSuspended: Boolean(activateIfSuspended),
       adminId: req.user ? req.user.id : null,
       ipAddress: getClientIp(req),
