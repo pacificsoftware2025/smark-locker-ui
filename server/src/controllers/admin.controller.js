@@ -137,11 +137,13 @@ export async function handleAdminGetMe(req, res, next) {
 
 /**
  * GET /api/admin/analytics
- * Platform KPI summary for Super Admin dashboard.
+ * Platform KPI summary and daily sales/order volume for Super Admin dashboard.
  */
 export async function handleGetAnalytics(req, res, next) {
   try {
-    const analytics = await adminService.getPlatformAnalytics();
+    const days = req.query ? req.query.days : undefined;
+    const month = req.query ? req.query.month : undefined;
+    const analytics = await adminService.getPlatformAnalytics({ days: days, month: month });
     return res.status(200).json({
       success: true,
       analytics,

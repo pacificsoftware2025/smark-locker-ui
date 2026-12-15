@@ -48,13 +48,33 @@ export async function recordAdminAuditLog({
 }
 
 /**
- * Returns platform-wide KPIs for the Super Admin Analytics Overview.
+ * Returns platform-wide KPIs and time-series metrics for the Super Admin Analytics Overview.
  */
-export async function getPlatformAnalytics() {
+export async function getPlatformAnalytics(options = {}) {
   await ensureAdminTables();
   await syncExpiredOperators();
 
-  const [operatorRes, stationRes, compRes, orderRes, paymentRes] = await Promise.all([
+  const rawDays = Number(options.days);
+  const days = rawDays === 30 ? 30 : 7;
+
+  let requestedMonth = null;
+  if (typeof options.month === 'string' && /^\d{4}-(0[1-9]|1[0-2])$/.test(options.month.trim())) {
+    requestedMonth = options.month.trim();
+  }
+
+  const [
+    operatorRes,
+    stationRes,
+    compRes,
+    orderRes,
+    paymentRes,
+    todayOrderRes,
+    todayPayRes,
+    monthOrderRes,
+    monthPayRes,
+    availableMonthsRes,
+    dailySeriesRes,
+  ] = await Promise.all([
     query(`
       SELECT
         COUNT(*)::INT AS total_operators,
@@ -66,8 +86,17 @@ export async function getPlatformAnalytics() {
       SELECT
         COUNT(*)::INT AS total_stations,
         COUNT(*) FILTER (WHERE binding_status = 'BOUND_ACTIVE')::INT AS bound_stations,
-        COUNT(*) FILTER (WHERE binding_status = 'BOUND_ACTIVE' AND status = 'online')::INT AS online_stations,
-        COUNT(*) FILTER (WHERE binding_status = 'PENDING_CONFIRMATION')::INT AS pending_stations
+        COUNT(*) FILTER (WHERE status = 'online')::INT AS online_stations,
+        COUNT(*) FILTER (WHERE status = 'offline')::INT AS offline_stations,
+        COUNT(*) FILTER (WHERE status = 'maintenance')::INT AS maintenance_stations,
+        COUNT(*) FILTER (WHERE binding_status = 'PENDING_CONFIRMATION')::INT AS pending_stations,
+        COUNT(*) FILTER (
+          WHERE status = 'maintenance'
+             OR EXISTS (
+               SELECT 1 FROM locker_compartments lc
+               WHERE lc.station_id = locker_stations.id AND lc.status = 'maintenance'
+             )
+        )::INT AS error_stations
       FROM locker_stations;
     `),
     query(`
@@ -92,6 +121,100 @@ export async function getPlatformAnalytics() {
       FROM payments
       WHERE status = 'paid';
     `),
+    query(`
+      SELECT
+        COUNT(*) FILTER (WHERE status != 'cancelled')::INT AS order_volume,
+        COUNT(*) FILTER (WHERE status = 'completed')::INT AS completed_orders,
+        COUNT(*) FILTER (WHERE status = 'cancelled')::INT AS cancelled_orders
+      FROM orders
+      WHERE (created_at AT TIME ZONE 'Asia/Manila')::date = (NOW() AT TIME ZONE 'Asia/Manila')::date;
+    `),
+    query(`
+      SELECT
+        COALESCE(SUM(amount) FILTER (WHERE status = 'paid'), 0) AS income,
+        COUNT(*) FILTER (WHERE status = 'paid')::INT AS paid_transactions,
+        COUNT(*) FILTER (WHERE status = 'refunded')::INT AS refunded_orders
+      FROM payments
+      WHERE (paid_at AT TIME ZONE 'Asia/Manila')::date = (NOW() AT TIME ZONE 'Asia/Manila')::date;
+    `),
+    query(
+      `
+        SELECT
+          COALESCE($1::text, to_char(NOW() AT TIME ZONE 'Asia/Manila', 'YYYY-MM')) AS selected_month,
+          COUNT(*) FILTER (WHERE status != 'cancelled')::INT AS order_volume,
+          COUNT(*) FILTER (WHERE status = 'completed')::INT AS completed_orders,
+          COUNT(*) FILTER (WHERE status = 'cancelled')::INT AS cancelled_orders
+        FROM orders
+        WHERE to_char(created_at AT TIME ZONE 'Asia/Manila', 'YYYY-MM') =
+          COALESCE($1::text, to_char(NOW() AT TIME ZONE 'Asia/Manila', 'YYYY-MM'));
+      `,
+      [requestedMonth]
+    ),
+    query(
+      `
+        SELECT
+          COALESCE(SUM(amount) FILTER (WHERE status = 'paid'), 0) AS income,
+          COUNT(*) FILTER (WHERE status = 'paid')::INT AS paid_transactions,
+          COUNT(*) FILTER (WHERE status = 'refunded')::INT AS refunded_orders
+        FROM payments
+        WHERE to_char(paid_at AT TIME ZONE 'Asia/Manila', 'YYYY-MM') =
+          COALESCE($1::text, to_char(NOW() AT TIME ZONE 'Asia/Manila', 'YYYY-MM'));
+      `,
+      [requestedMonth]
+    ),
+    query(`
+      SELECT DISTINCT month_key
+      FROM (
+        SELECT to_char(NOW() AT TIME ZONE 'Asia/Manila', 'YYYY-MM') AS month_key
+        UNION ALL
+        SELECT to_char(created_at AT TIME ZONE 'Asia/Manila', 'YYYY-MM') AS month_key FROM orders
+        UNION ALL
+        SELECT to_char(paid_at AT TIME ZONE 'Asia/Manila', 'YYYY-MM') AS month_key FROM payments
+      ) m
+      WHERE month_key IS NOT NULL
+      ORDER BY month_key DESC;
+    `),
+    query(
+      `
+        WITH date_spine AS (
+          SELECT generate_series(
+            (NOW() AT TIME ZONE 'Asia/Manila')::date - ($1::int - 1),
+            (NOW() AT TIME ZONE 'Asia/Manila')::date,
+            INTERVAL '1 day'
+          )::date AS day
+        ),
+        daily_payments AS (
+          SELECT
+            (paid_at AT TIME ZONE 'Asia/Manila')::date AS day,
+            COALESCE(SUM(amount), 0) AS sales_amount,
+            COUNT(*)::INT AS paid_transactions
+          FROM payments
+          WHERE status = 'paid'
+            AND (paid_at AT TIME ZONE 'Asia/Manila')::date >= (NOW() AT TIME ZONE 'Asia/Manila')::date - ($1::int - 1)
+          GROUP BY 1
+        ),
+        daily_orders AS (
+          SELECT
+            (created_at AT TIME ZONE 'Asia/Manila')::date AS day,
+            COUNT(*) FILTER (WHERE status != 'cancelled')::INT AS order_volume,
+            COUNT(*) FILTER (WHERE status = 'completed')::INT AS completed_orders
+          FROM orders
+          WHERE (created_at AT TIME ZONE 'Asia/Manila')::date >= (NOW() AT TIME ZONE 'Asia/Manila')::date - ($1::int - 1)
+          GROUP BY 1
+        )
+        SELECT
+          to_char(ds.day, 'YYYY-MM-DD') AS date,
+          COALESCE(dp.sales_amount, 0) AS sales_amount,
+          COALESCE(dp.paid_transactions, 0)::INT AS paid_transactions,
+          COALESCE(do_agg.order_volume, 0)::INT AS order_volume,
+          COALESCE(do_agg.completed_orders, 0)::INT AS completed_orders
+        FROM date_spine ds
+        LEFT JOIN daily_payments dp ON dp.day = ds.day
+        LEFT JOIN daily_orders do_agg ON do_agg.day = ds.day
+        ORDER BY ds.day ASC;
+      `,
+      [days]
+    ),
   ]);
 
   const opRow = operatorRes.rows[0];
@@ -99,6 +222,24 @@ export async function getPlatformAnalytics() {
   const compRow = compRes.rows[0];
   const ordRow = orderRes.rows[0];
   const payRow = paymentRes.rows[0];
+  const todayOrd = todayOrderRes.rows[0] || {};
+  const todayPay = todayPayRes.rows[0] || {};
+  const monthOrd = monthOrderRes.rows[0] || {};
+  const monthPay = monthPayRes.rows[0] || {};
+
+  const availableMonths = (availableMonthsRes.rows || []).map(function (r) {
+    return r.month_key;
+  });
+
+  const dailyStats = (dailySeriesRes.rows || []).map(function (row) {
+    return {
+      date: row.date,
+      salesAmount: parseFloat(row.sales_amount) || 0,
+      paidTransactions: Number(row.paid_transactions) || 0,
+      orderVolume: Number(row.order_volume) || 0,
+      completedOrders: Number(row.completed_orders) || 0,
+    };
+  });
 
   return {
     totalOperators: Number(opRow.total_operators),
@@ -107,6 +248,9 @@ export async function getPlatformAnalytics() {
     totalStations: Number(stRow.total_stations),
     boundStations: Number(stRow.bound_stations),
     onlineStations: Number(stRow.online_stations),
+    offlineStations: Number(stRow.offline_stations) || 0,
+    maintenanceStations: Number(stRow.maintenance_stations) || 0,
+    errorStations: Number(stRow.error_stations) || 0,
     pendingStations: Number(stRow.pending_stations),
     totalCompartments: Number(compRow.total_compartments),
     occupiedCompartments: Number(compRow.occupied_compartments),
@@ -117,6 +261,26 @@ export async function getPlatformAnalytics() {
     completedOrders: Number(ordRow.completed_orders),
     platformRevenue: parseFloat(payRow.platform_revenue) || 0,
     totalTransactions: Number(payRow.total_transactions),
+    days: days,
+    selectedMonth: monthOrd.selected_month || requestedMonth,
+    availableMonths: availableMonths,
+    todaySummary: {
+      income: parseFloat(todayPay.income) || 0,
+      paidTransactions: Number(todayPay.paid_transactions) || 0,
+      refundedOrders: Number(todayPay.refunded_orders) || 0,
+      orderVolume: Number(todayOrd.order_volume) || 0,
+      completedOrders: Number(todayOrd.completed_orders) || 0,
+      cancelledOrders: Number(todayOrd.cancelled_orders) || 0,
+    },
+    monthSummary: {
+      income: parseFloat(monthPay.income) || 0,
+      paidTransactions: Number(monthPay.paid_transactions) || 0,
+      refundedOrders: Number(monthPay.refunded_orders) || 0,
+      orderVolume: Number(monthOrd.order_volume) || 0,
+      completedOrders: Number(monthOrd.completed_orders) || 0,
+      cancelledOrders: Number(monthOrd.cancelled_orders) || 0,
+    },
+    dailyStats: dailyStats,
   };
 }
 
