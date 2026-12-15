@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import { query } from '../config/db.js';
 import { signJwt } from '../middleware/auth.js';
+import { recordSystemLog } from './systemLogService.js';
 
 // ==============================================================================
 // AUTHENTICATION & OPERATOR SERVICE: authService.js
@@ -108,6 +109,15 @@ export async function syncExpiredOperators(operatorId = null) {
     } catch (auditErr) {
       // Non-blocking if admin_audit_logs does not exist yet
     }
+
+    await recordSystemLog({
+      category: 'system',
+      sourceId: 'Op #' + row.id,
+      tag: 'Subscription Expired',
+      severity: 'warning',
+      message: `Operator ${row.name || row.email} (${row.email}) was automatically suspended after subscription expiration.`,
+      details: { operatorId: row.id, email: row.email, validUntil: row.valid_until },
+    });
   }
 
   return expiredRows;

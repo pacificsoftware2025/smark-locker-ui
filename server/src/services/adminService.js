@@ -1,6 +1,7 @@
 import { pool, query } from '../config/db.js';
 import { hashPassword, verifyPassword, syncExpiredOperators } from './authService.js';
 import { ensureAdminTables } from './adminAuthService.js';
+import { syncOfflineStations } from './systemLogService.js';
 
 function parseValidUntilInput(validUntil) {
   if (validUntil === undefined || validUntil === null || String(validUntil).trim() === '') {
@@ -53,6 +54,7 @@ export async function recordAdminAuditLog({
 export async function getPlatformAnalytics(options = {}) {
   await ensureAdminTables();
   await syncExpiredOperators();
+  await syncOfflineStations();
 
   const rawDays = Number(options.days);
   const days = rawDays === 30 ? 30 : 7;
@@ -761,6 +763,7 @@ export async function getOperatorLockers(operatorId) {
  */
 export async function listAllStationsFleet() {
   await ensureAdminTables();
+  await syncOfflineStations();
 
   const sql = `
     WITH comp_stats AS (

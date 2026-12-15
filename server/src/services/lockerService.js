@@ -1,4 +1,5 @@
 import { query } from '../config/db.js';
+import { recordSystemLog, touchStationHeartbeat } from './systemLogService.js';
 
 // ==============================================================================
 // SERVICE: Locker Compartment Operations
@@ -111,6 +112,15 @@ export async function setCompartmentActiveStatus(stationId, boxNumber, isActive)
      RETURNING *;`,
     [nextStatus, normStationId, normBox]
   );
+
+  await recordSystemLog({
+    category: 'system',
+    sourceId: normStationId,
+    tag: isActive ? 'Door Restored' : 'Door Maintenance',
+    severity: 'info',
+    message: `[${normStationId}] Box #${normBox} was ${isActive ? 'reactivated (available)' : 'deactivated (maintenance)'}.`,
+    details: { stationId: normStationId, boxNumber: normBox, status: nextStatus },
+  });
 
   return updateRes.rows[0];
 }
@@ -344,6 +354,14 @@ export async function requestStationPairing({ stationId, stationName, address, b
   try {
     const res = await query(sql, [normStationId, displayName, displayAddress, initialDoors, pairingCode, validOperatorId]);
     if (res.rows && res.rows[0]) {
+      await recordSystemLog({
+        category: 'system',
+        sourceId: normStationId,
+        tag: 'Pairing Requested',
+        severity: 'info',
+        message: `[${normStationId}] Pairing request sent to locker terminal for Operator #${validOperatorId}.`,
+        details: { stationId: normStationId, operatorId: res.rows[0].operator_id || null },
+      });
       return res.rows[0];
     }
   } catch (err) {
@@ -455,6 +473,14 @@ export async function confirmStationPairing(stationId, pairingCode) {
     }
 
     if (res.rows && res.rows[0]) {
+      await recordSystemLog({
+        category: 'system',
+        sourceId: normStationId,
+        tag: 'Machine Bound',
+        severity: 'info',
+        message: `[${normStationId}] Locker station pairing confirmed and activated online.`,
+        details: { stationId: normStationId, operatorId: res.rows[0].operator_id || null },
+      });
       return res.rows[0];
     }
   } catch (err) {
@@ -487,6 +513,15 @@ export async function declineStationPairing(stationId) {
     RETURNING id, binding_status;
   `;
   const res = await query(sql, [normStationId]);
+
+  await recordSystemLog({
+    category: 'system',
+    sourceId: normStationId,
+    tag: 'Pairing Declined',
+    severity: 'warning',
+    message: `[${normStationId}] Locker station pairing request was declined at terminal.`,
+    details: { stationId: normStationId },
+  });
 
   if (res.rows && res.rows[0]) {
     return res.rows[0];
@@ -547,6 +582,15 @@ export async function unbindLockerStation(stationId, operatorId) {
      RETURNING *;`,
     [normStationId]
   );
+
+  await recordSystemLog({
+    category: 'system',
+    sourceId: normStationId,
+    tag: 'Machine Unbound',
+    severity: 'info',
+    message: `[${normStationId}] Locker station (${existing.name || normStationId}) was unbound from operator.`,
+    details: { stationId: normStationId, previousOperatorId: existing.operator_id || null },
+  });
 
   return updateRes.rows[0];
 }
@@ -749,6 +793,7 @@ export async function consumePendingOpenDoors(stationId) {
   const normStationId = String(stationId || '').trim().toUpperCase();
   if (!normStationId) return [];
 
+  await touchStationHeartbeat(normStationId);
   await ensureRemoteCommandsTable();
   const res = await query(
     `UPDATE locker_remote_commands

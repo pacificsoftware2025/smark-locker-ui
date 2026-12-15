@@ -1,6 +1,7 @@
 import { pool, query } from '../config/db.js';
 import { ensureAdminTables } from './adminAuthService.js';
 import { recordAdminAuditLog } from './adminService.js';
+import { recordSystemLog } from './systemLogService.js';
 import { encryptSecret, decryptSecret, maskSecret } from '../utils/secretCrypto.js';
 
 // ==============================================================================
@@ -495,7 +496,24 @@ export async function recordStationPaymentLog({
         cleanSummary,
       ]
     );
-    return res.rows[0];
+    const savedLog = res.rows[0];
+    if (String(status) === 'failed' || (numericHttpStatus && numericHttpStatus >= 400)) {
+      await recordSystemLog({
+        category: 'error',
+        sourceId: String(stationId).trim().toUpperCase(),
+        tag: 'Payment Error',
+        severity: 'error',
+        message: `[${String(stationId).trim().toUpperCase()}] ${provider} ${eventType} failed${numericHttpStatus ? ' (HTTP ' + numericHttpStatus + ')' : ''}: ${cleanSummary || 'Gateway error'}`.slice(0, 500),
+        details: {
+          stationId: String(stationId).trim().toUpperCase(),
+          orderId: orderId || null,
+          provider: provider,
+          eventType: eventType,
+          httpStatus: numericHttpStatus,
+        },
+      });
+    }
+    return savedLog;
   } catch (err) {
     console.warn('[PaymentGatewayService] Non-blocking station_payment_logs write failed:', err.message);
     return null;

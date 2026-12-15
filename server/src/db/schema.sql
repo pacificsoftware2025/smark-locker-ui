@@ -362,3 +362,20 @@ CREATE TABLE IF NOT EXISTS station_payment_logs (
 
 CREATE INDEX IF NOT EXISTS idx_station_payment_logs_station_created
   ON station_payment_logs(station_id, created_at DESC);
+
+-- 12I. Locker Heartbeat & Unified System / Error Logs
+ALTER TABLE locker_stations ADD COLUMN IF NOT EXISTS last_heartbeat_at TIMESTAMP WITH TIME ZONE;
+
+CREATE TABLE IF NOT EXISTS system_logs (
+  id SERIAL PRIMARY KEY,
+  category VARCHAR(20) NOT NULL DEFAULT 'system',
+  source_id VARCHAR(100) NOT NULL DEFAULT 'SYSTEM',
+  tag VARCHAR(60) NOT NULL DEFAULT 'Info',
+  severity VARCHAR(20) NOT NULL DEFAULT 'info',
+  message TEXT NOT NULL,
+  details JSONB NOT NULL DEFAULT '{}'::jsonb,
+  created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_system_logs_cat_created
+  ON system_logs(category, created_at DESC);

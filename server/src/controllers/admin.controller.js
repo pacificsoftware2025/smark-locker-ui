@@ -2,6 +2,7 @@ import * as adminAuthService from '../services/adminAuthService.js';
 import * as adminService from '../services/adminService.js';
 import * as smsService from '../services/smsService.js';
 import * as paymentGatewayService from '../services/paymentGatewayService.js';
+import * as systemLogService from '../services/systemLogService.js';
 
 // ==============================================================================
 // SUPER ADMIN CONTROLLER: admin.controller.js
@@ -534,6 +535,23 @@ export async function handleListAuditLogs(req, res, next) {
   try {
     const { action, limit } = req.query || {};
     const logs = await adminService.listAdminAuditLogs({ action, limit });
+    return res.status(200).json({
+      success: true,
+      logs,
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
+/**
+ * GET /api/admin/system-logs
+ * Lists live operational System Messages (?category=system) or Error Messages (?category=error).
+ */
+export async function handleListSystemLogs(req, res, next) {
+  try {
+    const { category, search, tag, limit } = req.query || {};
+    const logs = await systemLogService.listSystemLogs({ category, search, tag, limit });
     return res.status(200).json({
       success: true,
       logs,

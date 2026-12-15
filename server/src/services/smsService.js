@@ -1,6 +1,7 @@
 import { pool, query } from '../config/db.js';
 import { ensureAdminTables } from './adminAuthService.js';
 import { recordAdminAuditLog } from './adminService.js';
+import { recordSystemLog } from './systemLogService.js';
 import { encryptSecret, decryptSecret, maskSecret } from '../utils/secretCrypto.js';
 
 // ==============================================================================
@@ -393,6 +394,25 @@ async function insertSmsLog({
       providerResponse ? String(providerResponse).slice(0, 1000) : null,
     ]
   );
+  if (String(status) === 'failed') {
+    const rawPhone = String(recipientPhone || '').trim();
+    let maskedPhone = rawPhone;
+    if (rawPhone.length > 7) {
+      maskedPhone = rawPhone.slice(0, rawPhone.length - 7) + '***' + rawPhone.slice(-4);
+    }
+    await recordSystemLog({
+      category: 'error',
+      sourceId: orderId ? String(orderId) : 'Op #' + (operatorId || 'N/A'),
+      tag: 'SMS Failed',
+      severity: 'error',
+      message: `SMS dispatch via ${provider} to ${maskedPhone} failed: ${providerResponse || 'Unknown gateway error'}`.slice(0, 500),
+      details: {
+        operatorId: operatorId ? Number(operatorId) : null,
+        orderId: orderId || null,
+        provider: provider,
+      },
+    });
+  }
   return res.rows[0];
 }
 

@@ -19,6 +19,7 @@ import {
   handleTestStationPaymentConnection,
   handleListStationPaymentLogs,
   handleListAuditLogs,
+  handleListSystemLogs,
   handleGetMasterPinStatus,
   handleUpdateMasterPin,
 } from '../controllers/admin.controller.js';
@@ -59,8 +60,9 @@ router.put('/payments/stations/:stationId', requireAuth('super_admin'), handleUp
 router.post('/payments/stations/:stationId/test', requireAuth('super_admin'), handleTestStationPaymentConnection);
 router.get('/payments/stations/:stationId/logs', requireAuth('super_admin'), handleListStationPaymentLogs);
 
-// Audit Logs & Platform Settings (Phase 4)
+// Audit Logs, System Logs & Platform Settings (Phase 4)
 router.get('/audit-logs', requireAuth('super_admin'), handleListAuditLogs);
+router.get('/system-logs', requireAuth('super_admin'), handleListSystemLogs);
 router.get('/settings/master-pin', requireAuth('super_admin'), handleGetMasterPinStatus);
 router.put('/settings/master-pin', requireAuth('super_admin'), handleUpdateMasterPin);
 

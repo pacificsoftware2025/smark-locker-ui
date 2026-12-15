@@ -4,6 +4,7 @@ import { allocateCompartment, markCompartmentOccupied, markCompartmentAvailable 
 import { sendSmsForOperator } from './smsService.js';
 import { recordStationPaymentLog } from './paymentGatewayService.js';
 import { cosineSimilarity } from './faceTestService.js';
+import { recordSystemLog } from './systemLogService.js';
 
 // In-memory fallback for local development when PostgreSQL is not yet connected
 const inMemoryOrders = [];
@@ -863,6 +864,20 @@ export async function rollbackFailedDropoffOrder(orderId, deactivateDoor = true)
   }
 
   await query('DELETE FROM orders WHERE id = $1;', [orderId]);
+
+  await recordSystemLog({
+    category: 'error',
+    sourceId: order.station_id || order.id,
+    tag: 'Door Fault',
+    severity: 'error',
+    message: `[${order.station_id || 'KIOSK'}] Box #${boxNum || '??'} failed to open during drop-off (${order.id}); compartment marked ${nextCompStatus}.`,
+    details: {
+      orderId: order.id,
+      stationId: order.station_id,
+      boxNumber: boxNum,
+      compartmentStatus: nextCompStatus,
+    },
+  });
 
   return {
     orderId: order.id,
