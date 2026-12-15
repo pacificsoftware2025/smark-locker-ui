@@ -837,10 +837,27 @@ export async function initV5PayDirectQrForOrder(orderId, { forceRefresh = false 
         };
       }
 
-      const refInfo = parseReferenceInfo(json.referenceInfo);
-      const rawQrCode = refInfo.qrCode || refInfo.qr_code || json.qrCode || null;
-      const rawQrCodeUrl = refInfo.qrCodeUrl || refInfo.qr_code_url || json.qrCodeUrl || null;
-      const rawDeepLink = refInfo.deepLink || refInfo.deep_link || json.deepLink || null;
+      const rawCredentialField = json.referenceInfo || json.gcashQrInfo || null;
+      const refInfo = parseReferenceInfo(rawCredentialField);
+      const rawQrCode =
+        refInfo.qrCode ||
+        refInfo.qr_code ||
+        refInfo.qrContent ||
+        refInfo.codeUrl ||
+        json.qrCode ||
+        null;
+      const rawQrCodeUrl =
+        refInfo.qrCodeUrl ||
+        refInfo.qr_code_url ||
+        refInfo.qrUrl ||
+        json.qrCodeUrl ||
+        null;
+      const rawDeepLink =
+        refInfo.deepLink ||
+        refInfo.deep_link ||
+        refInfo.gcashDeepLink ||
+        json.deepLink ||
+        null;
       const rawPaymentLink =
         refInfo.paymentLink ||
         refInfo.payment_link ||
@@ -852,20 +869,22 @@ export async function initV5PayDirectQrForOrder(orderId, { forceRefresh = false 
       const qrCodeUrl = rawQrCodeUrl ? String(rawQrCodeUrl) : null;
       const deepLink = rawDeepLink ? String(rawDeepLink) : null;
       const paymentLink = rawPaymentLink ? String(rawPaymentLink) : null;
-      const expiresAtDate = parseV5PayExpiresAt(refInfo.expiresAt);
+      const expiresAtDate = parseV5PayExpiresAt(
+        refInfo.expiresAt || refInfo.expireAt || refInfo.expiredAt || null
+      );
       const transId = json.transId ? String(json.transId) : null;
 
       if (!qrCode && !qrCodeUrl) {
         const responseKeys = Object.keys(json).filter((k) => k !== 'sign');
         let rawRefText = '';
-        if (typeof json.referenceInfo === 'string') {
-          rawRefText = json.referenceInfo;
-        } else if (json.referenceInfo !== undefined && json.referenceInfo !== null) {
-          rawRefText = JSON.stringify(json.referenceInfo);
+        if (typeof rawCredentialField === 'string') {
+          rawRefText = rawCredentialField;
+        } else if (rawCredentialField !== undefined && rawCredentialField !== null) {
+          rawRefText = JSON.stringify(rawCredentialField);
         }
         const refSnippet = String(rawRefText).slice(0, 300);
         const linkPart = paymentLink ? ` paymentLink=${paymentLink}` : '';
-        const diagSummary = `code=1000 keys=[${responseKeys.join(',')}] refInfo=${refSnippet}${linkPart}`.slice(
+        const diagSummary = `code=1000 keys=[${responseKeys.join(',')}] qrInfo=${refSnippet}${linkPart}`.slice(
           0,
           500
         );
