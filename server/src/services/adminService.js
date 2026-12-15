@@ -297,15 +297,18 @@ export async function listOperatorsWithMetrics() {
   const sql = `
     WITH station_counts AS (
       SELECT
-        operator_id,
-        COUNT(*) FILTER (WHERE binding_status = 'BOUND_ACTIVE')::INT AS bound_locker_count,
+        s.operator_id,
+        COUNT(*) FILTER (WHERE s.binding_status = 'BOUND_ACTIVE')::INT AS bound_locker_count,
         COUNT(*)::INT AS total_station_count,
         COUNT(*) FILTER (
-          WHERE binding_status = 'BOUND_ACTIVE' AND epayment_enabled = TRUE
+          WHERE s.binding_status = 'BOUND_ACTIVE'
+            AND s.epayment_enabled = TRUE
+            AND opa.is_enabled = TRUE
         )::INT AS epay_station_count
-      FROM locker_stations
-      WHERE operator_id IS NOT NULL
-      GROUP BY operator_id
+      FROM locker_stations s
+      LEFT JOIN operator_payment_accounts opa ON opa.id = s.payment_account_id
+      WHERE s.operator_id IS NOT NULL
+      GROUP BY s.operator_id
     ),
     epay_counts AS (
       SELECT
@@ -350,10 +353,7 @@ export async function listOperatorsWithMetrics() {
       COALESCE(oc.order_count, 0)::INT AS order_count,
       COALESCE(pt.total_revenue, 0) AS revenue,
       COALESCE(ofs.sms_enabled, FALSE) AS sms_enabled,
-      (
-        COALESCE(ec.active_merchant_count, 0) > 0
-        OR COALESCE(sc.epay_station_count, 0) > 0
-      ) AS epayment_enabled
+      (COALESCE(sc.epay_station_count, 0) > 0) AS epayment_enabled
     FROM operators op
     LEFT JOIN station_counts sc ON sc.operator_id = op.id
     LEFT JOIN epay_counts ec ON ec.operator_id = op.id
