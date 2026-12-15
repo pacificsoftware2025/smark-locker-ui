@@ -838,11 +838,89 @@ export async function initV5PayDirectQrForOrder(orderId, { forceRefresh = false 
       }
 
       const refInfo = parseReferenceInfo(json.referenceInfo);
-      const qrCode = refInfo.qrCode ? String(refInfo.qrCode) : null;
-      const qrCodeUrl = refInfo.qrCodeUrl ? String(refInfo.qrCodeUrl) : null;
-      const deepLink = refInfo.deepLink ? String(refInfo.deepLink) : null;
+      const rawQrCode = refInfo.qrCode || refInfo.qr_code || json.qrCode || null;
+      const rawQrCodeUrl = refInfo.qrCodeUrl || refInfo.qr_code_url || json.qrCodeUrl || null;
+      const rawDeepLink = refInfo.deepLink || refInfo.deep_link || json.deepLink || null;
+      const rawPaymentLink =
+        refInfo.paymentLink ||
+        refInfo.payment_link ||
+        json.paymentLink ||
+        json.checkoutUrl ||
+        null;
+
+      const qrCode = rawQrCode ? String(rawQrCode) : null;
+      const qrCodeUrl = rawQrCodeUrl ? String(rawQrCodeUrl) : null;
+      const deepLink = rawDeepLink ? String(rawDeepLink) : null;
+      const paymentLink = rawPaymentLink ? String(rawPaymentLink) : null;
       const expiresAtDate = parseV5PayExpiresAt(refInfo.expiresAt);
       const transId = json.transId ? String(json.transId) : null;
+
+      if (!qrCode && !qrCodeUrl) {
+        const responseKeys = Object.keys(json).filter((k) => k !== 'sign');
+        let rawRefText = '';
+        if (typeof json.referenceInfo === 'string') {
+          rawRefText = json.referenceInfo;
+        } else if (json.referenceInfo !== undefined && json.referenceInfo !== null) {
+          rawRefText = JSON.stringify(json.referenceInfo);
+        }
+        const refSnippet = String(rawRefText).slice(0, 300);
+        const linkPart = paymentLink ? ` paymentLink=${paymentLink}` : '';
+        const diagSummary = `code=1000 keys=[${responseKeys.join(',')}] refInfo=${refSnippet}${linkPart}`.slice(
+          0,
+          500
+        );
+
+        await query(
+          `INSERT INTO payment_attempts (
+             order_id, station_id, operator_id, payment_account_id, provider, mode,
+             product_type, merchant_order_no, provider_trans_id, amount, currency,
+             status, qr_code, qr_code_url, deep_link, expires_at, raw_response_summary
+           )
+           VALUES ($1, $2, $3, $4, 'v5pay', $5, 'QRPH_GCASH', $6, $7, $8, 'PHP', 'failed', NULL, NULL, $9, $10, $11);`,
+          [
+            order.id,
+            canonicalStationId,
+            effectiveOperatorId,
+            account.id,
+            account.mode,
+            merchantOrderNo,
+            transId,
+            amountStr,
+            deepLink,
+            expiresAtDate,
+            diagSummary,
+          ]
+        );
+
+        await recordStationPaymentLog({
+          stationId: canonicalStationId,
+          orderId: order.id,
+          provider: 'v5pay',
+          mode: account.mode,
+          eventType: 'create_qr',
+          status: 'failed',
+          httpStatus: apiRes.status,
+          referenceId: transId || merchantOrderNo,
+          responseSummary: diagSummary,
+        });
+
+        return {
+          epaymentEnabled: true,
+          isPaid: false,
+          paymentProvider: 'v5pay',
+          gatewayMode: account.mode,
+          merchantOrderNo,
+          transId,
+          amount: Number(amountStr),
+          qrCode: null,
+          qrCodeUrl: null,
+          deepLink,
+          paymentLink,
+          expiresAt: expiresAtDate ? expiresAtDate.toISOString() : null,
+          error:
+            'V5Pay returned code 1000 without qrCode/qrCodeUrl. Check Recent Payment Logs for raw referenceInfo.',
+        };
+      }
 
       await query(
         `INSERT INTO payment_attempts (
@@ -891,6 +969,7 @@ export async function initV5PayDirectQrForOrder(orderId, { forceRefresh = false 
         qrCode,
         qrCodeUrl,
         deepLink,
+        paymentLink,
         expiresAt: expiresAtDate ? expiresAtDate.toISOString() : null,
       };
     }
