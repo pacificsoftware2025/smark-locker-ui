@@ -84,6 +84,7 @@ CREATE TABLE IF NOT EXISTS orders (
   customer_id INTEGER REFERENCES customers(id) ON DELETE SET NULL,
   preference_id INTEGER REFERENCES order_preferences(id) ON DELETE SET NULL,
   station_id VARCHAR(50) NOT NULL REFERENCES locker_stations(id),
+  operator_id INT REFERENCES operators(id) ON DELETE SET NULL,
   compartment_number VARCHAR(10) NOT NULL,      -- e.g. '03'
   dropoff_box_number VARCHAR(10) NOT NULL,
   pickup_box_number VARCHAR(10),
@@ -112,6 +113,8 @@ ALTER TABLE orders ADD COLUMN IF NOT EXISTS in_wash_at TIMESTAMP WITH TIME ZONE;
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS ready_for_delivery_at TIMESTAMP WITH TIME ZONE;
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS delivered_at TIMESTAMP WITH TIME ZONE;
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS completed_at TIMESTAMP WITH TIME ZONE;
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS operator_id INT REFERENCES operators(id) ON DELETE SET NULL;
+CREATE INDEX IF NOT EXISTS idx_orders_operator_id ON orders(operator_id);
 ALTER TABLE orders DROP COLUMN IF EXISTS fabric_softener;
 ALTER TABLE orders DROP COLUMN IF EXISTS customer_name;
 ALTER TABLE orders DROP COLUMN IF EXISTS customer_phone;
@@ -142,6 +145,7 @@ CREATE TABLE IF NOT EXISTS payments (
   id SERIAL PRIMARY KEY,
   order_id VARCHAR(50) NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
   station_id VARCHAR(50) NOT NULL REFERENCES locker_stations(id),
+  operator_id INT REFERENCES operators(id) ON DELETE SET NULL,
   amount NUMERIC(10,2) NOT NULL,               -- e.g. 210.00 PHP
   payment_method VARCHAR(50) DEFAULT 'gcash',  -- 'gcash', 'maya', 'qrph', 'cash'
   payment_provider VARCHAR(50) DEFAULT 'paymongo',
@@ -157,6 +161,8 @@ DROP INDEX IF EXISTS idx_orders_phone;
 CREATE INDEX IF NOT EXISTS idx_orders_claim_pin ON orders(claim_pin);
 CREATE INDEX IF NOT EXISTS idx_orders_status ON orders(status);
 CREATE INDEX IF NOT EXISTS idx_payments_station_id ON payments(station_id);
+ALTER TABLE payments ADD COLUMN IF NOT EXISTS operator_id INT REFERENCES operators(id) ON DELETE SET NULL;
+CREATE INDEX IF NOT EXISTS idx_payments_operator_id ON payments(operator_id);
 CREATE INDEX IF NOT EXISTS idx_payments_paid_at ON payments(paid_at);
 CREATE INDEX IF NOT EXISTS idx_payments_method ON payments(payment_method);
 

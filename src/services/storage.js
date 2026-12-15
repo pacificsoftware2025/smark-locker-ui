@@ -5,18 +5,33 @@ const STORAGE_KEY = 'SMART_LOCKER_STATION_CONFIG';
 const TERMINAL_HARDWARE_ID_KEY = 'SMART_LOCKER_TERMINAL_HARDWARE_ID';
 
 /**
- * Returns or generates a persistent hardware terminal ID (e.g. SLL-12901) for this kiosk.
+ * Generates a 10-digit Locker ID (e.g. SLL-4829104736) using Web Crypto when available.
+ */
+export function generatePermanentLockerId() {
+  if (typeof globalThis !== 'undefined' && globalThis.crypto && typeof globalThis.crypto.getRandomValues === 'function') {
+    const arr = new Uint32Array(2);
+    globalThis.crypto.getRandomValues(arr);
+    const firstDigit = 1 + (arr[0] % 9);
+    const remainingNine = String(arr[1] % 1000000000).padStart(9, '0');
+    return `SLL-${firstDigit}${remainingNine}`;
+  }
+  const randomNum = Math.floor(1000000000 + Math.random() * 9000000000);
+  return `SLL-${randomNum}`;
+}
+
+/**
+ * Returns or generates a persistent hardware terminal ID (e.g. SLL-4829104736) for this kiosk.
  */
 export function getTerminalHardwareId() {
   if (typeof window !== 'undefined' && window.localStorage) {
     let existing = window.localStorage.getItem(TERMINAL_HARDWARE_ID_KEY);
     if (!existing) {
-      existing = `SLL-${Math.floor(10000 + Math.random() * 90000)}`;
+      existing = generatePermanentLockerId();
       window.localStorage.setItem(TERMINAL_HARDWARE_ID_KEY, existing);
     }
     return existing;
   }
-  return 'SLL-12901';
+  return 'SLL-1290100001';
 }
 
 /**
@@ -131,7 +146,7 @@ export async function saveMachineConfig(config) {
  * whenever an operator unbinds the station from Central Management.
  */
 export async function resetMachineConfigToUnbound() {
-  const freshHardwareId = 'SLL-' + Math.floor(10000 + Math.random() * 90000);
+  const freshHardwareId = generatePermanentLockerId();
 
   try {
     if (typeof window !== 'undefined' && window.localStorage) {

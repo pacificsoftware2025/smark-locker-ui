@@ -566,17 +566,15 @@ export async function unbindLockerStation(stationId, operatorId) {
     throw err;
   }
 
-  // Mark station as UNREGISTERED and detach operator_id so:
-  // 1) Foreign key history in `orders` and `payments` remains intact
-  // 2) Kiosk polling `/pairing-status` receives `UNREGISTERED` and resets to Generate Locker ID
+  // Mark station as UNBOUND and detach operator_id while preserving permanent Locker ID & online status
+  // so it can be reassigned immediately from Super Admin without regenerating a new Locker ID.
   const updateRes = await query(
     `UPDATE locker_stations
      SET
-       binding_status = 'UNREGISTERED',
+       binding_status = 'UNBOUND',
        operator_id = NULL,
        pairing_code = NULL,
        pairing_requested_at = NULL,
-       status = 'offline',
        updated_at = CURRENT_TIMESTAMP
      WHERE id = $1
      RETURNING *;`,

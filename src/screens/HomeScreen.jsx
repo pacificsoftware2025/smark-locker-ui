@@ -107,7 +107,7 @@ export function HomeScreen(props) {
     if (!isStationBound && isConfigured) {
       Alert.alert(
         'Remote Pairing Required',
-        `Station ${stationId} is set up locally but has not been paired by Central Management yet. Please complete pairing in the Operator Dashboard.`,
+        `Station ${stationId} is set up locally but has not been paired yet. Please assign and bind this locker in the Super Admin Portal.`,
         [{ text: 'OK' }]
       );
       return;

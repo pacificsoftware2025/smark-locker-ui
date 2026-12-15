@@ -306,21 +306,21 @@ export async function listOperatorsWithMetrics() {
     ),
     order_counts AS (
       SELECT
-        s.operator_id,
+        COALESCE(o.operator_id, s.operator_id) AS operator_id,
         COUNT(o.id)::INT AS order_count
       FROM orders o
-      INNER JOIN locker_stations s ON UPPER(s.id) = UPPER(o.station_id)
-      WHERE s.operator_id IS NOT NULL
-      GROUP BY s.operator_id
+      LEFT JOIN locker_stations s ON UPPER(s.id) = UPPER(o.station_id)
+      WHERE COALESCE(o.operator_id, s.operator_id) IS NOT NULL
+      GROUP BY COALESCE(o.operator_id, s.operator_id)
     ),
     payment_totals AS (
       SELECT
-        s.operator_id,
+        COALESCE(p.operator_id, s.operator_id) AS operator_id,
         COALESCE(SUM(p.amount), 0) AS total_revenue
       FROM payments p
-      INNER JOIN locker_stations s ON UPPER(s.id) = UPPER(p.station_id)
-      WHERE s.operator_id IS NOT NULL AND p.status = 'paid'
-      GROUP BY s.operator_id
+      LEFT JOIN locker_stations s ON UPPER(s.id) = UPPER(p.station_id)
+      WHERE COALESCE(p.operator_id, s.operator_id) IS NOT NULL AND p.status = 'paid'
+      GROUP BY COALESCE(p.operator_id, s.operator_id)
     )
     SELECT
       op.id,

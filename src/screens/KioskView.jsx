@@ -89,9 +89,9 @@ export function KioskView() {
       try {
         const res = await pollPairingStatus(activeTerminalId);
         if (isMounted && res && res.success) {
-          // 1. If station was unbound by Operator or deleted from database, reset kiosk to Generate Locker ID
-          if (res.exists === false || res.bindingStatus === 'UNREGISTERED') {
-            console.log('[KioskView] Station unbound or removed from database. Resetting kiosk to Generate Locker ID.');
+          // 1. Only fully reset local config if the station row no longer exists in the database
+          if (res.exists === false) {
+            console.log('[KioskView] Station removed from database. Resetting kiosk to setup mode.');
             const resetConfig = await resetMachineConfigToUnbound();
             setMachineConfig(resetConfig);
             setIncomingPairingRequest(null);
@@ -101,7 +101,7 @@ export function KioskView() {
             return;
           }
 
-          // 2. Synchronize live binding status from PostgreSQL
+          // 2. Synchronize live binding status from PostgreSQL (preserving permanent stationId across unbinds)
           if (res.bindingStatus === 'BOUND_ACTIVE' && machineConfig.bindingStatus !== 'BOUND_ACTIVE') {
             const updated = {
               ...machineConfig,
@@ -110,7 +110,10 @@ export function KioskView() {
             };
             await saveMachineConfig(updated);
             setMachineConfig(updated);
-          } else if (res.bindingStatus === 'UNBOUND' && machineConfig.bindingStatus === 'BOUND_ACTIVE') {
+          } else if (
+            (res.bindingStatus === 'UNBOUND' || res.bindingStatus === 'UNREGISTERED') &&
+            machineConfig.bindingStatus === 'BOUND_ACTIVE'
+          ) {
             const updated = {
               ...machineConfig,
               bindingStatus: 'UNBOUND',
@@ -118,6 +121,10 @@ export function KioskView() {
             };
             await saveMachineConfig(updated);
             setMachineConfig(updated);
+            setIncomingPairingRequest(null);
+            setIsPaymentModalVisible(false);
+            setPendingPaymentOrder(null);
+            setCurrentStep('HOME');
           }
 
           // 3. Incoming pairing request from operator (ignore if kiosk is already bound and active)

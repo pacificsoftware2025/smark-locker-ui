@@ -14,7 +14,7 @@ import {
 } from 'react-native';
 import { COLORS } from '../theme/colors';
 import { openLockerDoor, getSimulatedFaultDoor, setSimulatedFaultDoor } from '../native/LockerBridge';
-import { saveMachineConfig, resetMachineConfigToUnbound } from '../services/storage';
+import { saveMachineConfig, resetMachineConfigToUnbound, generatePermanentLockerId } from '../services/storage';
 import { syncStationConfig, pollPairingStatus, verifyMasterSetupPin } from '../services/api';
 import { LoggerService } from '../services/logger';
 
@@ -175,8 +175,8 @@ export function AdminSetupModal(props) {
               return;
             }
 
-            if (res.exists === false || res.bindingStatus === 'UNREGISTERED') {
-              // Operator unbound this station while Admin Setup was open: reset to Generate Locker ID
+            if (res.exists === false) {
+              // Station was deleted from DB: reset to Generate Locker ID
               setIsStationBound(false);
               setBoundOperatorName('');
               setStationId('');
@@ -193,6 +193,7 @@ export function AdminSetupModal(props) {
               }
             } else {
               setIsStationBound(false);
+              setBoundOperatorName('');
             }
           })
           .catch(function () {});
@@ -317,10 +318,9 @@ export function AdminSetupModal(props) {
     if (authError) setAuthError('');
   }
 
-  // Generate Permanent Locker ID: "SLL-XXXXXXXX" (8-digit random number)
+  // Generate Permanent Locker ID: "SLL-XXXXXXXXXX" (10-digit random number)
   function handleGenerateLockerId() {
-    const randomNum = Math.floor(10000000 + Math.random() * 90000000);
-    const generatedId = `SLL-${randomNum}`;
+    const generatedId = generatePermanentLockerId();
     setStationId(generatedId);
     LoggerService.addLog('INFO', 'SYSTEM', `New Locker ID generated: ${generatedId}`);
   }
@@ -896,24 +896,32 @@ export function AdminSetupModal(props) {
                           placeholder="Tap 'Generate Locker ID'"
                           autoCapitalize="characters"
                         />
-                        <TouchableOpacity
-                          style={[
-                            styles.idGenerateBtn,
-                            isStationBound && styles.idGenerateBtnDisabled,
-                          ]}
-                          onPress={handleGenerateLockerId}
-                          disabled={isStationBound}
-                          activeOpacity={isStationBound ? 1 : 0.8}
-                        >
-                          <Text
-                            style={[
-                              styles.idGenerateBtnText,
-                              isStationBound && styles.idGenerateBtnTextDisabled,
-                            ]}
-                          >
-                            {isStationBound ? 'Locker ID Locked' : 'Generate Locker ID'}
-                          </Text>
-                        </TouchableOpacity>
+                        {(function () {
+                          const hasPermanentSavedId = Boolean(
+                            currentConfig.stationId && currentConfig.stationId !== 'SETUP REQUIRED'
+                          );
+                          const isIdLocked = isStationBound || hasPermanentSavedId;
+                          return (
+                            <TouchableOpacity
+                              style={[
+                                styles.idGenerateBtn,
+                                isIdLocked && styles.idGenerateBtnDisabled,
+                              ]}
+                              onPress={handleGenerateLockerId}
+                              disabled={isIdLocked}
+                              activeOpacity={isIdLocked ? 1 : 0.8}
+                            >
+                              <Text
+                                style={[
+                                  styles.idGenerateBtnText,
+                                  isIdLocked && styles.idGenerateBtnTextDisabled,
+                                ]}
+                              >
+                                {isIdLocked ? 'Locker ID Locked' : 'Generate Locker ID'}
+                              </Text>
+                            </TouchableOpacity>
+                          );
+                        })()}
                       </View>
 
                       {/* Display Bound Operator Info */}

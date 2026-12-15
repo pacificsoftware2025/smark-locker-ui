@@ -24,7 +24,30 @@ async function ensureOrderTimestampColumns() {
     ALTER TABLE orders ADD COLUMN IF NOT EXISTS ready_for_delivery_at TIMESTAMP WITH TIME ZONE;
     ALTER TABLE orders ADD COLUMN IF NOT EXISTS delivered_at TIMESTAMP WITH TIME ZONE;
     ALTER TABLE orders ADD COLUMN IF NOT EXISTS completed_at TIMESTAMP WITH TIME ZONE;
+    ALTER TABLE orders ADD COLUMN IF NOT EXISTS operator_id INT REFERENCES operators(id) ON DELETE SET NULL;
+    ALTER TABLE payments ADD COLUMN IF NOT EXISTS operator_id INT REFERENCES operators(id) ON DELETE SET NULL;
   `);
+  try {
+    await query(`
+      UPDATE orders o
+      SET operator_id = s.operator_id
+      FROM locker_stations s
+      WHERE o.operator_id IS NULL
+        AND UPPER(o.station_id) = UPPER(s.id)
+        AND s.operator_id IS NOT NULL;
+    `);
+    await query(`
+      UPDATE payments p
+      SET operator_id = COALESCE(o.operator_id, s.operator_id)
+      FROM orders o
+      LEFT JOIN locker_stations s ON UPPER(s.id) = UPPER(o.station_id)
+      WHERE p.operator_id IS NULL
+        AND p.order_id = o.id
+        AND COALESCE(o.operator_id, s.operator_id) IS NOT NULL;
+    `);
+  } catch (backfillErr) {
+    console.warn('[OrderService] operator_id backfill warning:', backfillErr.message);
+  }
   orderTimestampColsEnsured = true;
 }
 
@@ -120,17 +143,33 @@ export async function createDropoffOrder(data) {
   );
   const preferenceId = prefRes.rows[0].id;
 
-  // 3. Insert order junction record (linking customer_id, preference_id, station_id)
+  // 3. Snapshot station's owning operator_id onto the order so history survives unbind/reassignment
+  await ensureOrderTimestampColumns();
+  let snapshotOperatorId = null;
+  try {
+    const stOpRes = await query(
+      `SELECT operator_id FROM locker_stations WHERE UPPER(id) = UPPER($1) LIMIT 1;`,
+      [stationId]
+    );
+    if (stOpRes.rows && stOpRes.rows[0] && stOpRes.rows[0].operator_id) {
+      snapshotOperatorId = Number(stOpRes.rows[0].operator_id);
+    }
+  } catch (err) {
+    // Non-blocking fallback
+  }
+
+  // 4. Insert order junction record (linking customer_id, preference_id, station_id, operator_id)
   const insertSql = `
     INSERT INTO orders (
       id,
       customer_id,
       preference_id,
       station_id,
+      operator_id,
       compartment_number,
       dropoff_box_number,
       status
-    ) VALUES ($1, $2, $3, $4, $5, $6, 'dropped_off')
+    ) VALUES ($1, $2, $3, $4, $5, $6, $7, 'dropped_off')
     RETURNING *;
   `;
 
@@ -139,6 +178,7 @@ export async function createDropoffOrder(data) {
     customerId,
     preferenceId,
     stationId,
+    snapshotOperatorId,
     assignedBox,
     assignedBox,
   ]);
@@ -289,13 +329,27 @@ export async function confirmOrderPayment(orderId, paymentMethod = 'qrph', refer
     await markCompartmentAvailable(order.station_id, order.pickup_box_number);
   }
 
-  // Record permanent audit ledger in dedicated payments table (for Operator KPIs & Analytics)
+  // Record permanent audit ledger in dedicated payments table (with operator_id snapshot)
   const payAmount = order.amount ? parseFloat(order.amount) : 180.00;
+  let payOperatorId = order.operator_id ? Number(order.operator_id) : null;
+  if (!payOperatorId && order.station_id) {
+    try {
+      const stOpRes = await query(
+        'SELECT operator_id FROM locker_stations WHERE UPPER(id) = UPPER($1) LIMIT 1;',
+        [order.station_id]
+      );
+      if (stOpRes.rows && stOpRes.rows[0] && stOpRes.rows[0].operator_id) {
+        payOperatorId = Number(stOpRes.rows[0].operator_id);
+      }
+    } catch (err) {
+      // ignore
+    }
+  }
   try {
     await query(
-      `INSERT INTO payments (order_id, station_id, amount, payment_method, payment_provider, reference_number, status, paid_at)
-       VALUES ($1, $2, $3, $4, 'paymongo', $5, 'paid', CURRENT_TIMESTAMP)`,
-      [orderId, order.station_id || 'CMH-01', payAmount, paymentMethod || 'gcash', payRef]
+      `INSERT INTO payments (order_id, station_id, operator_id, amount, payment_method, payment_provider, reference_number, status, paid_at)
+       VALUES ($1, $2, $3, $4, $5, 'paymongo', $6, 'paid', CURRENT_TIMESTAMP)`,
+      [orderId, order.station_id || 'CMH-01', payOperatorId, payAmount, paymentMethod || 'gcash', payRef]
     );
   } catch (err) {
     console.warn('[OrderService] Warning inserting to payments table:', err.message);
@@ -341,7 +395,7 @@ export async function getPaymentAnalytics(stationId, operatorId = null) {
 
   if (operatorId) {
     params.push(Number(operatorId));
-    conditions.push(`s.operator_id = $${params.length}`);
+    conditions.push(`COALESCE(p.operator_id, s.operator_id) = $${params.length}`);
   }
   if (stationId) {
     params.push(String(stationId).trim().toUpperCase());
@@ -402,7 +456,7 @@ export async function getPaymentAnalytics(stationId, operatorId = null) {
 // Ownership check: verifies that the given operator owns the station for this order
 export async function assertOperatorOwnsOrder(orderId, operatorId) {
   const res = await query(
-    `SELECT o.id, o.station_id, s.operator_id
+    `SELECT o.id, o.station_id, COALESCE(o.operator_id, s.operator_id) AS operator_id
      FROM orders o
      LEFT JOIN locker_stations s ON UPPER(s.id) = UPPER(o.station_id)
      WHERE o.id = $1
@@ -512,7 +566,7 @@ export async function listOrders(statusFilter, operatorId) {
       p.temperature AS temperature,
       p.special_instructions AS special_instructions
     FROM orders o
-    JOIN locker_stations s ON s.id = o.station_id
+    LEFT JOIN locker_stations s ON UPPER(s.id) = UPPER(o.station_id)
     LEFT JOIN customers c ON c.id = o.customer_id
     LEFT JOIN order_preferences p ON p.id = o.preference_id
   `;
@@ -521,7 +575,7 @@ export async function listOrders(statusFilter, operatorId) {
 
   if (operatorId) {
     params.push(Number(operatorId));
-    conditions.push(`s.operator_id = $${params.length}`);
+    conditions.push(`COALESCE(o.operator_id, s.operator_id) = $${params.length}`);
   }
 
   if (statusFilter) {
