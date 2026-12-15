@@ -24,6 +24,23 @@ CREATE INDEX IF NOT EXISTS idx_operators_email ON operators(email);
 DROP INDEX IF EXISTS idx_operators_station;
 ALTER TABLE operators DROP COLUMN IF EXISTS locker_station_id;
 
+-- 1B. Operator Payment Accounts (Level 1 V5Pay Merchant Binding per Operator)
+CREATE TABLE IF NOT EXISTS operator_payment_accounts (
+  id SERIAL PRIMARY KEY,
+  operator_id INT NOT NULL REFERENCES operators(id) ON DELETE CASCADE,
+  provider VARCHAR(50) NOT NULL DEFAULT 'v5pay',
+  mode VARCHAR(20) NOT NULL DEFAULT 'sandbox', -- 'sandbox' or 'live'
+  merchant_name VARCHAR(150) NOT NULL,
+  merchant_no VARCHAR(100) NOT NULL,
+  app_key VARCHAR(255) NOT NULL,
+  secret_key_encrypted TEXT NOT NULL,
+  sign_type VARCHAR(20) NOT NULL DEFAULT 'MD5', -- 'MD5' or 'HMAC-SHA256'
+  is_enabled BOOLEAN NOT NULL DEFAULT TRUE,
+  created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_operator_payment_accounts_op ON operator_payment_accounts(operator_id);
+
 -- 2. Locker Stations (Physical Hubs — 1 Operator : Many Locker Stations)
 CREATE TABLE IF NOT EXISTS locker_stations (
   id VARCHAR(50) PRIMARY KEY,                    -- e.g. 'CMH-01' or 'SLL-12901'
@@ -35,6 +52,8 @@ CREATE TABLE IF NOT EXISTS locker_stations (
   pairing_code VARCHAR(10),                      -- 6-digit verification key
   pairing_requested_at TIMESTAMP WITH TIME ZONE,
   operator_id INT REFERENCES operators(id) ON DELETE SET NULL,
+  payment_account_id INT REFERENCES operator_payment_accounts(id) ON DELETE SET NULL,
+  epayment_enabled BOOLEAN NOT NULL DEFAULT FALSE,
   created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
   updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );
@@ -44,7 +63,10 @@ ALTER TABLE locker_stations ADD COLUMN IF NOT EXISTS binding_status VARCHAR(30) 
 ALTER TABLE locker_stations ADD COLUMN IF NOT EXISTS pairing_code VARCHAR(10);
 ALTER TABLE locker_stations ADD COLUMN IF NOT EXISTS pairing_requested_at TIMESTAMP WITH TIME ZONE;
 ALTER TABLE locker_stations ADD COLUMN IF NOT EXISTS operator_id INT REFERENCES operators(id) ON DELETE SET NULL;
+ALTER TABLE locker_stations ADD COLUMN IF NOT EXISTS payment_account_id INT REFERENCES operator_payment_accounts(id) ON DELETE SET NULL;
+ALTER TABLE locker_stations ADD COLUMN IF NOT EXISTS epayment_enabled BOOLEAN NOT NULL DEFAULT FALSE;
 CREATE INDEX IF NOT EXISTS idx_locker_stations_operator ON locker_stations(operator_id);
+CREATE INDEX IF NOT EXISTS idx_locker_stations_payment_account ON locker_stations(payment_account_id);
 
 -- 3. Locker Compartments (Physical Solenoid Door Slots)
 CREATE TABLE IF NOT EXISTS locker_compartments (
@@ -148,7 +170,7 @@ CREATE TABLE IF NOT EXISTS payments (
   operator_id INT REFERENCES operators(id) ON DELETE SET NULL,
   amount NUMERIC(10,2) NOT NULL,               -- e.g. 210.00 PHP
   payment_method VARCHAR(50) DEFAULT 'gcash',  -- 'gcash', 'maya', 'qrph', 'cash'
-  payment_provider VARCHAR(50) DEFAULT 'paymongo',
+  payment_provider VARCHAR(50) DEFAULT 'v5pay',
   reference_number VARCHAR(100) NOT NULL,       -- Transaction / OR number
   status VARCHAR(20) DEFAULT 'paid',            -- 'paid', 'refunded', 'failed'
   paid_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
@@ -164,6 +186,7 @@ CREATE INDEX IF NOT EXISTS idx_payments_station_id ON payments(station_id);
 ALTER TABLE payments ADD COLUMN IF NOT EXISTS operator_id INT REFERENCES operators(id) ON DELETE SET NULL;
 CREATE INDEX IF NOT EXISTS idx_payments_operator_id ON payments(operator_id);
 CREATE INDEX IF NOT EXISTS idx_payments_paid_at ON payments(paid_at);
+ALTER TABLE payments ALTER COLUMN payment_provider SET DEFAULT 'v5pay';
 CREATE INDEX IF NOT EXISTS idx_payments_method ON payments(payment_method);
 
 -- 6. Riders Table (Delivery Van Drivers & Field Operations Staff)
@@ -385,3 +408,33 @@ CREATE TABLE IF NOT EXISTS system_logs (
 
 CREATE INDEX IF NOT EXISTS idx_system_logs_cat_created
   ON system_logs(category, created_at DESC);
+
+-- 12J. ePayment Attempts (Dynamic V5Pay QR attempts & webhook/query state prior to finalized payments ledger)
+CREATE TABLE IF NOT EXISTS payment_attempts (
+  id SERIAL PRIMARY KEY,
+  order_id VARCHAR(50) NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
+  station_id VARCHAR(50) NOT NULL REFERENCES locker_stations(id) ON DELETE CASCADE,
+  operator_id INT REFERENCES operators(id) ON DELETE SET NULL,
+  payment_account_id INT REFERENCES operator_payment_accounts(id) ON DELETE SET NULL,
+  provider VARCHAR(50) NOT NULL DEFAULT 'v5pay',
+  mode VARCHAR(20) NOT NULL DEFAULT 'sandbox',
+  product_type VARCHAR(50) NOT NULL DEFAULT 'QRPH_GCASH',
+  merchant_order_no VARCHAR(45) UNIQUE NOT NULL,
+  provider_trans_id VARCHAR(120),
+  amount NUMERIC(10,2) NOT NULL,
+  currency VARCHAR(10) NOT NULL DEFAULT 'PHP',
+  status VARCHAR(20) NOT NULL DEFAULT 'waiting', -- 'waiting', 'processing', 'paid', 'failed', 'expired'
+  qr_code TEXT,
+  qr_code_url TEXT,
+  deep_link TEXT,
+  expires_at TIMESTAMP WITH TIME ZONE,
+  paid_at TIMESTAMP WITH TIME ZONE,
+  raw_response_summary TEXT,
+  created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_payment_attempts_order
+  ON payment_attempts(order_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_payment_attempts_merchant_order
+  ON payment_attempts(merchant_order_no);

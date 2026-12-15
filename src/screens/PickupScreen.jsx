@@ -67,16 +67,7 @@ export function PickupScreen(props) {
 
       const response = await verifyPickupFace(stationId, res.embedding);
       if (response.success) {
-        onUnlockSuccess({
-          orderId: response.orderId,
-          assignedBox: response.assignedBox || '05',
-          customerName: response.customerName || 'Customer',
-          serviceTier: response.serviceTier,
-          weightKg: response.weightKg,
-          amount: response.amount,
-          isPaid: response.isPaid,
-          qrCodeUrl: response.qrCodeUrl,
-        });
+        onUnlockSuccess(buildPickupSuccessPayload(response));
       } else {
         setScanError(
           response.message || 'Face did not match any order ready for pickup. Please try again or use your Claim PIN.'
@@ -129,6 +120,27 @@ export function PickupScreen(props) {
     }
   }
 
+  function buildPickupSuccessPayload(response) {
+    return {
+      orderId: response.orderId,
+      assignedBox: response.assignedBox,
+      customerName: response.customerName,
+      serviceTier: response.serviceTier,
+      weightKg: response.weightKg,
+      amount: response.amount,
+      isPaid: response.isPaid,
+      epaymentEnabled: response.epaymentEnabled,
+      paymentProvider: response.paymentProvider,
+      gatewayMode: response.gatewayMode,
+      merchantOrderNo: response.merchantOrderNo,
+      qrCode: response.qrCode,
+      qrCodeUrl: response.qrCodeUrl,
+      deepLink: response.deepLink,
+      expiresAt: response.expiresAt,
+      paymentError: response.paymentError,
+    };
+  }
+
   // Verifies the entered PIN with the backend API
   async function handleVerifyAndUnlock() {
     if (pin.length < 4) {
@@ -145,16 +157,7 @@ export function PickupScreen(props) {
 
       if (response.success) {
         // Successfully verified -> passes full order & payment data
-        onUnlockSuccess({
-          orderId: response.orderId,
-          assignedBox: response.assignedBox || '05',
-          customerName: response.customerName || 'Customer',
-          serviceTier: response.serviceTier,
-          weightKg: response.weightKg,
-          amount: response.amount,
-          isPaid: response.isPaid,
-          qrCodeUrl: response.qrCodeUrl,
-        });
+        onUnlockSuccess(buildPickupSuccessPayload(response));
       } else {
         setErrorMessage(response.message || 'Invalid claim PIN. Please verify and try again.');
       }

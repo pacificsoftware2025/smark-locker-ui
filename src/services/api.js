@@ -179,6 +179,37 @@ export async function fetchStationAvailability(stationId = ENV.stationId) {
   };
 }
 
+function mapPickupVerificationData(raw = {}) {
+  let weightKg = null;
+  if (raw.weightKg !== undefined && raw.weightKg !== null) {
+    weightKg = Number(raw.weightKg);
+  }
+
+  let amount = null;
+  if (raw.amount !== undefined && raw.amount !== null) {
+    amount = Number(raw.amount);
+  }
+
+  return {
+    orderId: raw.orderId || '',
+    assignedBox: raw.assignedBox || '',
+    customerName: raw.customerName || 'Customer',
+    serviceTier: raw.serviceTier || '',
+    weightKg,
+    amount,
+    isPaid: Boolean(raw.isPaid),
+    epaymentEnabled: Boolean(raw.epaymentEnabled),
+    paymentProvider: raw.paymentProvider || null,
+    gatewayMode: raw.gatewayMode || null,
+    merchantOrderNo: raw.merchantOrderNo || null,
+    qrCode: raw.qrCode || '',
+    qrCodeUrl: raw.qrCodeUrl || '',
+    deepLink: raw.deepLink || '',
+    expiresAt: raw.expiresAt || null,
+    paymentError: raw.paymentError || '',
+  };
+}
+
 /**
  * Verifies a 6-digit claim PIN code for laundry pickup at a specific station.
  * @param {string} pin Customer PIN
@@ -208,14 +239,7 @@ export async function verifyPickupPin(pin, stationId) {
       console.log('[Kiosk API] PIN verified successfully:', result);
       return {
         success: true,
-        orderId: result.data?.orderId || 'ORD-DEMO',
-        assignedBox: result.data?.assignedBox || '05',
-        customerName: result.data?.customerName || 'Customer',
-        serviceTier: result.data?.serviceTier || 'Wash, Dry & Fold',
-        weightKg: result.data?.weightKg || 4.5,
-        amount: result.data?.amount || 180.00,
-        isPaid: Boolean(result.data?.isPaid),
-        qrCodeUrl: result.data?.qrCodeUrl || '',
+        ...mapPickupVerificationData(result.data),
         isOfflineMode: false,
       };
     } else {
@@ -263,14 +287,7 @@ export async function verifyPickupFace(stationId, embedding) {
       console.log('[Kiosk API] Pickup face verified successfully:', result);
       return {
         success: true,
-        orderId: result.data?.orderId || 'ORD-DEMO',
-        assignedBox: result.data?.assignedBox || '05',
-        customerName: result.data?.customerName || 'Customer',
-        serviceTier: result.data?.serviceTier || 'Wash, Dry & Fold',
-        weightKg: result.data?.weightKg || 4.5,
-        amount: result.data?.amount || 180.00,
-        isPaid: Boolean(result.data?.isPaid),
-        qrCodeUrl: result.data?.qrCodeUrl || '',
+        ...mapPickupVerificationData(result.data),
         similarity: result.data?.similarity || 0,
         isOfflineMode: false,
       };
@@ -314,12 +331,20 @@ export async function deletePickupFaceScan(orderId) {
 }
 
 /**
- * Confirms cashless payment (QRPH / GCash) and triggers locker release.
+ * Initiates or refreshes a live V5Pay Direct QRPH code via Express backend.
+ * Never fabricates fallback QR codes or approves payment on error.
  * @param {string} orderId Order ID
- * @param {string} paymentMethod e.g. 'gcash', 'maya', 'qrph'
+ * @param {boolean} forceRefresh Whether to force-generate a new V5Pay orderNo
  */
-export async function confirmOrderPayment(orderId, paymentMethod = 'qrph') {
-  const url = `${ENV.apiBaseUrl}/orders/${orderId}/confirm-payment`;
+export async function initOrderPaymentQr(orderId, forceRefresh = false) {
+  if (!orderId) {
+    return {
+      success: false,
+      message: 'Missing order ID for QRPH checkout.',
+    };
+  }
+
+  const url = `${ENV.apiBaseUrl}/orders/${encodeURIComponent(orderId)}/payment/init`;
 
   try {
     const controller = new AbortController();
@@ -330,29 +355,79 @@ export async function confirmOrderPayment(orderId, paymentMethod = 'qrph') {
       headers: {
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify({ paymentMethod }),
+      body: JSON.stringify({ forceRefresh: Boolean(forceRefresh) }),
       signal: controller.signal,
     });
 
     clearTimeout(timeoutId);
-    if (response.ok) {
-      const result = await response.json();
-      return result;
+
+    const result = await response.json().catch(() => ({}));
+
+    if (response.ok && result.success) {
+      return {
+        success: true,
+        data: result.data || {},
+      };
     }
 
-    // If backend returns 404/500 (e.g. Render hasn't received git push yet), fallback gracefully for kiosk testing
-    console.warn('[Kiosk API] Server returned status:', response.status, 'Falling back to simulated approval.');
     return {
-      success: true,
-      message: 'Payment confirmed (simulated mode).',
-      data: { isPaid: true },
+      success: false,
+      message: result.message || 'Unable to generate V5Pay QRPH code right now.',
     };
   } catch (err) {
-    console.warn('[Kiosk API] Payment confirmation fallback (offline simulated):', err.message);
+    console.warn('[Kiosk API] initOrderPaymentQr failed:', err.message);
     return {
-      success: true,
-      message: 'Offline payment simulated successfully.',
-      data: { isPaid: true },
+      success: false,
+      message: 'Network error while generating payment QR code. Please try again.',
+    };
+  }
+}
+
+/**
+ * Polls the Express backend for verified V5Pay payment settlement status.
+ * Never returns isPaid: true on HTTP or network error.
+ * @param {string} orderId Order ID
+ */
+export async function pollOrderPaymentStatus(orderId) {
+  if (!orderId) {
+    return { success: false, isPaid: false, networkError: true };
+  }
+
+  const url = `${ENV.apiBaseUrl}/orders/${encodeURIComponent(orderId)}/payment/status`;
+
+  try {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 8000);
+
+    const response = await kioskFetch(url, {
+      method: 'GET',
+      signal: controller.signal,
+    });
+
+    clearTimeout(timeoutId);
+
+    const result = await response.json().catch(() => ({}));
+    if (response.ok && result.success) {
+      const data = result.data || {};
+      return {
+        success: true,
+        isPaid: Boolean(data.isPaid),
+        status: data.status || 'waiting',
+        message: data.message || '',
+        expiresAt: data.expiresAt || null,
+      };
+    }
+
+    return {
+      success: false,
+      isPaid: false,
+      networkError: true,
+    };
+  } catch (err) {
+    return {
+      success: false,
+      isPaid: false,
+      networkError: true,
     };
   }
 }

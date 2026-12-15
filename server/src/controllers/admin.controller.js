@@ -1,7 +1,6 @@
 import * as adminAuthService from '../services/adminAuthService.js';
 import * as adminService from '../services/adminService.js';
 import * as smsService from '../services/smsService.js';
-import * as paymentGatewayService from '../services/paymentGatewayService.js';
 import * as systemLogService from '../services/systemLogService.js';
 
 // ==============================================================================
@@ -411,109 +410,6 @@ export async function handleListSmsLogs(req, res, next) {
     return res.status(200).json({
       success: true,
       logs,
-    });
-  } catch (err) {
-    if (err.statusCode) {
-      return res.status(err.statusCode).json({ success: false, message: err.message });
-    }
-    next(err);
-  }
-}
-
-// ==============================================================================
-// PER-LOCKER EPAYMENT GATEWAY BINDING HANDLERS (Phase 3)
-// ==============================================================================
-
-/**
- * GET /api/admin/payments/stations
- * Lists all locker stations with masked ePayment gateway config and paid revenue.
- */
-export async function handleListStationPaymentConfigs(req, res, next) {
-  try {
-    const stations = await paymentGatewayService.listStationPaymentConfigs();
-    return res.status(200).json({
-      success: true,
-      stations,
-    });
-  } catch (err) {
-    next(err);
-  }
-}
-
-/**
- * PUT /api/admin/payments/stations/:stationId
- * Binds or updates encrypted ePayment credentials for a specific locker station.
- */
-export async function handleUpdateStationPaymentConfig(req, res, next) {
-  try {
-    const { stationId } = req.params;
-    const { provider, mode, publicKey, secretKey, webhookSecret, isEnabled } = req.body || {};
-
-    const station = await paymentGatewayService.upsertStationPaymentConfig({
-      stationId,
-      provider,
-      mode,
-      publicKey,
-      secretKey,
-      webhookSecret,
-      isEnabled,
-      adminId: req.user ? req.user.id : null,
-      ipAddress: getClientIp(req),
-    });
-
-    return res.status(200).json({
-      success: true,
-      message: 'Locker ePayment gateway configuration saved.',
-      station,
-    });
-  } catch (err) {
-    if (err.statusCode) {
-      return res.status(err.statusCode).json({ success: false, message: err.message });
-    }
-    next(err);
-  }
-}
-
-/**
- * POST /api/admin/payments/stations/:stationId/test
- * Tests the saved payment gateway connection for a locker station.
- */
-export async function handleTestStationPaymentConnection(req, res, next) {
-  try {
-    const { stationId } = req.params;
-    const result = await paymentGatewayService.testStationPaymentConnection({
-      stationId,
-      adminId: req.user ? req.user.id : null,
-      ipAddress: getClientIp(req),
-    });
-
-    return res.status(200).json({
-      success: true,
-      ...result,
-    });
-  } catch (err) {
-    if (err.statusCode) {
-      return res.status(err.statusCode).json({ success: false, message: err.message });
-    }
-    next(err);
-  }
-}
-
-/**
- * GET /api/admin/payments/stations/:stationId/logs
- * Lists recent ePayment gateway logs strictly for one locker station.
- */
-export async function handleListStationPaymentLogs(req, res, next) {
-  try {
-    const { stationId } = req.params;
-    const { status, limit } = req.query || {};
-    const result = await paymentGatewayService.listStationPaymentLogs(stationId, {
-      status,
-      limit,
-    });
-    return res.status(200).json({
-      success: true,
-      ...result,
     });
   } catch (err) {
     if (err.statusCode) {

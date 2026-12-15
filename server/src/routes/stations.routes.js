@@ -31,6 +31,9 @@ router.get('/:id/compartments', requireAuth('operator', 'rider', 'super_admin'),
 router.patch('/:stationId/compartments/:boxNumber/status', requireAuth('operator'), stationsController.handleUpdateCompartmentStatus);
 router.post('/:stationId/compartments/:boxNumber/status', requireAuth('operator'), stationsController.handleUpdateCompartmentStatus);
 
+// Operator Level 2 Machine ePayment Configuration (link V5Pay account & toggle ON/OFF)
+router.patch('/:stationId/payment', requireAuth('operator'), stationsController.handleUpdateStationPayment);
+
 // Remote door open command queue (Rider / Operator -> Kiosk SDK)
 router.post('/:stationId/remote-open', requireAuth('operator', 'rider'), stationsController.handleRemoteOpenDoor);
 router.get('/:stationId/remote-commands', requireKioskAuth, stationsController.handlePollRemoteCommands);

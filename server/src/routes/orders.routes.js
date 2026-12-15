@@ -21,6 +21,11 @@ router.post('/verify-face', requireKioskAuth, ordersController.handleVerifyPicku
 // Delete ephemeral face scan record once customer successfully opens pickup compartment
 router.delete('/:id/face-scan', requireKioskAuth, ordersController.handleDeleteOrderFaceScan);
 
+// V5Pay Direct QRPH initiation & payment status polling on Kiosk
+router.post('/:id/payment/init', requireKioskAuth, ordersController.handleInitOrderPayment);
+router.get('/:id/payment/status', requireKioskAuth, ordersController.handleGetOrderPaymentStatus);
+
+// DEPRECATED: removed from kiosk in Phase 5
 // Cashless payment confirmation (QRPH / GCash) on Kiosk to unlock compartment
 router.post('/:id/confirm-payment', requireKioskAuth, ordersController.handleConfirmPayment);
 

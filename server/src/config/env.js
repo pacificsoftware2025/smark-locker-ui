@@ -34,4 +34,5 @@ export const ENV = {
   jwtSecret,
   kioskApiKey,
   adminRegisterKey: process.env.ADMIN_REGISTER_KEY || '',
+  publicApiBaseUrl: (process.env.PUBLIC_API_BASE_URL || '').replace(/\/+$/, ''),
 };

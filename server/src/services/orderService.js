@@ -345,11 +345,41 @@ export async function confirmOrderPayment(orderId, paymentMethod = 'qrph', refer
       // ignore
     }
   }
+  let gwProvider = 'v5pay';
+  let gwMode = 'sandbox';
+  if (order.station_id) {
+    try {
+      const stationGwRes = await query(
+        `SELECT opa.provider, opa.mode
+         FROM locker_stations s
+         LEFT JOIN operator_payment_accounts opa ON opa.id = s.payment_account_id
+         WHERE UPPER(s.id) = UPPER($1)
+         LIMIT 1;`,
+        [order.station_id]
+      );
+      if (stationGwRes.rows && stationGwRes.rows[0] && stationGwRes.rows[0].provider) {
+        gwProvider = stationGwRes.rows[0].provider;
+        gwMode = stationGwRes.rows[0].mode || 'sandbox';
+      } else {
+        const legacyGwRes = await query(
+          'SELECT provider, mode FROM station_payment_gateways WHERE UPPER(station_id) = UPPER($1) LIMIT 1',
+          [order.station_id]
+        );
+        if (legacyGwRes.rows && legacyGwRes.rows.length > 0 && legacyGwRes.rows[0].provider) {
+          gwProvider = legacyGwRes.rows[0].provider;
+          gwMode = legacyGwRes.rows[0].mode || 'sandbox';
+        }
+      }
+    } catch (gwLookupErr) {
+      // ignore fallback to default v5pay
+    }
+  }
+
   try {
     await query(
       `INSERT INTO payments (order_id, station_id, operator_id, amount, payment_method, payment_provider, reference_number, status, paid_at)
-       VALUES ($1, $2, $3, $4, $5, 'paymongo', $6, 'paid', CURRENT_TIMESTAMP)`,
-      [orderId, order.station_id || 'CMH-01', payOperatorId, payAmount, paymentMethod || 'gcash', payRef]
+       VALUES ($1, $2, $3, $4, $5, $6, $7, 'paid', CURRENT_TIMESTAMP)`,
+      [orderId, order.station_id || 'CMH-01', payOperatorId, payAmount, paymentMethod || 'qrph', gwProvider, payRef]
     );
   } catch (err) {
     console.warn('[OrderService] Warning inserting to payments table:', err.message);
@@ -358,17 +388,6 @@ export async function confirmOrderPayment(orderId, paymentMethod = 'qrph', refer
   // Non-blocking per-machine ePayment log entry
   if (order.station_id) {
     try {
-      let gwProvider = paymentMethod || 'gcash';
-      let gwMode = 'sandbox';
-      const gwRes = await query(
-        'SELECT provider, mode FROM station_payment_gateways WHERE UPPER(station_id) = UPPER($1) LIMIT 1',
-        [order.station_id]
-      );
-      if (gwRes.rows && gwRes.rows.length > 0) {
-        gwProvider = gwRes.rows[0].provider;
-        gwMode = gwRes.rows[0].mode;
-      }
-
       await recordStationPaymentLog({
         stationId: order.station_id,
         orderId: orderId,
@@ -378,7 +397,7 @@ export async function confirmOrderPayment(orderId, paymentMethod = 'qrph', refer
         status: 'success',
         httpStatus: 200,
         referenceId: payRef,
-        responseSummary: `Payment confirmed (${paymentMethod || 'gcash'}, PHP ${payAmount.toFixed(2)}).`,
+        responseSummary: `Payment confirmed (${paymentMethod || 'qrph'}, PHP ${payAmount.toFixed(2)}).`,
       });
     } catch (logErr) {
       console.warn('[OrderService] Non-blocking station_payment_logs warning:', logErr.message);

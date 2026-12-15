@@ -1,34 +1,79 @@
+import crypto from 'crypto';
 import { pool, query } from '../config/db.js';
+import { ENV } from '../config/env.js';
 import { ensureAdminTables } from './adminAuthService.js';
-import { recordAdminAuditLog } from './adminService.js';
+import { markCompartmentAvailable } from './lockerService.js';
 import { recordSystemLog } from './systemLogService.js';
 import { encryptSecret, decryptSecret, maskSecret } from '../utils/secretCrypto.js';
+import {
+  getV5PayBaseUrl,
+  signV5PayParams,
+  verifyV5PaySignature,
+} from '../utils/v5paySign.js';
 
 // ==============================================================================
 // EPAYMENT GATEWAY SERVICE: paymentGatewayService.js
-// Manages per-locker station ePayment gateway credentials, connection testing,
-// and live kiosk checkout creation (PayMongo / GCash / Maya).
+// Manages Operator-Level V5Pay merchant accounts (Level 1), live Direct QRPH
+// payment initiation, webhook verification, status querying, and settlement.
 // ==============================================================================
 
-const ALLOWED_PROVIDERS = ['paymongo', 'gcash', 'maya'];
+const ALLOWED_PROVIDERS = ['v5pay'];
 const ALLOWED_MODES = ['sandbox', 'live'];
+const ALLOWED_SIGN_TYPES = ['MD5', 'HMAC-SHA256'];
+const PAYIN_QUERY_THROTTLE_MS = 12000;
+const PAYIN_QUERY_CACHE_TTL_MS = 60 * 60 * 1000;
+const PAYIN_QUERY_MAX_CACHE_SIZE = 1000;
 
-function normalizeProvider(provider) {
+// In-memory throttle map preventing 3s kiosk polling from spamming V5Pay query API
+const lastPayinQueryByOrderNo = new Map();
+
+function pruneLastPayinQueryCache(nowMs) {
+  if (lastPayinQueryByOrderNo.size <= PAYIN_QUERY_MAX_CACHE_SIZE) {
+    return;
+  }
+  for (const [key, timestampMs] of lastPayinQueryByOrderNo.entries()) {
+    if (nowMs - timestampMs > PAYIN_QUERY_CACHE_TTL_MS) {
+      lastPayinQueryByOrderNo.delete(key);
+    }
+  }
+}
+
+function makeHttpError(message, statusCode = 400) {
+  const err = new Error(message);
+  err.statusCode = statusCode;
+  return err;
+}
+
+function normalizeProvider(provider = 'v5pay') {
   const clean = String(provider || '').trim().toLowerCase();
   if (!ALLOWED_PROVIDERS.includes(clean)) {
-    const err = new Error('Invalid ePayment provider. Supported providers: paymongo, gcash, maya.');
-    err.statusCode = 400;
-    throw err;
+    throw makeHttpError("Invalid ePayment provider. Supported provider: 'v5pay'.", 400);
   }
   return clean;
 }
 
-function normalizeMode(mode) {
+function normalizeMode(mode = 'sandbox') {
   const clean = String(mode || '').trim().toLowerCase();
   if (!ALLOWED_MODES.includes(clean)) {
-    const err = new Error("Invalid gateway mode. Must be 'sandbox' or 'live'.");
-    err.statusCode = 400;
-    throw err;
+    throw makeHttpError("Invalid gateway mode. Must be 'sandbox' or 'live'.", 400);
+  }
+  return clean;
+}
+
+function normalizeSignType(signType = 'MD5') {
+  const clean = String(signType || '').trim().toUpperCase();
+  if (!ALLOWED_SIGN_TYPES.includes(clean)) {
+    throw makeHttpError("Invalid signType. Must be 'MD5' or 'HMAC-SHA256'.", 400);
+  }
+  return clean;
+}
+
+function requireTrimmedField(value, fieldLabel) {
+  const clean = typeof value === 'string' || typeof value === 'number'
+    ? String(value).trim()
+    : '';
+  if (!clean) {
+    throw makeHttpError(`${fieldLabel} is required.`, 400);
   }
   return clean;
 }
@@ -44,407 +89,1389 @@ function maskEncryptedField(encryptedValue) {
   return { hasKey: true, masked: '••••' };
 }
 
-function buildStationPaymentRow(row) {
-  let providerName = 'paymongo';
-  if (row.provider) {
-    providerName = row.provider;
-  }
-
-  let gatewayMode = 'sandbox';
-  if (row.mode) {
-    gatewayMode = row.mode;
-  }
-
-  let publicKey = '';
-  if (row.public_key) {
-    publicKey = row.public_key;
-  }
-
+function formatOperatorPaymentAccount(row) {
   const secretInfo = maskEncryptedField(row.secret_key_encrypted);
-  const webhookInfo = maskEncryptedField(row.webhook_secret_encrypted);
-
-  let updatedAt = row.station_updated_at;
-  if (row.gateway_updated_at) {
-    updatedAt = row.gateway_updated_at;
-  }
-
   return {
-    stationId: row.station_id,
-    stationName: row.station_name,
-    stationAddress: row.station_address || '',
-    stationStatus: row.station_status,
-    bindingStatus: row.binding_status,
-    operatorId: row.operator_id ? Number(row.operator_id) : null,
-    operatorName: row.operator_name || null,
-    operatorEmail: row.operator_email || null,
-    operatorEpaymentEnabled: Boolean(row.operator_epayment_enabled),
-    hasGatewayConfig: Boolean(row.gateway_id),
-    provider: providerName,
-    mode: gatewayMode,
-    publicKey: publicKey,
+    id: Number(row.id),
+    operatorId: Number(row.operator_id),
+    provider: row.provider || 'v5pay',
+    mode: row.mode || 'sandbox',
+    merchantName: row.merchant_name,
+    merchantNo: row.merchant_no,
+    appKey: row.app_key,
+    signType: row.sign_type || 'MD5',
+    isEnabled: Boolean(row.is_enabled),
     hasSecretKey: secretInfo.hasKey,
     secretKeyMasked: secretInfo.masked,
-    hasWebhookSecret: webhookInfo.hasKey,
-    webhookSecretMasked: webhookInfo.masked,
-    isEnabled: Boolean(row.is_enabled),
-    paidCount: Number(row.paid_count),
-    paidRevenue: parseFloat(row.paid_revenue) || 0,
-    lastPaidAt: row.last_paid_at,
-    updatedAt: updatedAt,
+    linkedStationCount: Number(row.linked_station_count || 0),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
   };
 }
 
+function formatV5PayErrorMessage(code, httpStatus, rawMsg) {
+  const cleanCode = code !== null && code !== undefined ? String(code).trim() : '';
+  const detail = rawMsg ? ` (${rawMsg})` : '';
+
+  if (cleanCode === '1008') {
+    return `V5Pay signature verification failed (code 1008): verify Secret Key and Sign Type match your V5Pay merchant portal${detail}.`;
+  }
+  if (cleanCode === '1010') {
+    return `Server IP is not whitelisted in V5Pay merchant portal (code 1010): add your backend outbound IP in V5Pay settings${detail}.`;
+  }
+  if (cleanCode === '1011' || cleanCode === '1013') {
+    return `Invalid Merchant No or App Key in V5Pay (code ${cleanCode})${detail}.`;
+  }
+  if (cleanCode === '1012' || cleanCode === '1014') {
+    return `Payment product is not activated for this V5Pay merchant account (code ${cleanCode})${detail}.`;
+  }
+  if (cleanCode === '1038') {
+    return `Direct API routing is not enabled on V5Pay for QRPH_GCASH (code 1038). Contact your V5Pay business manager${detail}.`;
+  }
+  if (cleanCode) {
+    return `V5Pay returned error code ${cleanCode}${detail}.`;
+  }
+  if (httpStatus) {
+    return `V5Pay request failed with HTTP ${httpStatus}${detail}.`;
+  }
+  return rawMsg || 'V5Pay request failed.';
+}
+
+// ==============================================================================
+// LEVEL 1: OPERATOR V5PAY MERCHANT MANAGEMENT
+// ==============================================================================
+
 /**
- * Lists all locker stations with operator details, masked payment gateway config,
- * and paid transaction counts/revenue from the payments ledger.
+ * Lists all V5Pay merchant accounts belonging to the authenticated operator,
+ * including how many of the operator's locker stations are currently linked to each.
  */
-export async function listStationPaymentConfigs() {
+export async function listOperatorPaymentAccounts(operatorId) {
   await ensureAdminTables();
 
+  const opId = Number(operatorId);
+  if (!Number.isInteger(opId) || opId <= 0) {
+    throw makeHttpError('Valid operatorId is required.', 400);
+  }
+
   const sql = `
-    WITH payment_stats AS (
-      SELECT
-        UPPER(station_id) AS station_key,
-        COUNT(*)::INT AS paid_count,
-        COALESCE(SUM(amount), 0) AS paid_revenue,
-        MAX(paid_at) AS last_paid_at
-      FROM payments
-      WHERE status = 'paid'
-      GROUP BY UPPER(station_id)
-    )
     SELECT
-      s.id AS station_id,
-      s.name AS station_name,
-      s.address AS station_address,
-      s.status AS station_status,
-      s.binding_status,
-      s.operator_id,
-      s.updated_at AS station_updated_at,
-      op.name AS operator_name,
-      op.email AS operator_email,
-      COALESCE(ofs.epayment_enabled, FALSE) AS operator_epayment_enabled,
-      spg.id AS gateway_id,
-      spg.provider,
-      spg.mode,
-      spg.public_key,
-      spg.secret_key_encrypted,
-      spg.webhook_secret_encrypted,
-      COALESCE(spg.is_enabled, FALSE) AS is_enabled,
-      spg.updated_at AS gateway_updated_at,
-      COALESCE(ps.paid_count, 0)::INT AS paid_count,
-      COALESCE(ps.paid_revenue, 0) AS paid_revenue,
-      ps.last_paid_at
-    FROM locker_stations s
-    LEFT JOIN operators op ON op.id = s.operator_id
-    LEFT JOIN operator_feature_settings ofs ON ofs.operator_id = op.id
-    LEFT JOIN station_payment_gateways spg ON UPPER(spg.station_id) = UPPER(s.id)
-    LEFT JOIN payment_stats ps ON ps.station_key = UPPER(s.id)
-    ORDER BY s.updated_at DESC, s.id ASC;
+      opa.*,
+      COALESCE(ls_counts.linked_station_count, 0)::INT AS linked_station_count
+    FROM operator_payment_accounts opa
+    LEFT JOIN (
+      SELECT
+        payment_account_id,
+        COUNT(*)::INT AS linked_station_count
+      FROM locker_stations
+      WHERE operator_id = $1 AND payment_account_id IS NOT NULL
+      GROUP BY payment_account_id
+    ) ls_counts ON ls_counts.payment_account_id = opa.id
+    WHERE opa.operator_id = $1
+    ORDER BY opa.created_at DESC, opa.id DESC;
   `;
 
-  const result = await query(sql);
-  return result.rows.map(buildStationPaymentRow);
+  const result = await query(sql, [opId]);
+  return result.rows.map(formatOperatorPaymentAccount);
 }
 
 /**
- * Upserts per-locker ePayment credentials, updates operator_feature_settings.epayment_enabled,
- * and logs UPDATE_STATION_PAYMENT_GATEWAY to admin_audit_logs inside a transaction.
+ * Creates and stores a new encrypted V5Pay merchant account for an operator.
  */
-export async function upsertStationPaymentConfig({
-  stationId,
-  provider,
-  mode,
-  publicKey,
+export async function createOperatorPaymentAccount({
+  operatorId,
+  provider = 'v5pay',
+  mode = 'sandbox',
+  merchantName,
+  merchantNo,
+  appKey,
   secretKey,
-  webhookSecret,
-  isEnabled,
-  adminId,
-  ipAddress,
+  signType = 'MD5',
+  isEnabled = true,
 }) {
   await ensureAdminTables();
 
-  const rawStationId = String(stationId || '').trim();
-  if (!rawStationId) {
-    const err = new Error('Station ID is required.');
-    err.statusCode = 400;
-    throw err;
+  const opId = Number(operatorId);
+  if (!Number.isInteger(opId) || opId <= 0) {
+    throw makeHttpError('Valid operatorId is required.', 400);
   }
 
-  const cleanProvider = normalizeProvider(provider || 'paymongo');
-  const cleanMode = normalizeMode(mode || 'sandbox');
+  const cleanProvider = normalizeProvider(provider);
+  const cleanMode = normalizeMode(mode);
+  const cleanSignType = normalizeSignType(signType);
+  const cleanMerchantName = requireTrimmedField(merchantName, 'Merchant Name').slice(0, 150);
+  const cleanMerchantNo = requireTrimmedField(merchantNo, 'Merchant No').slice(0, 100);
+  const cleanAppKey = requireTrimmedField(appKey, 'App Key').slice(0, 255);
+  const cleanSecretKey = requireTrimmedField(secretKey, 'Secret Key');
   const cleanEnabled = Boolean(isEnabled);
 
-  let cleanPublicKey = null;
-  if (typeof publicKey === 'string' && publicKey.trim() !== '') {
-    cleanPublicKey = publicKey.trim().slice(0, 255);
+  const encryptedSecret = encryptSecret(cleanSecretKey);
+  if (!encryptedSecret) {
+    throw makeHttpError('Secret Key could not be encrypted.', 400);
   }
 
-  let newSecretEncrypted = null;
-  if (typeof secretKey === 'string' && secretKey.trim() !== '') {
-    newSecretEncrypted = encryptSecret(secretKey.trim());
+  const insertRes = await query(
+    `INSERT INTO operator_payment_accounts (
+       operator_id, provider, mode, merchant_name, merchant_no, app_key,
+       secret_key_encrypted, sign_type, is_enabled
+     )
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+     RETURNING *, 0::INT AS linked_station_count;`,
+    [
+      opId,
+      cleanProvider,
+      cleanMode,
+      cleanMerchantName,
+      cleanMerchantNo,
+      cleanAppKey,
+      encryptedSecret,
+      cleanSignType,
+      cleanEnabled,
+    ]
+  );
+
+  return formatOperatorPaymentAccount(insertRes.rows[0]);
+}
+
+/**
+ * Updates an operator's V5Pay merchant account (supports partial updates).
+ * Omitting or sending an empty secretKey preserves the existing encrypted key.
+ */
+export async function updateOperatorPaymentAccount({
+  accountId,
+  operatorId,
+  mode,
+  merchantName,
+  merchantNo,
+  appKey,
+  secretKey,
+  signType,
+  isEnabled,
+}) {
+  await ensureAdminTables();
+
+  const opId = Number(operatorId);
+  const accId = Number(accountId);
+  if (!Number.isInteger(opId) || opId <= 0 || !Number.isInteger(accId) || accId <= 0) {
+    throw makeHttpError('Valid merchant account ID is required.', 400);
   }
 
-  let newWebhookEncrypted = null;
-  if (typeof webhookSecret === 'string' && webhookSecret.trim() !== '') {
-    newWebhookEncrypted = encryptSecret(webhookSecret.trim());
+  const existingRes = await query(
+    'SELECT * FROM operator_payment_accounts WHERE id = $1 AND operator_id = $2 LIMIT 1;',
+    [accId, opId]
+  );
+  if (existingRes.rows.length === 0) {
+    throw makeHttpError('V5Pay merchant account not found.', 404);
+  }
+  const existing = existingRes.rows[0];
+
+  const nextMode = mode !== undefined ? normalizeMode(mode) : existing.mode;
+  const nextSignType = signType !== undefined ? normalizeSignType(signType) : existing.sign_type;
+  const nextMerchantName =
+    merchantName !== undefined
+      ? requireTrimmedField(merchantName, 'Merchant Name').slice(0, 150)
+      : existing.merchant_name;
+  const nextMerchantNo =
+    merchantNo !== undefined
+      ? requireTrimmedField(merchantNo, 'Merchant No').slice(0, 100)
+      : existing.merchant_no;
+  const nextAppKey =
+    appKey !== undefined
+      ? requireTrimmedField(appKey, 'App Key').slice(0, 255)
+      : existing.app_key;
+  const nextEnabled = isEnabled !== undefined ? Boolean(isEnabled) : Boolean(existing.is_enabled);
+
+  let nextSecretEncrypted = existing.secret_key_encrypted;
+  if (secretKey !== undefined && secretKey !== null && String(secretKey).trim() !== '') {
+    nextSecretEncrypted = encryptSecret(String(secretKey).trim());
   }
 
-  let canonicalStationId = rawStationId;
+  const updateRes = await query(
+    `UPDATE operator_payment_accounts
+     SET
+       mode = $1,
+       merchant_name = $2,
+       merchant_no = $3,
+       app_key = $4,
+       secret_key_encrypted = $5,
+       sign_type = $6,
+       is_enabled = $7,
+       updated_at = CURRENT_TIMESTAMP
+     WHERE id = $8 AND operator_id = $9
+     RETURNING *,
+       (SELECT COUNT(*)::INT
+        FROM locker_stations ls
+        WHERE ls.operator_id = $9 AND ls.payment_account_id = $8) AS linked_station_count;`,
+    [
+      nextMode,
+      nextMerchantName,
+      nextMerchantNo,
+      nextAppKey,
+      nextSecretEncrypted,
+      nextSignType,
+      nextEnabled,
+      accId,
+      opId,
+    ]
+  );
+
+  return formatOperatorPaymentAccount(updateRes.rows[0]);
+}
+
+/**
+ * Deletes an operator's V5Pay merchant account inside a transaction after
+ * detaching and disabling any linked locker stations owned by that operator.
+ */
+export async function deleteOperatorPaymentAccount({ accountId, operatorId }) {
+  await ensureAdminTables();
+
+  const opId = Number(operatorId);
+  const accId = Number(accountId);
+  if (!Number.isInteger(opId) || opId <= 0 || !Number.isInteger(accId) || accId <= 0) {
+    throw makeHttpError('Valid merchant account ID is required.', 400);
+  }
 
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
 
-    const stationRes = await client.query(
-      'SELECT id, name, operator_id FROM locker_stations WHERE UPPER(id) = UPPER($1) LIMIT 1',
-      [rawStationId]
+    const existingRes = await client.query(
+      'SELECT id FROM operator_payment_accounts WHERE id = $1 AND operator_id = $2 LIMIT 1;',
+      [accId, opId]
     );
-    if (stationRes.rows.length === 0) {
-      const err = new Error(`Locker station ${rawStationId} not found.`);
-      err.statusCode = 404;
-      throw err;
+    if (existingRes.rows.length === 0) {
+      throw makeHttpError('V5Pay merchant account not found.', 404);
     }
 
-    const stationRow = stationRes.rows[0];
-    canonicalStationId = stationRow.id;
-
-    const existingGwRes = await client.query(
-      `SELECT id, secret_key_encrypted, webhook_secret_encrypted
-       FROM station_payment_gateways
-       WHERE UPPER(station_id) = UPPER($1)
-       LIMIT 1`,
-      [canonicalStationId]
+    const detachRes = await client.query(
+      `UPDATE locker_stations
+       SET payment_account_id = NULL,
+           epayment_enabled = FALSE,
+           updated_at = CURRENT_TIMESTAMP
+       WHERE payment_account_id = $1 AND operator_id = $2;`,
+      [accId, opId]
     );
-
-    let existingSecretEncrypted = null;
-    let existingWebhookEncrypted = null;
-    if (existingGwRes.rows.length > 0) {
-      existingSecretEncrypted = existingGwRes.rows[0].secret_key_encrypted;
-      existingWebhookEncrypted = existingGwRes.rows[0].webhook_secret_encrypted;
-    }
-
-    let finalSecretEncrypted = existingSecretEncrypted;
-    if (newSecretEncrypted) {
-      finalSecretEncrypted = newSecretEncrypted;
-    }
-
-    let finalWebhookEncrypted = existingWebhookEncrypted;
-    if (newWebhookEncrypted) {
-      finalWebhookEncrypted = newWebhookEncrypted;
-    }
-
-    if (cleanEnabled && !finalSecretEncrypted) {
-      const err = new Error('A gateway secret key is required before enabling ePayment on this locker.');
-      err.statusCode = 400;
-      throw err;
-    }
 
     await client.query(
-      `INSERT INTO station_payment_gateways (
-         station_id, provider, mode, public_key, secret_key_encrypted, webhook_secret_encrypted,
-         is_enabled, configured_by_admin_id, updated_at
-       )
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, CURRENT_TIMESTAMP)
-       ON CONFLICT (station_id) DO UPDATE SET
-         provider = EXCLUDED.provider,
-         mode = EXCLUDED.mode,
-         public_key = EXCLUDED.public_key,
-         secret_key_encrypted = EXCLUDED.secret_key_encrypted,
-         webhook_secret_encrypted = EXCLUDED.webhook_secret_encrypted,
-         is_enabled = EXCLUDED.is_enabled,
-         configured_by_admin_id = EXCLUDED.configured_by_admin_id,
-         updated_at = CURRENT_TIMESTAMP`,
-      [
-        canonicalStationId,
-        cleanProvider,
-        cleanMode,
-        cleanPublicKey,
-        finalSecretEncrypted,
-        finalWebhookEncrypted,
-        cleanEnabled,
-        adminId ? Number(adminId) : null,
-      ]
-    );
-
-    if (stationRow.operator_id) {
-      const opEnabledCountRes = await client.query(
-        `SELECT COUNT(*)::INT AS enabled_count
-         FROM station_payment_gateways spg
-         INNER JOIN locker_stations ls ON UPPER(ls.id) = UPPER(spg.station_id)
-         WHERE ls.operator_id = $1 AND spg.is_enabled = TRUE`,
-        [stationRow.operator_id]
-      );
-      const hasAnyEnabled = Number(opEnabledCountRes.rows[0].enabled_count) > 0;
-
-      await client.query(
-        `INSERT INTO operator_feature_settings (operator_id, epayment_enabled, updated_by_admin_id, updated_at)
-         VALUES ($1, $2, $3, CURRENT_TIMESTAMP)
-         ON CONFLICT (operator_id) DO UPDATE SET
-           epayment_enabled = EXCLUDED.epayment_enabled,
-           updated_by_admin_id = EXCLUDED.updated_by_admin_id,
-           updated_at = CURRENT_TIMESTAMP`,
-        [stationRow.operator_id, hasAnyEnabled, adminId ? Number(adminId) : null]
-      );
-    }
-
-    await client.query(
-      `INSERT INTO admin_audit_logs (super_admin_id, action, target_type, target_id, details, ip_address)
-       VALUES ($1, 'UPDATE_STATION_PAYMENT_GATEWAY', 'station', $2, $3::jsonb, $4)`,
-      [
-        adminId ? Number(adminId) : null,
-        canonicalStationId,
-        JSON.stringify({
-          provider: cleanProvider,
-          mode: cleanMode,
-          isEnabled: cleanEnabled,
-          hasPublicKey: Boolean(cleanPublicKey),
-          secretKeyUpdated: Boolean(newSecretEncrypted),
-          webhookSecretUpdated: Boolean(newWebhookEncrypted),
-        }),
-        ipAddress ? String(ipAddress).slice(0, 64) : null,
-      ]
+      'DELETE FROM operator_payment_accounts WHERE id = $1 AND operator_id = $2;',
+      [accId, opId]
     );
 
     await client.query('COMMIT');
+
+    return {
+      deleted: true,
+      id: accId,
+      detachedStations: Number(detachRes.rowCount || 0),
+    };
   } catch (err) {
     await client.query('ROLLBACK');
     throw err;
   } finally {
     client.release();
   }
-
-  const allStations = await listStationPaymentConfigs();
-  const updated = allStations.find(function (item) {
-    return item.stationId.toUpperCase() === canonicalStationId.toUpperCase();
-  });
-  return updated || null;
 }
 
 /**
- * Verifies the saved gateway credentials for a locker station safely.
+ * Live-tests a bound V5Pay merchant account against V5Pay's productTypes endpoint.
+ * Never logs or returns secretKey or the generated signature.
  */
-export async function testStationPaymentConnection({ stationId, adminId, ipAddress }) {
+export async function testOperatorPaymentAccountConnection({ accountId, operatorId }) {
+  await ensureAdminTables();
+
+  const opId = Number(operatorId);
+  const accId = Number(accountId);
+  if (!Number.isInteger(opId) || opId <= 0 || !Number.isInteger(accId) || accId <= 0) {
+    throw makeHttpError('Valid merchant account ID is required.', 400);
+  }
+
+  const res = await query(
+    'SELECT * FROM operator_payment_accounts WHERE id = $1 AND operator_id = $2 LIMIT 1;',
+    [accId, opId]
+  );
+  if (res.rows.length === 0) {
+    throw makeHttpError('V5Pay merchant account not found.', 404);
+  }
+
+  const account = res.rows[0];
+  const secretKey = decryptSecret(account.secret_key_encrypted);
+  if (!secretKey) {
+    throw makeHttpError('No saved secret key found for this merchant account.', 400);
+  }
+
+  const mode = account.mode || 'sandbox';
+  const signType = account.sign_type || 'MD5';
+  const nonce = String(Date.now());
+  const params = {
+    merchantNo: String(account.merchant_no).trim(),
+    appKey: String(account.app_key).trim(),
+    sysCountryCode: 'PH',
+    currency: 'PHP',
+    nonce,
+  };
+
+  const sign = signV5PayParams(params, secretKey, signType);
+  const queryParams = new URLSearchParams({ ...params, sign });
+  const endpointUrl = `${getV5PayBaseUrl(mode)}/cgi/payment/v1/productTypes?${queryParams.toString()}`;
+
+  try {
+    const apiRes = await fetch(endpointUrl, {
+      method: 'GET',
+      headers: { Accept: 'application/json' },
+      signal: AbortSignal.timeout(10000),
+    });
+
+    const json = await apiRes.json().catch(() => ({}));
+    const respCode = json && json.code !== undefined && json.code !== null ? String(json.code) : null;
+
+    if (apiRes.ok && respCode === '1000') {
+      const sigValid = verifyV5PaySignature(json, secretKey, signType, ['payinList', 'payoutList']);
+      if (!sigValid) {
+        return {
+          connected: false,
+          code: '1000',
+          httpStatus: apiRes.status,
+          message: 'V5Pay response signature verification failed. Please verify your Secret Key and Sign Type.',
+        };
+      }
+
+      const payinProducts = Array.isArray(json.payinList) ? json.payinList : [];
+      const hasQrphGcash = payinProducts.some((item) => {
+        if (typeof item === 'string') {
+          return item.trim().toUpperCase() === 'QRPH_GCASH';
+        }
+        if (item && typeof item === 'object') {
+          const codeOrType = item.productType || item.code || item.payProduct || '';
+          return String(codeOrType).trim().toUpperCase() === 'QRPH_GCASH';
+        }
+        return false;
+      });
+
+      return {
+        connected: true,
+        code: '1000',
+        message: json.msg || `V5Pay connection verified (${mode} mode).`,
+        payinProducts,
+        hasQrphGcash,
+      };
+    }
+
+    return {
+      connected: false,
+      code: respCode,
+      httpStatus: apiRes.status,
+      message: formatV5PayErrorMessage(respCode, apiRes.status, json && (json.msg || json.message)),
+    };
+  } catch (netErr) {
+    return {
+      connected: false,
+      code: null,
+      httpStatus: 0,
+      message: `Unable to reach V5Pay API: ${netErr.message}`,
+    };
+  }
+}
+
+// ==============================================================================
+// V5PAY DIRECT QRPH ENGINE, WEBHOOKS & STATUS QUERY (PHASE 3)
+// ==============================================================================
+
+/**
+ * Normalizes a Philippine mobile number into V5Pay's 11-digit 09XXXXXXXXX format.
+ * Returns null if the number is missing or invalid.
+ */
+export function normalizePhMobileForV5Pay(rawPhone) {
+  if (rawPhone === null || rawPhone === undefined) {
+    return null;
+  }
+
+  let cleaned = String(rawPhone).trim().replace(/[\s\-()]/g, '');
+  if (!cleaned) {
+    return null;
+  }
+
+  if (cleaned.startsWith('+63')) {
+    cleaned = '0' + cleaned.slice(3);
+  } else if (cleaned.startsWith('63') && cleaned.length === 12) {
+    cleaned = '0' + cleaned.slice(2);
+  } else if (cleaned.length === 10 && cleaned.startsWith('9')) {
+    cleaned = '0' + cleaned;
+  }
+
+  if (/^09\d{9}$/.test(cleaned)) {
+    return cleaned;
+  }
+  return null;
+}
+
+/**
+ * Generates a unique alphanumeric merchant orderNo (1-45 chars) for V5Pay.
+ */
+export function generateV5PayOrderNo() {
+  return `PAY${Date.now()}${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
+}
+
+/**
+ * Looks up a locker station's ePayment configuration and its active bound
+ * operator V5Pay merchant account. Returns null account when missing or disabled.
+ */
+export async function getActiveStationV5PayAccount(stationId) {
   await ensureAdminTables();
 
   const rawStationId = String(stationId || '').trim();
   if (!rawStationId) {
-    const err = new Error('Station ID is required.');
-    err.statusCode = 400;
-    throw err;
+    return { stationId: '', epaymentEnabled: false, account: null };
   }
 
   const res = await query(
     `SELECT
        s.id AS station_id,
-       spg.provider,
-       spg.mode,
-       spg.public_key,
-       spg.secret_key_encrypted
+       s.operator_id AS station_operator_id,
+       s.epayment_enabled,
+       opa.id AS account_id,
+       opa.operator_id AS account_operator_id,
+       opa.provider,
+       opa.mode,
+       opa.merchant_name,
+       opa.merchant_no,
+       opa.app_key,
+       opa.secret_key_encrypted,
+       opa.sign_type,
+       opa.is_enabled AS account_enabled
      FROM locker_stations s
-     LEFT JOIN station_payment_gateways spg ON UPPER(spg.station_id) = UPPER(s.id)
+     LEFT JOIN operator_payment_accounts opa ON opa.id = s.payment_account_id
      WHERE UPPER(s.id) = UPPER($1)
-     LIMIT 1`,
+     LIMIT 1;`,
     [rawStationId]
   );
 
   if (res.rows.length === 0) {
-    const err = new Error(`Locker station ${rawStationId} not found.`);
-    err.statusCode = 404;
-    throw err;
+    return { stationId: rawStationId.toUpperCase(), epaymentEnabled: false, account: null };
   }
 
   const row = res.rows[0];
-  const decryptedSecret = decryptSecret(row.secret_key_encrypted);
-  if (!decryptedSecret) {
-    const err = new Error('No saved secret key found for this locker. Configure and save credentials first.');
-    err.statusCode = 400;
-    throw err;
-  }
+  const epaymentEnabled = Boolean(row.epayment_enabled);
+  const ownsAccount =
+    row.station_operator_id !== null &&
+    row.account_operator_id !== null &&
+    Number(row.station_operator_id) === Number(row.account_operator_id);
 
-  const provider = row.provider || 'paymongo';
-  const mode = row.mode || 'sandbox';
-
-  let connected = false;
-  let statusCode = 0;
-  let message = '';
-
-  if (provider === 'paymongo') {
-    const basicAuth = Buffer.from(decryptedSecret + ':').toString('base64');
-    try {
-      const apiRes = await fetch('https://api.paymongo.com/v1/webhooks', {
-        method: 'GET',
-        headers: {
-          Authorization: 'Basic ' + basicAuth,
-          Accept: 'application/json',
-        },
-        signal: AbortSignal.timeout(10000),
-      });
-      statusCode = apiRes.status;
-      if (apiRes.ok) {
-        connected = true;
-        message = `PayMongo API connection verified (${mode} mode, HTTP ${apiRes.status}).`;
-      } else {
-        connected = false;
-        message = `PayMongo rejected the saved secret key (HTTP ${apiRes.status}).`;
-      }
-    } catch (netErr) {
-      connected = false;
-      statusCode = 0;
-      message = 'Unable to reach PayMongo API: ' + netErr.message;
-    }
-  } else if (provider === 'gcash' || provider === 'maya') {
-    if (decryptedSecret.length >= 8) {
-      connected = true;
-      statusCode = 200;
-      message = `${provider.toUpperCase()} merchant secret structure validated (${mode} mode). Direct live API probing requires merchant gateway endpoint configuration.`;
-    } else {
-      connected = false;
-      statusCode = 400;
-      message = `${provider.toUpperCase()} secret key appears too short.`;
-    }
-  } else {
-    connected = false;
-    statusCode = 400;
-    message = 'Unsupported payment provider: ' + provider;
-  }
-
-  await recordAdminAuditLog({
-    superAdminId: adminId,
-    action: 'TEST_STATION_PAYMENT_GATEWAY',
-    targetType: 'station',
-    targetId: row.station_id,
-    details: {
-      provider: provider,
-      mode: mode,
-      connected: connected,
-      statusCode: statusCode,
-    },
-    ipAddress: ipAddress,
-  });
-
-  let logStatus = 'failed';
-  if (connected) {
-    logStatus = 'success';
-  }
-  await recordStationPaymentLog({
-    stationId: row.station_id,
-    provider: provider,
-    mode: mode,
-    eventType: 'test_connection',
-    status: logStatus,
-    httpStatus: statusCode || null,
-    responseSummary: message,
-  });
+  const account =
+    row.account_id && row.account_enabled === true && ownsAccount
+      ? {
+          id: Number(row.account_id),
+          operatorId: Number(row.account_operator_id),
+          provider: row.provider || 'v5pay',
+          mode: row.mode || 'sandbox',
+          merchantName: row.merchant_name,
+          merchantNo: row.merchant_no,
+          appKey: row.app_key,
+          secretKeyEncrypted: row.secret_key_encrypted,
+          signType: row.sign_type || 'MD5',
+        }
+      : null;
 
   return {
     stationId: row.station_id,
-    provider: provider,
-    mode: mode,
-    connected: connected,
-    statusCode: statusCode,
-    message: message,
+    epaymentEnabled,
+    account,
   };
 }
+
+function parseV5PayExpiresAt(rawExpiresAt) {
+  if (rawExpiresAt === null || rawExpiresAt === undefined || rawExpiresAt === '') {
+    return null;
+  }
+  const num = Number(rawExpiresAt);
+  if (Number.isFinite(num) && num > 0) {
+    const ms = num < 1e12 ? num * 1000 : num;
+    const d = new Date(ms);
+    if (!Number.isNaN(d.getTime())) {
+      return d;
+    }
+  }
+  const parsed = Date.parse(String(rawExpiresAt));
+  if (!Number.isNaN(parsed)) {
+    return new Date(parsed);
+  }
+  return null;
+}
+
+function parseReferenceInfo(rawReferenceInfo) {
+  if (!rawReferenceInfo) {
+    return {};
+  }
+  if (typeof rawReferenceInfo === 'object') {
+    return rawReferenceInfo;
+  }
+  if (typeof rawReferenceInfo === 'string') {
+    try {
+      const parsed = JSON.parse(rawReferenceInfo);
+      return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch {
+      return {};
+    }
+  }
+  return {};
+}
+
+/**
+ * Initiates or reuses a live V5Pay Direct QRPH payment code for a customer's pickup order.
+ */
+export async function initV5PayDirectQrForOrder(orderId, { forceRefresh = false } = {}) {
+  await ensureAdminTables();
+
+  const cleanOrderId = String(orderId || '').trim();
+  if (!cleanOrderId) {
+    throw makeHttpError('Order ID is required.', 400);
+  }
+
+  const orderRes = await query(
+    `SELECT
+       o.id,
+       o.station_id,
+       o.operator_id,
+       o.amount,
+       o.is_paid,
+       o.status,
+       o.pickup_box_number,
+       o.compartment_number,
+       c.phone AS customer_phone,
+       s.operator_id AS station_operator_id
+     FROM orders o
+     LEFT JOIN customers c ON c.id = o.customer_id
+     LEFT JOIN locker_stations s ON UPPER(s.id) = UPPER(o.station_id)
+     WHERE o.id = $1
+     LIMIT 1;`,
+    [cleanOrderId]
+  );
+
+  if (orderRes.rows.length === 0) {
+    throw makeHttpError(`Order ${cleanOrderId} not found.`, 404);
+  }
+
+  const order = orderRes.rows[0];
+  if (Boolean(order.is_paid)) {
+    return {
+      alreadyPaid: true,
+      isPaid: true,
+      epaymentEnabled: true,
+    };
+  }
+
+  const { stationId: canonicalStationId, epaymentEnabled, account } =
+    await getActiveStationV5PayAccount(order.station_id);
+
+  if (!epaymentEnabled) {
+    return {
+      epaymentEnabled: false,
+      isPaid: false,
+      qrCode: null,
+      qrCodeUrl: null,
+    };
+  }
+
+  if (!account) {
+    const errMsg = 'Locker ePayment is enabled, but its V5Pay merchant account is disabled or missing.';
+    await recordStationPaymentLog({
+      stationId: canonicalStationId || order.station_id,
+      orderId: order.id,
+      provider: 'v5pay',
+      mode: 'sandbox',
+      eventType: 'create_qr',
+      status: 'failed',
+      responseSummary: errMsg,
+    });
+    return {
+      epaymentEnabled: true,
+      isPaid: false,
+      error: errMsg,
+    };
+  }
+
+  const parsedAmount = Number(order.amount);
+  if (!Number.isFinite(parsedAmount) || parsedAmount <= 0) {
+    const errMsg = 'Order amount is missing or invalid for ePayment.';
+    await recordStationPaymentLog({
+      stationId: canonicalStationId,
+      orderId: order.id,
+      provider: 'v5pay',
+      mode: account.mode,
+      eventType: 'create_qr',
+      status: 'failed',
+      responseSummary: errMsg,
+    });
+    return {
+      epaymentEnabled: true,
+      isPaid: false,
+      error: errMsg,
+    };
+  }
+  const amountStr = parsedAmount.toFixed(2);
+
+  if (!forceRefresh) {
+    const existingAttemptRes = await query(
+      `SELECT *
+       FROM payment_attempts
+       WHERE order_id = $1
+         AND status IN ('waiting', 'processing')
+         AND amount = $2
+         AND (expires_at IS NULL OR expires_at > NOW() + INTERVAL '30 seconds')
+       ORDER BY created_at DESC, id DESC
+       LIMIT 1;`,
+      [order.id, amountStr]
+    );
+
+    if (existingAttemptRes.rows.length > 0) {
+      const existing = existingAttemptRes.rows[0];
+      if (existing.qr_code || existing.qr_code_url) {
+        return {
+          epaymentEnabled: true,
+          isPaid: false,
+          paymentProvider: existing.provider || 'v5pay',
+          gatewayMode: existing.mode || account.mode,
+          merchantOrderNo: existing.merchant_order_no,
+          transId: existing.provider_trans_id || null,
+          amount: Number(existing.amount),
+          qrCode: existing.qr_code || null,
+          qrCodeUrl: existing.qr_code_url || null,
+          deepLink: existing.deep_link || null,
+          expiresAt: existing.expires_at ? new Date(existing.expires_at).toISOString() : null,
+        };
+      }
+    }
+  }
+
+  const normalizedMobile = normalizePhMobileForV5Pay(order.customer_phone);
+  if (!normalizedMobile) {
+    const errMsg = 'Valid 11-digit Philippine mobile number (09XXXXXXXXX) is required on the customer record for QRPH payment.';
+    await recordStationPaymentLog({
+      stationId: canonicalStationId,
+      orderId: order.id,
+      provider: 'v5pay',
+      mode: account.mode,
+      eventType: 'create_qr',
+      status: 'failed',
+      responseSummary: errMsg,
+    });
+    return {
+      epaymentEnabled: true,
+      isPaid: false,
+      error: errMsg,
+    };
+  }
+
+  const secretKey = decryptSecret(account.secretKeyEncrypted);
+  if (!secretKey) {
+    const errMsg = 'Saved V5Pay secret key could not be decrypted.';
+    await recordStationPaymentLog({
+      stationId: canonicalStationId,
+      orderId: order.id,
+      provider: 'v5pay',
+      mode: account.mode,
+      eventType: 'create_qr',
+      status: 'failed',
+      responseSummary: errMsg,
+    });
+    return {
+      epaymentEnabled: true,
+      isPaid: false,
+      error: errMsg,
+    };
+  }
+
+  const merchantOrderNo = generateV5PayOrderNo();
+  const payload = {
+    merchantNo: String(account.merchantNo).trim(),
+    appKey: String(account.appKey).trim(),
+    sysCountryCode: 'PH',
+    currency: 'PHP',
+    orderNo: merchantOrderNo,
+    amount: amountStr,
+    productType: 'QRPH_GCASH',
+    mobile: normalizedMobile,
+    tradeSummary: `Smart Locker Order ${order.id}`.slice(0, 100),
+    merchantParam: String(order.id),
+  };
+
+  if (ENV.publicApiBaseUrl) {
+    payload.callbackUrl = `${ENV.publicApiBaseUrl}/api/webhooks/v5pay`;
+  }
+
+  const sign = signV5PayParams(payload, secretKey, account.signType);
+  const requestBody = { ...payload, sign };
+  const endpointUrl = `${getV5PayBaseUrl(account.mode)}/cgi/payment/v2/payin/direct`;
+  const effectiveOperatorId = order.operator_id || order.station_operator_id || account.operatorId || null;
+
+  try {
+    const apiRes = await fetch(endpointUrl, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify(requestBody),
+      signal: AbortSignal.timeout(15000),
+    });
+
+    const json = await apiRes.json().catch(() => ({}));
+    const respCode = json && json.code !== undefined && json.code !== null ? String(json.code) : null;
+
+    if (apiRes.ok && respCode === '1000') {
+      if (json.sign && !verifyV5PaySignature(json, secretKey, account.signType)) {
+        const errMsg = 'V5Pay Direct Payin response signature verification failed.';
+        await recordStationPaymentLog({
+          stationId: canonicalStationId,
+          orderId: order.id,
+          provider: 'v5pay',
+          mode: account.mode,
+          eventType: 'create_qr',
+          status: 'failed',
+          httpStatus: apiRes.status,
+          referenceId: merchantOrderNo,
+          responseSummary: errMsg,
+        });
+        return {
+          epaymentEnabled: true,
+          isPaid: false,
+          error: errMsg,
+        };
+      }
+
+      const refInfo = parseReferenceInfo(json.referenceInfo);
+      const qrCode = refInfo.qrCode ? String(refInfo.qrCode) : null;
+      const qrCodeUrl = refInfo.qrCodeUrl ? String(refInfo.qrCodeUrl) : null;
+      const deepLink = refInfo.deepLink ? String(refInfo.deepLink) : null;
+      const expiresAtDate = parseV5PayExpiresAt(refInfo.expiresAt);
+      const transId = json.transId ? String(json.transId) : null;
+
+      await query(
+        `INSERT INTO payment_attempts (
+           order_id, station_id, operator_id, payment_account_id, provider, mode,
+           product_type, merchant_order_no, provider_trans_id, amount, currency,
+           status, qr_code, qr_code_url, deep_link, expires_at, raw_response_summary
+         )
+         VALUES ($1, $2, $3, $4, 'v5pay', $5, 'QRPH_GCASH', $6, $7, $8, 'PHP', 'waiting', $9, $10, $11, $12, $13);`,
+        [
+          order.id,
+          canonicalStationId,
+          effectiveOperatorId,
+          account.id,
+          account.mode,
+          merchantOrderNo,
+          transId,
+          amountStr,
+          qrCode,
+          qrCodeUrl,
+          deepLink,
+          expiresAtDate,
+          `code=1000 msg=${json.msg || 'success'}`.slice(0, 500),
+        ]
+      );
+
+      await recordStationPaymentLog({
+        stationId: canonicalStationId,
+        orderId: order.id,
+        provider: 'v5pay',
+        mode: account.mode,
+        eventType: 'create_qr',
+        status: 'success',
+        httpStatus: apiRes.status,
+        referenceId: transId || merchantOrderNo,
+        responseSummary: `V5Pay QRPH created (PHP ${amountStr}, orderNo ${merchantOrderNo}).`,
+      });
+
+      return {
+        epaymentEnabled: true,
+        isPaid: false,
+        paymentProvider: 'v5pay',
+        gatewayMode: account.mode,
+        merchantOrderNo,
+        transId,
+        amount: Number(amountStr),
+        qrCode,
+        qrCodeUrl,
+        deepLink,
+        expiresAt: expiresAtDate ? expiresAtDate.toISOString() : null,
+      };
+    }
+
+    if (respCode === '9999') {
+      const pendingSummary = formatV5PayErrorMessage(respCode, apiRes.status, json && (json.msg || json.message));
+      await query(
+        `INSERT INTO payment_attempts (
+           order_id, station_id, operator_id, payment_account_id, provider, mode,
+           product_type, merchant_order_no, amount, currency, status, raw_response_summary
+         )
+         VALUES ($1, $2, $3, $4, 'v5pay', $5, 'QRPH_GCASH', $6, $7, 'PHP', 'processing', $8);`,
+        [
+          order.id,
+          canonicalStationId,
+          effectiveOperatorId,
+          account.id,
+          account.mode,
+          merchantOrderNo,
+          amountStr,
+          pendingSummary.slice(0, 500),
+        ]
+      );
+      await recordStationPaymentLog({
+        stationId: canonicalStationId,
+        orderId: order.id,
+        provider: 'v5pay',
+        mode: account.mode,
+        eventType: 'create_qr',
+        status: 'failed',
+        httpStatus: apiRes.status,
+        referenceId: merchantOrderNo,
+        responseSummary: pendingSummary,
+      });
+      return {
+        epaymentEnabled: true,
+        isPaid: false,
+        merchantOrderNo,
+        processing: true,
+        error: pendingSummary,
+      };
+    }
+
+    const errSummary = formatV5PayErrorMessage(respCode, apiRes.status, json && (json.msg || json.message));
+    await recordStationPaymentLog({
+      stationId: canonicalStationId,
+      orderId: order.id,
+      provider: 'v5pay',
+      mode: account.mode,
+      eventType: 'create_qr',
+      status: 'failed',
+      httpStatus: apiRes.status,
+      referenceId: merchantOrderNo,
+      responseSummary: errSummary,
+    });
+    return {
+      epaymentEnabled: true,
+      isPaid: false,
+      error: errSummary,
+    };
+  } catch (netErr) {
+    const timeoutSummary = `V5Pay Direct Payin request interrupted (${netErr.message}); marked processing pending query check.`;
+    await query(
+      `INSERT INTO payment_attempts (
+         order_id, station_id, operator_id, payment_account_id, provider, mode,
+         product_type, merchant_order_no, amount, currency, status, raw_response_summary
+       )
+       VALUES ($1, $2, $3, $4, 'v5pay', $5, 'QRPH_GCASH', $6, $7, 'PHP', 'processing', $8);`,
+      [
+        order.id,
+        canonicalStationId,
+        effectiveOperatorId,
+        account.id,
+        account.mode,
+        merchantOrderNo,
+        amountStr,
+        timeoutSummary.slice(0, 500),
+      ]
+    ).catch((dbErr) => {
+      console.warn('[PaymentGatewayService] Failed recording processing attempt on network timeout:', dbErr.message);
+    });
+
+    await recordStationPaymentLog({
+      stationId: canonicalStationId,
+      orderId: order.id,
+      provider: 'v5pay',
+      mode: account.mode,
+      eventType: 'create_qr',
+      status: 'failed',
+      referenceId: merchantOrderNo,
+      responseSummary: timeoutSummary,
+    });
+
+    return {
+      epaymentEnabled: true,
+      isPaid: false,
+      merchantOrderNo,
+      processing: true,
+      error: `Unable to confirm V5Pay QR creation immediately: ${netErr.message}`,
+    };
+  }
+}
+
+/**
+ * Idempotently settles a verified paid V5Pay order inside a PostgreSQL transaction:
+ * updates payment_attempts, orders, inserts a finalized payments ledger row,
+ * and releases the pickup locker compartment after commit.
+ */
+export async function finalizeV5PayOrderPayment({
+  merchantOrderNo,
+  providerTransId = null,
+  paidAmount,
+  currency = 'PHP',
+  rawSummary = '',
+}) {
+  await ensureAdminTables();
+
+  const cleanOrderNo = String(merchantOrderNo || '').trim();
+  if (!cleanOrderNo) {
+    throw makeHttpError('merchantOrderNo is required to finalize payment.', 400);
+  }
+
+  const cleanCurrency = String(currency || 'PHP').trim().toUpperCase();
+  const cleanTransId = providerTransId ? String(providerTransId).trim() : null;
+  const cleanSummary = rawSummary ? String(rawSummary).slice(0, 500) : null;
+
+  let stationIdForLog = null;
+  let orderIdForLog = null;
+  let modeForLog = 'sandbox';
+  let pickupBoxToRelease = null;
+  let finalPayRef = cleanTransId || cleanOrderNo;
+  let settledAmount = 0;
+  let wasAlreadyPaid = false;
+
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+
+    const attemptRes = await client.query(
+      'SELECT * FROM payment_attempts WHERE merchant_order_no = $1 FOR UPDATE;',
+      [cleanOrderNo]
+    );
+    if (attemptRes.rows.length === 0) {
+      await client.query('ROLLBACK');
+      throw makeHttpError(`Payment attempt ${cleanOrderNo} not found.`, 404);
+    }
+    const attempt = attemptRes.rows[0];
+    stationIdForLog = attempt.station_id;
+    orderIdForLog = attempt.order_id;
+    modeForLog = attempt.mode || 'sandbox';
+    settledAmount = Number(attempt.amount);
+
+    const orderRes = await client.query(
+      'SELECT * FROM orders WHERE id = $1 FOR UPDATE;',
+      [attempt.order_id]
+    );
+    if (orderRes.rows.length === 0) {
+      await client.query('ROLLBACK');
+      throw makeHttpError(`Order ${attempt.order_id} not found.`, 404);
+    }
+    const order = orderRes.rows[0];
+
+    const numericPaid = Number(paidAmount);
+    if (
+      cleanCurrency !== 'PHP' ||
+      !Number.isFinite(numericPaid) ||
+      Math.abs(numericPaid - Number(attempt.amount)) >= 0.01
+    ) {
+      await client.query('ROLLBACK');
+      await recordStationPaymentLog({
+        stationId: attempt.station_id,
+        orderId: attempt.order_id,
+        provider: 'v5pay',
+        mode: modeForLog,
+        eventType: 'payment_confirmed',
+        status: 'failed',
+        referenceId: cleanOrderNo,
+        responseSummary: `Amount/currency mismatch (received ${cleanCurrency} ${paidAmount}, expected PHP ${attempt.amount}).`,
+      });
+      throw makeHttpError('V5Pay payment amount or currency mismatch.', 400);
+    }
+
+    if (Boolean(order.is_paid)) {
+      wasAlreadyPaid = true;
+      await client.query(
+        `UPDATE payment_attempts
+         SET status = 'paid',
+             provider_trans_id = COALESCE($1, provider_trans_id),
+             paid_at = COALESCE(paid_at, CURRENT_TIMESTAMP),
+             updated_at = CURRENT_TIMESTAMP
+         WHERE id = $2;`,
+        [cleanTransId, attempt.id]
+      );
+      await client.query('COMMIT');
+      return {
+        alreadyPaid: true,
+        orderId: order.id,
+        merchantOrderNo: cleanOrderNo,
+      };
+    }
+
+    finalPayRef = cleanTransId || attempt.provider_trans_id || cleanOrderNo;
+    pickupBoxToRelease = order.pickup_box_number || null;
+
+    await client.query(
+      `UPDATE payment_attempts
+       SET status = 'paid',
+           provider_trans_id = COALESCE($1, provider_trans_id),
+           paid_at = CURRENT_TIMESTAMP,
+           raw_response_summary = COALESCE($2, raw_response_summary),
+           updated_at = CURRENT_TIMESTAMP
+       WHERE id = $3;`,
+      [cleanTransId, cleanSummary, attempt.id]
+    );
+
+    await client.query(
+      `UPDATE orders
+       SET is_paid = TRUE,
+           payment_reference = $1,
+           status = 'completed',
+           completed_at = COALESCE(completed_at, CURRENT_TIMESTAMP),
+           updated_at = CURRENT_TIMESTAMP
+       WHERE id = $2;`,
+      [finalPayRef, order.id]
+    );
+
+    await client.query(
+      `INSERT INTO payments (
+         order_id, station_id, operator_id, amount, payment_method, payment_provider,
+         reference_number, status, paid_at
+       )
+       VALUES ($1, $2, $3, $4, 'qrph', 'v5pay', $5, 'paid', CURRENT_TIMESTAMP);`,
+      [
+        order.id,
+        order.station_id,
+        order.operator_id || attempt.operator_id || null,
+        attempt.amount,
+        finalPayRef,
+      ]
+    );
+
+    await client.query('COMMIT');
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw err;
+  } finally {
+    client.release();
+  }
+
+  if (!wasAlreadyPaid && pickupBoxToRelease) {
+    try {
+      await markCompartmentAvailable(stationIdForLog, pickupBoxToRelease);
+    } catch (boxErr) {
+      console.warn('[PaymentGatewayService] Failed releasing pickup compartment after V5Pay settlement:', boxErr.message);
+    }
+  }
+
+  await recordStationPaymentLog({
+    stationId: stationIdForLog,
+    orderId: orderIdForLog,
+    provider: 'v5pay',
+    mode: modeForLog,
+    eventType: 'payment_confirmed',
+    status: 'success',
+    httpStatus: 200,
+    referenceId: finalPayRef,
+    responseSummary: `V5Pay QRPH settled (PHP ${settledAmount.toFixed(2)}, orderNo ${cleanOrderNo}).`,
+  });
+
+  return {
+    alreadyPaid: false,
+    orderId: orderIdForLog,
+    merchantOrderNo: cleanOrderNo,
+    referenceNumber: finalPayRef,
+    amount: settledAmount,
+  };
+}
+
+/**
+ * Verifies and processes an async V5Pay payment webhook notification.
+ */
+export async function handleV5PayWebhookNotification(payload) {
+  if (!payload || typeof payload !== 'object' || !payload.orderNo || !payload.sign) {
+    throw makeHttpError('Invalid V5Pay webhook payload: orderNo and sign are required.', 400);
+  }
+
+  await ensureAdminTables();
+
+  const merchantOrderNo = String(payload.orderNo).trim();
+  const attemptRes = await query(
+    `SELECT
+       pa.id,
+       pa.order_id,
+       pa.station_id,
+       pa.mode,
+       pa.amount,
+       pa.status,
+       opa.secret_key_encrypted,
+       opa.sign_type
+     FROM payment_attempts pa
+     LEFT JOIN operator_payment_accounts opa ON opa.id = pa.payment_account_id
+     WHERE pa.merchant_order_no = $1
+     LIMIT 1;`,
+    [merchantOrderNo]
+  );
+
+  if (attemptRes.rows.length === 0) {
+    throw makeHttpError(`Unknown V5Pay orderNo: ${merchantOrderNo}.`, 404);
+  }
+
+  const attempt = attemptRes.rows[0];
+  const secretKey = decryptSecret(attempt.secret_key_encrypted);
+  if (!secretKey) {
+    throw makeHttpError('Merchant secret key unavailable for V5Pay webhook verification.', 500);
+  }
+
+  const signType = attempt.sign_type || 'MD5';
+  const sigValid = verifyV5PaySignature(payload, secretKey, signType);
+  if (!sigValid) {
+    await recordStationPaymentLog({
+      stationId: attempt.station_id,
+      orderId: attempt.order_id,
+      provider: 'v5pay',
+      mode: attempt.mode || 'sandbox',
+      eventType: 'webhook',
+      status: 'failed',
+      httpStatus: 400,
+      referenceId: merchantOrderNo,
+      responseSummary: 'Rejected V5Pay webhook due to invalid signature.',
+    });
+    throw makeHttpError('Invalid V5Pay webhook signature.', 400);
+  }
+
+  const v5Status = String(payload.status ?? '').trim();
+  const providerTransId = payload.transId || payload.transactionId || null;
+
+  if (v5Status === '2') {
+    await finalizeV5PayOrderPayment({
+      merchantOrderNo,
+      providerTransId,
+      paidAmount: payload.amount,
+      currency: payload.currency || 'PHP',
+      rawSummary: `Webhook status=2${payload.message ? ' ' + payload.message : ''}`,
+    });
+  } else if (v5Status === '3') {
+    const failSummary = `Webhook status=3 (Failed)${payload.message ? ': ' + payload.message : ''}`;
+    await query(
+      `UPDATE payment_attempts
+       SET status = 'failed',
+           provider_trans_id = COALESCE($1, provider_trans_id),
+           raw_response_summary = $2,
+           updated_at = CURRENT_TIMESTAMP
+       WHERE merchant_order_no = $3 AND status <> 'paid';`,
+      [providerTransId ? String(providerTransId).trim() : null, failSummary.slice(0, 500), merchantOrderNo]
+    );
+    await recordStationPaymentLog({
+      stationId: attempt.station_id,
+      orderId: attempt.order_id,
+      provider: 'v5pay',
+      mode: attempt.mode || 'sandbox',
+      eventType: 'webhook',
+      status: 'failed',
+      httpStatus: 200,
+      referenceId: merchantOrderNo,
+      responseSummary: failSummary,
+    });
+  } else if (v5Status === '0' || v5Status === '1') {
+    await query(
+      `UPDATE payment_attempts
+       SET status = 'processing',
+           provider_trans_id = COALESCE($1, provider_trans_id),
+           updated_at = CURRENT_TIMESTAMP
+       WHERE merchant_order_no = $2 AND status = 'waiting';`,
+      [providerTransId ? String(providerTransId).trim() : null, merchantOrderNo]
+    );
+  }
+
+  return {
+    accepted: true,
+    orderId: attempt.order_id,
+    status: v5Status,
+  };
+}
+
+/**
+ * Checks an order's payment state, actively querying V5Pay Payin Query (throttled
+ * to once every 12s per merchantOrderNo) if an attempt is still waiting/processing.
+ */
+export async function getOrderPaymentStatus(orderId) {
+  await ensureAdminTables();
+
+  const cleanOrderId = String(orderId || '').trim();
+  if (!cleanOrderId) {
+    throw makeHttpError('Order ID is required.', 400);
+  }
+
+  const orderRes = await query(
+    'SELECT id, station_id, is_paid, status FROM orders WHERE id = $1 LIMIT 1;',
+    [cleanOrderId]
+  );
+  if (orderRes.rows.length === 0) {
+    throw makeHttpError(`Order ${cleanOrderId} not found.`, 404);
+  }
+  const order = orderRes.rows[0];
+
+  if (Boolean(order.is_paid)) {
+    return {
+      orderId: order.id,
+      isPaid: true,
+      status: 'paid',
+    };
+  }
+
+  const attemptRes = await query(
+    `SELECT
+       pa.*,
+       opa.merchant_no,
+       opa.app_key,
+       opa.secret_key_encrypted,
+       opa.sign_type,
+       opa.mode AS account_mode
+     FROM payment_attempts pa
+     LEFT JOIN operator_payment_accounts opa ON opa.id = pa.payment_account_id
+     WHERE pa.order_id = $1
+     ORDER BY pa.created_at DESC, pa.id DESC
+     LIMIT 1;`,
+    [order.id]
+  );
+
+  if (attemptRes.rows.length === 0) {
+    const { epaymentEnabled } = await getActiveStationV5PayAccount(order.station_id);
+    return {
+      orderId: order.id,
+      isPaid: false,
+      epaymentEnabled,
+      status: 'uninitialized',
+    };
+  }
+
+  const attempt = attemptRes.rows[0];
+  let currentStatus = attempt.status || 'waiting';
+
+  if (currentStatus === 'waiting' || currentStatus === 'processing') {
+    const nowMs = Date.now();
+    const lastQueriedMs = lastPayinQueryByOrderNo.get(attempt.merchant_order_no) || 0;
+
+    if (nowMs - lastQueriedMs >= PAYIN_QUERY_THROTTLE_MS && attempt.merchant_no && attempt.app_key && attempt.secret_key_encrypted) {
+      const secretKey = decryptSecret(attempt.secret_key_encrypted);
+      if (secretKey) {
+        pruneLastPayinQueryCache(nowMs);
+        lastPayinQueryByOrderNo.set(attempt.merchant_order_no, nowMs);
+        const mode = attempt.account_mode || attempt.mode || 'sandbox';
+        const signType = attempt.sign_type || 'MD5';
+
+        const queryPayload = {
+          merchantNo: String(attempt.merchant_no).trim(),
+          appKey: String(attempt.app_key).trim(),
+          sysCountryCode: 'PH',
+          currency: 'PHP',
+          orderNo: attempt.merchant_order_no,
+        };
+        const sign = signV5PayParams(queryPayload, secretKey, signType);
+        const queryUrl = `${getV5PayBaseUrl(mode)}/cgi/payment/v1/payin/query`;
+
+        try {
+          const apiRes = await fetch(queryUrl, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Accept: 'application/json',
+            },
+            body: JSON.stringify({ ...queryPayload, sign }),
+            signal: AbortSignal.timeout(10000),
+          });
+
+          const json = await apiRes.json().catch(() => ({}));
+          const respCode = json && json.code !== undefined && json.code !== null ? String(json.code) : null;
+
+          if (apiRes.ok && respCode === '1000' && verifyV5PaySignature(json, secretKey, signType)) {
+            const qStatus = Number(json.status);
+            if (qStatus === 2) {
+              await finalizeV5PayOrderPayment({
+                merchantOrderNo: attempt.merchant_order_no,
+                providerTransId: json.transId || json.transactionId || null,
+                paidAmount: json.amount,
+                currency: json.currency || 'PHP',
+                rawSummary: `Query status=2${json.message ? ' ' + json.message : ''}`,
+              });
+              return {
+                orderId: order.id,
+                isPaid: true,
+                status: 'paid',
+                merchantOrderNo: attempt.merchant_order_no,
+              };
+            }
+            if (qStatus === 3) {
+              const failMsg = json.message || 'Payment failed.';
+              await query(
+                `UPDATE payment_attempts
+                 SET status = 'failed',
+                     raw_response_summary = $1,
+                     updated_at = CURRENT_TIMESTAMP
+                 WHERE id = $2 AND status <> 'paid';`,
+                [`Query status=3: ${failMsg}`.slice(0, 500), attempt.id]
+              );
+              await recordStationPaymentLog({
+                stationId: attempt.station_id,
+                orderId: attempt.order_id,
+                provider: 'v5pay',
+                mode,
+                eventType: 'query_status',
+                status: 'failed',
+                httpStatus: apiRes.status,
+                referenceId: attempt.merchant_order_no,
+                responseSummary: `Query status=3: ${failMsg}`,
+              });
+              return {
+                orderId: order.id,
+                isPaid: false,
+                status: 'failed',
+                merchantOrderNo: attempt.merchant_order_no,
+                message: failMsg,
+              };
+            }
+          } else if (respCode === '1006' && currentStatus === 'processing') {
+            const missingMsg = json.message || json.msg || 'Order does not exist on V5Pay (code 1006).';
+            await query(
+              `UPDATE payment_attempts
+               SET status = 'failed',
+                   raw_response_summary = $1,
+                   updated_at = CURRENT_TIMESTAMP
+               WHERE id = $2 AND status <> 'paid';`,
+              [missingMsg.slice(0, 500), attempt.id]
+            );
+            return {
+              orderId: order.id,
+              isPaid: false,
+              status: 'failed',
+              merchantOrderNo: attempt.merchant_order_no,
+              message: missingMsg,
+            };
+          }
+        } catch (queryErr) {
+          console.warn('[PaymentGatewayService] V5Pay payin query poll warning:', queryErr.message);
+        }
+      }
+    }
+
+    if (
+      attempt.expires_at &&
+      new Date(attempt.expires_at).getTime() <= Date.now() &&
+      currentStatus === 'waiting'
+    ) {
+      await query(
+        `UPDATE payment_attempts
+         SET status = 'expired', updated_at = CURRENT_TIMESTAMP
+         WHERE id = $1 AND status = 'waiting';`,
+        [attempt.id]
+      );
+      return {
+        orderId: order.id,
+        isPaid: false,
+        status: 'expired',
+        merchantOrderNo: attempt.merchant_order_no,
+        expiresAt: attempt.expires_at,
+      };
+    }
+  }
+
+  return {
+    orderId: order.id,
+    isPaid: false,
+    status: currentStatus,
+    merchantOrderNo: attempt.merchant_order_no,
+    expiresAt: attempt.expires_at,
+  };
+}
+
+// ==============================================================================
+// PER-STATION EPAYMENT AUDIT LOGS
+// ==============================================================================
 
 /**
  * Records a per-machine ePayment gateway event into station_payment_logs (non-blocking).
@@ -453,7 +1480,7 @@ export async function testStationPaymentConnection({ stationId, adminId, ipAddre
 export async function recordStationPaymentLog({
   stationId,
   orderId = null,
-  provider,
+  provider = 'v5pay',
   mode = 'sandbox',
   eventType,
   status,
@@ -487,7 +1514,7 @@ export async function recordStationPaymentLog({
       [
         String(stationId).trim().slice(0, 50),
         orderId ? String(orderId).trim().slice(0, 50) : null,
-        String(provider || 'paymongo').trim().slice(0, 50),
+        String(provider || 'v5pay').trim().slice(0, 50),
         String(mode || 'sandbox').trim().slice(0, 20),
         String(eventType || 'unknown').trim().slice(0, 40),
         String(status || 'failed').trim().slice(0, 20),
@@ -507,8 +1534,8 @@ export async function recordStationPaymentLog({
         details: {
           stationId: String(stationId).trim().toUpperCase(),
           orderId: orderId || null,
-          provider: provider,
-          eventType: eventType,
+          provider,
+          eventType,
           httpStatus: numericHttpStatus,
         },
       });
@@ -522,33 +1549,32 @@ export async function recordStationPaymentLog({
 
 /**
  * Lists recent ePayment gateway logs strictly scoped to a single locker station.
+ * When operatorId is supplied, verifies that the station belongs to that operator.
  */
-export async function listStationPaymentLogs(stationId, { status = '', limit = 50 } = {}) {
+export async function listStationPaymentLogs(stationId, { status = '', limit = 50, operatorId = null } = {}) {
   await ensureAdminTables();
 
   const rawStationId = String(stationId || '').trim();
   if (!rawStationId) {
-    const err = new Error('Station ID is required.');
-    err.statusCode = 400;
-    throw err;
+    throw makeHttpError('Station ID is required.', 400);
   }
 
   const stationRes = await query(
-    'SELECT id, name FROM locker_stations WHERE UPPER(id) = UPPER($1) LIMIT 1',
+    'SELECT id, name, operator_id FROM locker_stations WHERE UPPER(id) = UPPER($1) LIMIT 1',
     [rawStationId]
   );
   if (stationRes.rows.length === 0) {
-    const err = new Error(`Locker station ${rawStationId} not found.`);
-    err.statusCode = 404;
-    throw err;
+    throw makeHttpError(`Locker station ${rawStationId} not found.`, 404);
   }
   const stationRow = stationRes.rows[0];
 
+  if (operatorId !== null && operatorId !== undefined && Number(stationRow.operator_id) !== Number(operatorId)) {
+    throw makeHttpError('Forbidden: You do not own this locker station.', 403);
+  }
+
   const cleanStatus = String(status || '').trim().toLowerCase();
   if (cleanStatus !== '' && cleanStatus !== 'success' && cleanStatus !== 'failed') {
-    const err = new Error("Invalid status filter. Must be 'success' or 'failed'.");
-    err.statusCode = 400;
-    throw err;
+    throw makeHttpError("Invalid status filter. Must be 'success' or 'failed'.", 400);
   }
 
   let safeLimit = Number(limit);
@@ -608,163 +1634,4 @@ export async function listStationPaymentLogs(stationId, { status = '', limit = 5
       createdAt: row.created_at,
     })),
   };
-}
-
-/**
- * Looks up station_payment_gateways for an order's station and creates a real
- * PayMongo Payment Link checkout URL when bound & enabled.
- * Always falls back cleanly without throwing so verify-pin never breaks.
- */
-export async function createKioskCheckoutForOrder(order) {
-  if (!order || !order.station_id) {
-    return { gatewayConfigured: false };
-  }
-
-  await ensureAdminTables();
-
-  const gwRes = await query(
-    `SELECT station_id, provider, mode, public_key, secret_key_encrypted, is_enabled
-     FROM station_payment_gateways
-     WHERE UPPER(station_id) = UPPER($1) AND is_enabled = TRUE
-     LIMIT 1`,
-    [order.station_id]
-  );
-
-  if (gwRes.rows.length === 0) {
-    return { gatewayConfigured: false };
-  }
-
-  const gw = gwRes.rows[0];
-  const provider = gw.provider || 'paymongo';
-  const mode = gw.mode || 'sandbox';
-  const decryptedSecret = decryptSecret(gw.secret_key_encrypted);
-  if (!decryptedSecret) {
-    await recordStationPaymentLog({
-      stationId: gw.station_id,
-      orderId: order.id,
-      provider: provider,
-      mode: mode,
-      eventType: 'create_checkout',
-      status: 'failed',
-      responseSummary: 'Saved secret key could not be decrypted.',
-    });
-    return { gatewayConfigured: false };
-  }
-
-  if (provider !== 'paymongo') {
-    await recordStationPaymentLog({
-      stationId: gw.station_id,
-      orderId: order.id,
-      provider: provider,
-      mode: mode,
-      eventType: 'create_checkout',
-      status: 'success',
-      responseSummary: `${provider.toUpperCase()} checkout initialized (QRPH fallback payload).`,
-    });
-    return {
-      gatewayConfigured: true,
-      provider: provider,
-      gatewayMode: mode,
-      checkoutUrl: null,
-      qrCodeUrl: null,
-    };
-  }
-
-  const amountPhp = order.amount ? parseFloat(order.amount) : 180.0;
-  const amountCentavos = Math.max(10000, Math.round(amountPhp * 100));
-  const basicAuth = Buffer.from(decryptedSecret + ':').toString('base64');
-
-  try {
-    const apiRes = await fetch('https://api.paymongo.com/v1/links', {
-      method: 'POST',
-      headers: {
-        Authorization: 'Basic ' + basicAuth,
-        'Content-Type': 'application/json',
-        Accept: 'application/json',
-      },
-      body: JSON.stringify({
-        data: {
-          attributes: {
-            amount: amountCentavos,
-            description: `Smart Laundry Locker Order #${order.id}`,
-            remarks: `Station ${order.station_id}`,
-          },
-        },
-      }),
-      signal: AbortSignal.timeout(8000),
-    });
-
-    const json = await apiRes.json().catch(function () { return {}; });
-    if (
-      apiRes.ok &&
-      json &&
-      json.data &&
-      json.data.attributes &&
-      json.data.attributes.checkout_url
-    ) {
-      const checkoutUrl = json.data.attributes.checkout_url;
-      const qrCodeUrl =
-        'https://api.qrserver.com/v1/create-qr-code/?size=320x320&data=' +
-        encodeURIComponent(checkoutUrl);
-
-      await recordStationPaymentLog({
-        stationId: gw.station_id,
-        orderId: order.id,
-        provider: 'paymongo',
-        mode: mode,
-        eventType: 'create_checkout',
-        status: 'success',
-        httpStatus: apiRes.status,
-        referenceId: json.data.id || null,
-        responseSummary: `PayMongo payment link created (PHP ${amountPhp.toFixed(2)}).`,
-      });
-
-      return {
-        gatewayConfigured: true,
-        provider: 'paymongo',
-        gatewayMode: mode,
-        checkoutUrl: checkoutUrl,
-        qrCodeUrl: qrCodeUrl,
-        gatewayReferenceId: json.data.id,
-      };
-    }
-
-    let errSummary = `PayMongo link creation returned HTTP ${apiRes.status}.`;
-    if (json && Array.isArray(json.errors) && json.errors.length > 0 && json.errors[0].detail) {
-      errSummary = `HTTP ${apiRes.status}: ${json.errors[0].detail}`;
-    }
-
-    await recordStationPaymentLog({
-      stationId: gw.station_id,
-      orderId: order.id,
-      provider: 'paymongo',
-      mode: mode,
-      eventType: 'create_checkout',
-      status: 'failed',
-      httpStatus: apiRes.status,
-      responseSummary: errSummary,
-    });
-
-    return {
-      gatewayConfigured: false,
-      provider: 'paymongo',
-      gatewayMode: mode,
-    };
-  } catch (err) {
-    await recordStationPaymentLog({
-      stationId: gw.station_id,
-      orderId: order.id,
-      provider: 'paymongo',
-      mode: mode,
-      eventType: 'create_checkout',
-      status: 'failed',
-      responseSummary: 'PayMongo request failed: ' + err.message,
-    });
-
-    return {
-      gatewayConfigured: false,
-      provider: 'paymongo',
-      gatewayMode: mode,
-    };
-  }
 }

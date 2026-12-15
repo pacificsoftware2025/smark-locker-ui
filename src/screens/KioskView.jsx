@@ -286,8 +286,8 @@ export function KioskView() {
       clearTimeout(idleTimerRef.current);
     }
 
-    // Only run idle countdown when NOT on HOME or DOOR_OPENED screens
-    if (currentStep !== 'HOME' && currentStep !== 'DOOR_OPENED') {
+    // Pause idle countdown while payment modal is active so QRPH scan cannot time out mid-checkout
+    if (currentStep !== 'HOME' && currentStep !== 'DOOR_OPENED' && !isPaymentModalVisible) {
       idleTimerRef.current = setTimeout(function () {
         console.log(`Kiosk idle timeout reached (${ENV.sessionIdleTimeout}s). Returning to HOME.`);
         handleResetToHome();
@@ -295,7 +295,7 @@ export function KioskView() {
     }
   }
 
-  // Set up timer trigger on step change
+  // Set up timer trigger on step change or payment modal open/close
   useEffect(function () {
     resetIdleTimer();
 
@@ -304,12 +304,14 @@ export function KioskView() {
         clearTimeout(idleTimerRef.current);
       }
     };
-  }, [currentStep]);
+  }, [currentStep, isPaymentModalVisible]);
 
   // Handler to clear state and return to Home Screen
   function handleResetToHome() {
     setIsDropoffMethodVisible(false);
     setIsFaceScanVisible(false);
+    setIsPaymentModalVisible(false);
+    setPendingPaymentOrder(null);
     setDoorErrorModal(null);
     setCurrentStep('HOME');
     setIsSubmittingOrder(false);

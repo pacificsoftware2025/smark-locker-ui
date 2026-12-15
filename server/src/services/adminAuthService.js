@@ -135,6 +135,79 @@ async function createAdminTablesInternal() {
     `CREATE INDEX IF NOT EXISTS idx_station_payment_logs_station_created
      ON station_payment_logs(station_id, created_at DESC);`
   );
+
+  // Level 1 Operator V5Pay Merchant Accounts & Level 2 Station ePayment Links
+  await query(`
+    CREATE TABLE IF NOT EXISTS operator_payment_accounts (
+      id SERIAL PRIMARY KEY,
+      operator_id INT NOT NULL REFERENCES operators(id) ON DELETE CASCADE,
+      provider VARCHAR(50) NOT NULL DEFAULT 'v5pay',
+      mode VARCHAR(20) NOT NULL DEFAULT 'sandbox',
+      merchant_name VARCHAR(150) NOT NULL,
+      merchant_no VARCHAR(100) NOT NULL,
+      app_key VARCHAR(255) NOT NULL,
+      secret_key_encrypted TEXT NOT NULL,
+      sign_type VARCHAR(20) NOT NULL DEFAULT 'MD5',
+      is_enabled BOOLEAN NOT NULL DEFAULT TRUE,
+      created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+      updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+    );
+  `);
+  await query(
+    `CREATE INDEX IF NOT EXISTS idx_operator_payment_accounts_op
+     ON operator_payment_accounts(operator_id);`
+  );
+
+  await query(`
+    ALTER TABLE locker_stations
+      ADD COLUMN IF NOT EXISTS payment_account_id INT REFERENCES operator_payment_accounts(id) ON DELETE SET NULL;
+  `);
+  await query(`
+    ALTER TABLE locker_stations
+      ADD COLUMN IF NOT EXISTS epayment_enabled BOOLEAN NOT NULL DEFAULT FALSE;
+  `);
+  await query(
+    `CREATE INDEX IF NOT EXISTS idx_locker_stations_payment_account
+     ON locker_stations(payment_account_id);`
+  );
+
+  await query(`
+    CREATE TABLE IF NOT EXISTS payment_attempts (
+      id SERIAL PRIMARY KEY,
+      order_id VARCHAR(50) NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
+      station_id VARCHAR(50) NOT NULL REFERENCES locker_stations(id) ON DELETE CASCADE,
+      operator_id INT REFERENCES operators(id) ON DELETE SET NULL,
+      payment_account_id INT REFERENCES operator_payment_accounts(id) ON DELETE SET NULL,
+      provider VARCHAR(50) NOT NULL DEFAULT 'v5pay',
+      mode VARCHAR(20) NOT NULL DEFAULT 'sandbox',
+      product_type VARCHAR(50) NOT NULL DEFAULT 'QRPH_GCASH',
+      merchant_order_no VARCHAR(45) UNIQUE NOT NULL,
+      provider_trans_id VARCHAR(120),
+      amount NUMERIC(10,2) NOT NULL,
+      currency VARCHAR(10) NOT NULL DEFAULT 'PHP',
+      status VARCHAR(20) NOT NULL DEFAULT 'waiting',
+      qr_code TEXT,
+      qr_code_url TEXT,
+      deep_link TEXT,
+      expires_at TIMESTAMP WITH TIME ZONE,
+      paid_at TIMESTAMP WITH TIME ZONE,
+      raw_response_summary TEXT,
+      created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+      updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+    );
+  `);
+  await query(
+    `CREATE INDEX IF NOT EXISTS idx_payment_attempts_order
+     ON payment_attempts(order_id, created_at DESC);`
+  );
+  await query(
+    `CREATE INDEX IF NOT EXISTS idx_payment_attempts_merchant_order
+     ON payment_attempts(merchant_order_no);`
+  );
+
+  await query(`
+    ALTER TABLE payments ALTER COLUMN payment_provider SET DEFAULT 'v5pay';
+  `);
 }
 
 /**

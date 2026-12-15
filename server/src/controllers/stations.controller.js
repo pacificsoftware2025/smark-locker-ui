@@ -440,3 +440,40 @@ export async function handleVerifyMasterPin(req, res, next) {
     next(err);
   }
 }
+
+// PATCH /api/stations/:stationId/payment (Operator toggles ePayment & links V5Pay account)
+export async function handleUpdateStationPayment(req, res, next) {
+  try {
+    const { stationId } = req.params;
+    if (!stationId || !isValidMachineId(stationId)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Valid stationId is required.',
+      });
+    }
+
+    const body = req.body || {};
+    const epaymentEnabled =
+      body.epaymentEnabled !== undefined ? body.epaymentEnabled : body.epayment_enabled;
+    const paymentAccountId =
+      body.paymentAccountId !== undefined ? body.paymentAccountId : body.payment_account_id;
+
+    const station = await lockerService.updateStationPaymentConfig({
+      stationId,
+      operatorId: req.user.id,
+      epaymentEnabled,
+      paymentAccountId,
+    });
+
+    return res.status(200).json({
+      success: true,
+      message: 'Locker ePayment configuration updated.',
+      station,
+    });
+  } catch (err) {
+    if (err.statusCode) {
+      return res.status(err.statusCode).json({ success: false, message: err.message });
+    }
+    next(err);
+  }
+}

@@ -5,6 +5,8 @@ import authRouter from './auth.routes.js';
 import pricingRouter from './pricing.routes.js';
 import faceTestRouter from './faceTest.routes.js';
 import adminRouter from './admin.routes.js';
+import paymentsRouter from './payments.routes.js';
+import webhooksRouter from './webhooks.routes.js';
 
 const apiRouter = Router();
 
@@ -20,5 +22,7 @@ apiRouter.use('/stations', stationsRouter);
 apiRouter.use('/pricing', pricingRouter);
 apiRouter.use('/face-test', faceTestRouter);
 apiRouter.use('/admin', adminRouter);
+apiRouter.use('/payments', paymentsRouter);
+apiRouter.use('/webhooks', webhooksRouter);
 
 export default apiRouter;

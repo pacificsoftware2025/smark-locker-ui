@@ -1,7 +1,10 @@
 import * as orderService from '../services/orderService.js';
 import * as lockerService from '../services/lockerService.js';
 import * as authService from '../services/authService.js';
-import { createKioskCheckoutForOrder } from '../services/paymentGatewayService.js';
+import {
+  initV5PayDirectQrForOrder,
+  getOrderPaymentStatus,
+} from '../services/paymentGatewayService.js';
 import { extractBearerToken, verifyJwt } from '../middleware/auth.js';
 
 // ==============================================================================
@@ -30,34 +33,37 @@ export async function handleDropoff(req, res, next) {
   }
 }
 
-// Shared helper: formats pickup order payload & payment checkout info after PIN or Face verification
+// Shared helper: formats pickup order payload & live V5Pay QRPH checkout info after PIN or Face verification
 async function buildPickupVerifyPayload(order) {
   const billedAmount = order.amount ? parseFloat(order.amount) : 180.00;
   const weightKg = order.weight_kg ? parseFloat(order.weight_kg) : 4.5;
   const isPaid = Boolean(order.is_paid);
 
-  let paymentProvider = 'qrph';
-  let gatewayMode = 'fallback';
-  let checkoutUrl = null;
-  let qrCodeUrl =
-    `https://api.qrserver.com/v1/create-qr-code/?size=320x320&data=00020101021226600016PH.GCASH.MERCHANT0114SMARTLOCKER0208${order.id}520459995303608540${billedAmount.toFixed(2)}5802PH5912SMARTLOCKER6006MANILA6304`;
+  let paymentInit = {
+    epaymentEnabled: false,
+    isPaid,
+    paymentProvider: null,
+    gatewayMode: null,
+    merchantOrderNo: null,
+    qrCode: null,
+    qrCodeUrl: null,
+    deepLink: null,
+    expiresAt: null,
+    error: null,
+  };
 
   if (!isPaid) {
     try {
-      const checkoutResult = await createKioskCheckoutForOrder(order);
-      if (checkoutResult && checkoutResult.gatewayConfigured) {
-        paymentProvider = checkoutResult.provider;
-        gatewayMode = checkoutResult.gatewayMode;
-        if (checkoutResult.checkoutUrl) {
-          checkoutUrl = checkoutResult.checkoutUrl;
-        }
-        if (checkoutResult.qrCodeUrl) {
-          qrCodeUrl = checkoutResult.qrCodeUrl;
-        }
+      const result = await initV5PayDirectQrForOrder(order.id);
+      if (result) {
+        paymentInit = { ...paymentInit, ...result };
       }
     } catch (gatewayErr) {
       console.warn('[OrdersController] Non-blocking gateway checkout fallback:', gatewayErr.message);
+      paymentInit.error = gatewayErr.message || 'Unable to initialize ePayment QR.';
     }
+  } else {
+    paymentInit.epaymentEnabled = true;
   }
 
   return {
@@ -65,13 +71,18 @@ async function buildPickupVerifyPayload(order) {
     assignedBox: order.pickup_box_number || order.compartment_number,
     customerName: order.customer_name,
     serviceTier: order.service_tier,
-    weightKg: weightKg,
+    weightKg,
     amount: billedAmount,
-    isPaid: isPaid,
-    paymentProvider: paymentProvider,
-    gatewayMode: gatewayMode,
-    checkoutUrl: checkoutUrl,
-    qrCodeUrl: qrCodeUrl,
+    isPaid: Boolean(isPaid || paymentInit.isPaid),
+    epaymentEnabled: Boolean(paymentInit.epaymentEnabled),
+    paymentProvider: paymentInit.paymentProvider || null,
+    gatewayMode: paymentInit.gatewayMode || null,
+    merchantOrderNo: paymentInit.merchantOrderNo || null,
+    qrCode: paymentInit.qrCode || null,
+    qrCodeUrl: paymentInit.qrCodeUrl || null,
+    deepLink: paymentInit.deepLink || null,
+    expiresAt: paymentInit.expiresAt || null,
+    paymentError: paymentInit.error || null,
   };
 }
 
@@ -147,6 +158,44 @@ export async function handleDeleteOrderFaceScan(req, res, next) {
   }
 }
 
+// POST /api/orders/:id/payment/init (Initiates or reuses a V5Pay Direct QRPH code for pickup checkout)
+export async function handleInitOrderPayment(req, res, next) {
+  try {
+    const { id } = req.params;
+    const forceRefresh = Boolean(req.body && req.body.forceRefresh);
+    const data = await initV5PayDirectQrForOrder(id, { forceRefresh });
+
+    return res.status(200).json({
+      success: true,
+      data,
+    });
+  } catch (err) {
+    if (err.statusCode) {
+      return res.status(err.statusCode).json({ success: false, message: err.message });
+    }
+    next(err);
+  }
+}
+
+// GET /api/orders/:id/payment/status (Checks order payment state & throttled V5Pay query fallback)
+export async function handleGetOrderPaymentStatus(req, res, next) {
+  try {
+    const { id } = req.params;
+    const data = await getOrderPaymentStatus(id);
+
+    return res.status(200).json({
+      success: true,
+      data,
+    });
+  } catch (err) {
+    if (err.statusCode) {
+      return res.status(err.statusCode).json({ success: false, message: err.message });
+    }
+    next(err);
+  }
+}
+
+// DEPRECATED: removed from kiosk in Phase 5
 // POST /api/orders/:id/confirm-payment
 export async function handleConfirmPayment(req, res, next) {
   try {

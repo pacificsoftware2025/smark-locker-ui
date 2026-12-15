@@ -14,10 +14,6 @@ import {
   handleUpdateOperatorSmsConfig,
   handleSendTestSms,
   handleListSmsLogs,
-  handleListStationPaymentConfigs,
-  handleUpdateStationPaymentConfig,
-  handleTestStationPaymentConnection,
-  handleListStationPaymentLogs,
   handleListAuditLogs,
   handleListSystemLogs,
   handleGetMasterPinStatus,
@@ -53,12 +49,6 @@ router.get('/sms/operators', requireAuth('super_admin'), handleListOperatorSmsCo
 router.put('/sms/operators/:operatorId', requireAuth('super_admin'), handleUpdateOperatorSmsConfig);
 router.post('/sms/operators/:operatorId/test', requireAuth('super_admin'), handleSendTestSms);
 router.get('/sms/logs', requireAuth('super_admin'), handleListSmsLogs);
-
-// Per-Locker ePayment Gateway Binding (Phase 3)
-router.get('/payments/stations', requireAuth('super_admin'), handleListStationPaymentConfigs);
-router.put('/payments/stations/:stationId', requireAuth('super_admin'), handleUpdateStationPaymentConfig);
-router.post('/payments/stations/:stationId/test', requireAuth('super_admin'), handleTestStationPaymentConnection);
-router.get('/payments/stations/:stationId/logs', requireAuth('super_admin'), handleListStationPaymentLogs);
 
 // Audit Logs, System Logs & Platform Settings (Phase 4)
 router.get('/audit-logs', requireAuth('super_admin'), handleListAuditLogs);

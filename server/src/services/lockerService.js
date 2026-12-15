@@ -1,5 +1,6 @@
 import { query } from '../config/db.js';
 import { recordSystemLog, touchStationHeartbeat } from './systemLogService.js';
+import { ensureAdminTables } from './adminAuthService.js';
 
 // ==============================================================================
 // SERVICE: Locker Compartment Operations
@@ -566,13 +567,15 @@ export async function unbindLockerStation(stationId, operatorId) {
     throw err;
   }
 
-  // Mark station as UNBOUND and detach operator_id while preserving permanent Locker ID & online status
-  // so it can be reassigned immediately from Super Admin without regenerating a new Locker ID.
+  // Mark station as UNBOUND and detach operator_id & payment link while preserving permanent Locker ID & online status
+  // so it can be reassigned immediately from Super Admin without inheriting the prior operator's V5Pay account.
   const updateRes = await query(
     `UPDATE locker_stations
      SET
        binding_status = 'UNBOUND',
        operator_id = NULL,
+       payment_account_id = NULL,
+       epayment_enabled = FALSE,
        pairing_code = NULL,
        pairing_requested_at = NULL,
        updated_at = CURRENT_TIMESTAMP
@@ -597,6 +600,7 @@ export async function unbindLockerStation(stationId, operatorId) {
 // Multi-tenant: Only returns BOUND ACTIVE stations; if operatorId is provided, filters strictly to that operator.
 export async function getAllLockerStations(operatorId) {
   try {
+    await ensureAdminTables();
     let sql;
     let params;
 
@@ -604,9 +608,16 @@ export async function getAllLockerStations(operatorId) {
       sql = `
         SELECT s.id, s.name, s.address, s.total_compartments, s.status, s.binding_status, s.operator_id,
                COALESCE(o.name, 'Operator') AS operator_name,
+               s.epayment_enabled, s.payment_account_id,
+               opa.merchant_name AS payment_merchant_name,
+               opa.merchant_no AS payment_merchant_no,
+               opa.provider AS payment_provider,
+               opa.mode AS payment_mode,
+               opa.is_enabled AS payment_account_enabled,
                s.pairing_code, s.pairing_requested_at, s.created_at, s.updated_at
         FROM locker_stations s
         LEFT JOIN operators o ON o.id = s.operator_id
+        LEFT JOIN operator_payment_accounts opa ON opa.id = s.payment_account_id
         WHERE s.binding_status = 'BOUND_ACTIVE' AND s.operator_id = $1
         ORDER BY s.updated_at DESC;
       `;
@@ -615,9 +626,16 @@ export async function getAllLockerStations(operatorId) {
       sql = `
         SELECT s.id, s.name, s.address, s.total_compartments, s.status, s.binding_status, s.operator_id,
                COALESCE(o.name, 'Operator') AS operator_name,
+               s.epayment_enabled, s.payment_account_id,
+               opa.merchant_name AS payment_merchant_name,
+               opa.merchant_no AS payment_merchant_no,
+               opa.provider AS payment_provider,
+               opa.mode AS payment_mode,
+               opa.is_enabled AS payment_account_enabled,
                s.pairing_code, s.pairing_requested_at, s.created_at, s.updated_at
         FROM locker_stations s
         LEFT JOIN operators o ON o.id = s.operator_id
+        LEFT JOIN operator_payment_accounts opa ON opa.id = s.payment_account_id
         WHERE s.binding_status = 'BOUND_ACTIVE'
         ORDER BY s.updated_at DESC;
       `;
@@ -670,6 +688,109 @@ export async function assertOperatorOwnsStation(stationId, operatorId) {
     throw err;
   }
   return station;
+}
+
+/**
+ * Updates Level 2 Machine Payment Configuration for an operator's locker station:
+ * toggles ePayment ON/OFF and links/unlinks an operator_payment_accounts record.
+ */
+export async function updateStationPaymentConfig({
+  stationId,
+  operatorId,
+  epaymentEnabled,
+  paymentAccountId,
+}) {
+  await ensureAdminTables();
+
+  const opId = Number(operatorId);
+  if (!Number.isInteger(opId) || opId <= 0) {
+    const err = new Error('Operator authorization is required.');
+    err.statusCode = 403;
+    throw err;
+  }
+
+  await assertOperatorOwnsStation(stationId, opId);
+
+  const normStationId = String(stationId || '').trim().toUpperCase();
+  const currentRes = await query(
+    `SELECT id, name, operator_id, epayment_enabled, payment_account_id
+     FROM locker_stations
+     WHERE UPPER(id) = $1
+     LIMIT 1;`,
+    [normStationId]
+  );
+  const currentStation = currentRes.rows[0];
+
+  const enableFlag =
+    epaymentEnabled !== undefined
+      ? Boolean(epaymentEnabled)
+      : Boolean(currentStation.epayment_enabled);
+
+  let cleanAccountId = currentStation.payment_account_id
+    ? Number(currentStation.payment_account_id)
+    : null;
+  if (paymentAccountId !== undefined) {
+    if (paymentAccountId === null || String(paymentAccountId).trim() === '') {
+      cleanAccountId = null;
+    } else {
+      const parsedId = Number(paymentAccountId);
+      if (!Number.isInteger(parsedId) || parsedId <= 0) {
+        const err = new Error('Invalid paymentAccountId.');
+        err.statusCode = 400;
+        throw err;
+      }
+      cleanAccountId = parsedId;
+    }
+  }
+
+  if (enableFlag && !cleanAccountId) {
+    const err = new Error('A bound V5Pay merchant account is required before enabling ePayment on a locker.');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  let accountSummary = null;
+  if (cleanAccountId !== null) {
+    const accRes = await query(
+      `SELECT id, merchant_name, merchant_no, provider, mode, is_enabled
+       FROM operator_payment_accounts
+       WHERE id = $1 AND operator_id = $2
+       LIMIT 1;`,
+      [cleanAccountId, opId]
+    );
+    if (!accRes.rows || accRes.rows.length === 0) {
+      const err = new Error('Selected V5Pay merchant account was not found for this operator.');
+      err.statusCode = 400;
+      throw err;
+    }
+    accountSummary = accRes.rows[0];
+  }
+
+  const updateRes = await query(
+    `UPDATE locker_stations
+     SET
+       epayment_enabled = $1,
+       payment_account_id = $2,
+       updated_at = CURRENT_TIMESTAMP
+     WHERE id = $3
+     RETURNING id, name, operator_id, epayment_enabled, payment_account_id, updated_at;`,
+    [enableFlag, cleanAccountId, currentStation.id]
+  );
+
+  const updated = updateRes.rows[0];
+  return {
+    stationId: updated.id,
+    stationName: updated.name,
+    operatorId: updated.operator_id ? Number(updated.operator_id) : null,
+    epaymentEnabled: Boolean(updated.epayment_enabled),
+    paymentAccountId: updated.payment_account_id ? Number(updated.payment_account_id) : null,
+    paymentMerchantName: accountSummary ? accountSummary.merchant_name : null,
+    paymentMerchantNo: accountSummary ? accountSummary.merchant_no : null,
+    paymentProvider: accountSummary ? accountSummary.provider : null,
+    paymentMode: accountSummary ? accountSummary.mode : null,
+    paymentAccountEnabled: accountSummary ? Boolean(accountSummary.is_enabled) : null,
+    updatedAt: updated.updated_at,
+  };
 }
 
 // Rider authorization check: verifies the rider is opening a door for a valid active order
