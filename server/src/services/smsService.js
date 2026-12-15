@@ -417,6 +417,36 @@ async function insertSmsLog({
 }
 
 /**
+ * Returns true strictly when BOTH operator_feature_settings.sms_enabled AND
+ * operator_sms_gateways.is_enabled are TRUE for the given operator.
+ */
+export async function isOperatorSmsGatewayActive(operatorId) {
+  await ensureAdminTables();
+
+  const numericOpId = Number(operatorId);
+  if (!Number.isInteger(numericOpId) || numericOpId <= 0) {
+    return false;
+  }
+
+  const res = await query(
+    `SELECT
+       COALESCE(ofs.sms_enabled, FALSE) AS sms_enabled,
+       COALESCE(gw.is_enabled, FALSE) AS gateway_enabled
+     FROM operator_feature_settings ofs
+     LEFT JOIN operator_sms_gateways gw ON gw.operator_id = ofs.operator_id
+     WHERE ofs.operator_id = $1
+     LIMIT 1;`,
+    [numericOpId]
+  );
+
+  if (!res.rows || res.rows.length === 0) {
+    return false;
+  }
+  const row = res.rows[0];
+  return Boolean(row.sms_enabled && row.gateway_enabled);
+}
+
+/**
  * Sends an SMS notification for an operator if SMS is enabled in both
  * operator_feature_settings and operator_sms_gateways.
  * Silently skips if SMS is disabled.

@@ -1,6 +1,7 @@
 import * as orderService from '../services/orderService.js';
 import * as lockerService from '../services/lockerService.js';
 import * as authService from '../services/authService.js';
+import { isOperatorSmsGatewayActive } from '../services/smsService.js';
 import {
   initV5PayDirectQrForOrder,
   getOrderPaymentStatus,
@@ -311,11 +312,24 @@ export async function handleListOrders(req, res, next) {
     } else if (operator_id) {
       opId = operator_id;
     }
-    const orders = await orderService.listOrders(status, opId);
+    const isOperator = Boolean(req.user && req.user.role === 'operator');
+    const orders = await orderService.listOrders(status, opId, {
+      includeClaimPin: isOperator,
+    });
+
+    let smsGatewayEnabled = false;
+    if (isOperator && opId) {
+      try {
+        smsGatewayEnabled = await isOperatorSmsGatewayActive(opId);
+      } catch (smsErr) {
+        smsGatewayEnabled = false;
+      }
+    }
 
     return res.status(200).json({
       success: true,
       count: orders.length,
+      smsGatewayEnabled,
       data: orders,
     });
   } catch (err) {

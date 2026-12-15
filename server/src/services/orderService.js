@@ -553,8 +553,11 @@ export async function getOrderById(orderId) {
 }
 
 // Lists orders with optional status and multi-tenant operator filter
-export async function listOrders(statusFilter, operatorId) {
+export async function listOrders(statusFilter, operatorId, { includeClaimPin = false } = {}) {
   await ensureOrderTimestampColumns();
+  const claimPinSelect = includeClaimPin
+    ? "CASE WHEN o.status = 'ready_for_pickup' THEN o.claim_pin ELSE NULL END AS claim_pin,"
+    : '';
   let sql = `
     SELECT
       o.id,
@@ -565,6 +568,7 @@ export async function listOrders(statusFilter, operatorId) {
       o.dropoff_box_number,
       o.pickup_box_number,
       o.status,
+      ${claimPinSelect}
       o.weight_kg,
       o.amount,
       o.is_paid,
