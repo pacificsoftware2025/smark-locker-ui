@@ -1635,3 +1635,307 @@ export async function listStationPaymentLogs(stationId, { status = '', limit = 5
     })),
   };
 }
+
+const ALLOWED_RECORD_STATUSES = ['paid', 'waiting', 'processing', 'failed', 'expired'];
+
+function validateIsoDateParam(rawVal, fieldName) {
+  const clean = String(rawVal || '').trim();
+  if (!clean) return '';
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(clean)) {
+    throw makeHttpError(`Invalid ${fieldName} format. Expected YYYY-MM-DD.`, 400);
+  }
+  return clean;
+}
+
+/**
+ * Lists operator-scoped ePayment records (combined V5Pay attempts & finalized payments ledger)
+ * with strictly finalized paid KPI totals, search, station/status/date filters, and pagination.
+ */
+export async function listOperatorPaymentRecords(
+  operatorId,
+  {
+    stationId = '',
+    status = '',
+    search = '',
+    startDate = '',
+    endDate = '',
+    page = 1,
+    limit = 25,
+  } = {}
+) {
+  await ensureAdminTables();
+
+  const opId = Number(operatorId);
+  if (!Number.isInteger(opId) || opId <= 0) {
+    throw makeHttpError('Valid operatorId is required.', 400);
+  }
+
+  const cleanStationId = String(stationId || '').trim().toUpperCase();
+  const cleanStatus = String(status || '').trim().toLowerCase();
+  if (cleanStatus && !ALLOWED_RECORD_STATUSES.includes(cleanStatus)) {
+    throw makeHttpError(
+      'Invalid status filter. Must be one of: paid, waiting, processing, failed, expired.',
+      400
+    );
+  }
+
+  const cleanSearch = String(search || '').trim();
+  const cleanStartDate = validateIsoDateParam(startDate, 'startDate');
+  const cleanEndDate = validateIsoDateParam(endDate, 'endDate');
+
+  let safePage = Number(page);
+  if (!Number.isInteger(safePage) || safePage <= 0) {
+    safePage = 1;
+  }
+
+  let safeLimit = Number(limit);
+  if (!Number.isInteger(safeLimit) || safeLimit <= 0) {
+    safeLimit = 25;
+  }
+  if (safeLimit > 100) {
+    safeLimit = 100;
+  }
+  const offset = (safePage - 1) * safeLimit;
+
+  // 1. Summary KPIs (respecting operatorId, stationId & date filters; revenue counts ONLY paid rows)
+  const paidSummaryParams = [opId];
+  const paidSummaryConds = ["COALESCE(p.operator_id, o.operator_id, s.operator_id) = $1", "p.status = 'paid'"];
+  if (cleanStationId) {
+    paidSummaryParams.push(cleanStationId);
+    paidSummaryConds.push(`UPPER(p.station_id) = $${paidSummaryParams.length}`);
+  }
+  if (cleanStartDate) {
+    paidSummaryParams.push(cleanStartDate);
+    paidSummaryConds.push(
+      `DATE(COALESCE(p.paid_at, p.created_at) AT TIME ZONE 'Asia/Manila') >= $${paidSummaryParams.length}::date`
+    );
+  }
+  if (cleanEndDate) {
+    paidSummaryParams.push(cleanEndDate);
+    paidSummaryConds.push(
+      `DATE(COALESCE(p.paid_at, p.created_at) AT TIME ZONE 'Asia/Manila') <= $${paidSummaryParams.length}::date`
+    );
+  }
+
+  const attemptSummaryParams = [opId];
+  const attemptSummaryConds = ['COALESCE(pa.operator_id, o.operator_id, s.operator_id) = $1'];
+  if (cleanStationId) {
+    attemptSummaryParams.push(cleanStationId);
+    attemptSummaryConds.push(`UPPER(pa.station_id) = $${attemptSummaryParams.length}`);
+  }
+  if (cleanStartDate) {
+    attemptSummaryParams.push(cleanStartDate);
+    attemptSummaryConds.push(
+      `DATE(COALESCE(pa.paid_at, pa.created_at) AT TIME ZONE 'Asia/Manila') >= $${attemptSummaryParams.length}::date`
+    );
+  }
+  if (cleanEndDate) {
+    attemptSummaryParams.push(cleanEndDate);
+    attemptSummaryConds.push(
+      `DATE(COALESCE(pa.paid_at, pa.created_at) AT TIME ZONE 'Asia/Manila') <= $${attemptSummaryParams.length}::date`
+    );
+  }
+
+  const [paidKpiRes, attemptKpiRes] = await Promise.all([
+    query(
+      `SELECT
+         COALESCE(SUM(p.amount), 0) AS total_collected,
+         COUNT(*)::INT AS paid_count
+       FROM payments p
+       LEFT JOIN orders o ON o.id = p.order_id
+       LEFT JOIN locker_stations s ON UPPER(s.id) = UPPER(p.station_id)
+       WHERE ${paidSummaryConds.join(' AND ')};`,
+      paidSummaryParams
+    ),
+    query(
+      `SELECT
+         COUNT(*) FILTER (WHERE pa.status IN ('waiting', 'processing'))::INT AS pending_count,
+         COUNT(*) FILTER (WHERE pa.status IN ('failed', 'expired'))::INT AS failed_or_expired_count
+       FROM payment_attempts pa
+       LEFT JOIN orders o ON o.id = pa.order_id
+       LEFT JOIN locker_stations s ON UPPER(s.id) = UPPER(pa.station_id)
+       WHERE ${attemptSummaryConds.join(' AND ')};`,
+      attemptSummaryParams
+    ),
+  ]);
+
+  const paidKpi = paidKpiRes.rows[0] || {};
+  const attemptKpi = attemptKpiRes.rows[0] || {};
+
+  // 2. Unified operator-scoped records CTE + filters
+  const baseCteSql = `
+    WITH combined_records AS (
+      SELECT
+        'att-' || pa.id AS record_id,
+        'v5pay_attempt' AS source,
+        pa.order_id,
+        pa.station_id,
+        COALESCE(s.name, pa.station_id) AS station_name,
+        COALESCE(c.name, 'Customer') AS customer_name,
+        c.phone AS customer_phone,
+        opa.merchant_name AS merchant_name,
+        pa.provider,
+        pa.mode,
+        COALESCE(p_match.payment_method, 'qrph') AS payment_method,
+        pa.merchant_order_no,
+        pa.provider_trans_id,
+        COALESCE(p_match.reference_number, pa.provider_trans_id, pa.merchant_order_no) AS reference_number,
+        pa.amount,
+        pa.currency,
+        pa.status,
+        pa.raw_response_summary AS summary,
+        COALESCE(pa.paid_at, p_match.paid_at) AS paid_at,
+        pa.expires_at,
+        pa.created_at
+      FROM payment_attempts pa
+      LEFT JOIN orders o ON o.id = pa.order_id
+      LEFT JOIN customers c ON c.id = o.customer_id
+      LEFT JOIN locker_stations s ON UPPER(s.id) = UPPER(pa.station_id)
+      LEFT JOIN operator_payment_accounts opa ON opa.id = pa.payment_account_id
+      LEFT JOIN LATERAL (
+        SELECT payment_method, reference_number, paid_at
+        FROM payments
+        WHERE order_id = pa.order_id AND status = 'paid'
+        ORDER BY paid_at DESC, id DESC
+        LIMIT 1
+      ) p_match ON TRUE
+      WHERE COALESCE(pa.operator_id, o.operator_id, s.operator_id) = $1
+
+      UNION ALL
+
+      SELECT
+        'pay-' || p.id AS record_id,
+        'payment_ledger' AS source,
+        p.order_id,
+        p.station_id,
+        COALESCE(s.name, p.station_id) AS station_name,
+        COALESCE(c.name, 'Customer') AS customer_name,
+        c.phone AS customer_phone,
+        opa.merchant_name AS merchant_name,
+        COALESCE(p.payment_provider, 'v5pay') AS provider,
+        COALESCE(opa.mode, 'sandbox') AS mode,
+        COALESCE(p.payment_method, 'qrph') AS payment_method,
+        NULL::VARCHAR AS merchant_order_no,
+        NULL::VARCHAR AS provider_trans_id,
+        p.reference_number,
+        p.amount,
+        'PHP' AS currency,
+        p.status,
+        NULL::TEXT AS summary,
+        p.paid_at,
+        NULL::TIMESTAMP WITH TIME ZONE AS expires_at,
+        COALESCE(p.created_at, p.paid_at) AS created_at
+      FROM payments p
+      LEFT JOIN orders o ON o.id = p.order_id
+      LEFT JOIN customers c ON c.id = o.customer_id
+      LEFT JOIN locker_stations s ON UPPER(s.id) = UPPER(p.station_id)
+      LEFT JOIN operator_payment_accounts opa ON opa.id = s.payment_account_id
+      WHERE COALESCE(p.operator_id, o.operator_id, s.operator_id) = $1
+        AND p.status = 'paid'
+        AND NOT EXISTS (
+          SELECT 1 FROM payment_attempts pa2
+          WHERE pa2.order_id = p.order_id AND pa2.status = 'paid'
+        )
+    )
+  `;
+
+  const filterParams = [opId];
+  const filterConds = [];
+
+  if (cleanStationId) {
+    filterParams.push(cleanStationId);
+    filterConds.push(`UPPER(station_id) = $${filterParams.length}`);
+  }
+  if (cleanStatus) {
+    filterParams.push(cleanStatus);
+    filterConds.push(`LOWER(status) = $${filterParams.length}`);
+  }
+  if (cleanStartDate) {
+    filterParams.push(cleanStartDate);
+    filterConds.push(
+      `DATE(COALESCE(paid_at, created_at) AT TIME ZONE 'Asia/Manila') >= $${filterParams.length}::date`
+    );
+  }
+  if (cleanEndDate) {
+    filterParams.push(cleanEndDate);
+    filterConds.push(
+      `DATE(COALESCE(paid_at, created_at) AT TIME ZONE 'Asia/Manila') <= $${filterParams.length}::date`
+    );
+  }
+  if (cleanSearch) {
+    filterParams.push(`%${cleanSearch}%`);
+    const pIdx = `$${filterParams.length}`;
+    filterConds.push(
+      `(order_id ILIKE ${pIdx}
+        OR COALESCE(merchant_order_no, '') ILIKE ${pIdx}
+        OR COALESCE(provider_trans_id, '') ILIKE ${pIdx}
+        OR COALESCE(reference_number, '') ILIKE ${pIdx}
+        OR COALESCE(customer_name, '') ILIKE ${pIdx}
+        OR COALESCE(station_name, '') ILIKE ${pIdx})`
+    );
+  }
+
+  const whereClause = filterConds.length > 0 ? `WHERE ${filterConds.join(' AND ')}` : '';
+
+  const countRes = await query(
+    `${baseCteSql}
+     SELECT COUNT(*)::INT AS total_count
+     FROM combined_records
+     ${whereClause};`,
+    filterParams
+  );
+  const total = Number((countRes.rows[0] && countRes.rows[0].total_count) || 0);
+  const totalPages = Math.max(1, Math.ceil(total / safeLimit));
+
+  const listParams = [...filterParams, safeLimit, offset];
+  const limitIdx = filterParams.length + 1;
+  const offsetIdx = filterParams.length + 2;
+
+  const listRes = await query(
+    `${baseCteSql}
+     SELECT *
+     FROM combined_records
+     ${whereClause}
+     ORDER BY COALESCE(paid_at, created_at) DESC, created_at DESC, record_id DESC
+     LIMIT $${limitIdx} OFFSET $${offsetIdx};`,
+    listParams
+  );
+
+  return {
+    summary: {
+      totalCollected: Number(paidKpi.total_collected || 0),
+      paidCount: Number(paidKpi.paid_count || 0),
+      pendingCount: Number(attemptKpi.pending_count || 0),
+      failedOrExpiredCount: Number(attemptKpi.failed_or_expired_count || 0),
+    },
+    pagination: {
+      page: safePage,
+      limit: safeLimit,
+      total,
+      totalPages,
+    },
+    records: listRes.rows.map((row) => ({
+      recordId: row.record_id,
+      source: row.source,
+      orderId: row.order_id,
+      stationId: row.station_id,
+      stationName: row.station_name || row.station_id,
+      customerName: row.customer_name || 'Customer',
+      customerPhone: row.customer_phone || null,
+      merchantName: row.merchant_name || null,
+      provider: row.provider || 'v5pay',
+      mode: row.mode || 'sandbox',
+      paymentMethod: row.payment_method || 'qrph',
+      merchantOrderNo: row.merchant_order_no || null,
+      providerTransId: row.provider_trans_id || null,
+      referenceNumber: row.reference_number || null,
+      amount: Number(row.amount || 0),
+      currency: row.currency || 'PHP',
+      status: row.status,
+      summary: row.summary || '',
+      paidAt: row.paid_at || null,
+      expiresAt: row.expires_at || null,
+      createdAt: row.created_at,
+    })),
+  };
+}

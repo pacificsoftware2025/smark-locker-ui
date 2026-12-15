@@ -196,3 +196,41 @@ export async function handleV5PayWebhook(req, res, next) {
     next(err);
   }
 }
+
+/**
+ * GET /api/payments/records
+ * Lists operator-scoped payment records, V5Pay checkout attempts, and finalized KPIs.
+ */
+export async function handleListOperatorPaymentRecords(req, res, next) {
+  try {
+    const {
+      stationId = '',
+      status = '',
+      search = '',
+      startDate = '',
+      endDate = '',
+      page = 1,
+      limit = 25,
+    } = req.query || {};
+
+    const result = await paymentGatewayService.listOperatorPaymentRecords(req.user.id, {
+      stationId,
+      status,
+      search,
+      startDate,
+      endDate,
+      page,
+      limit,
+    });
+
+    return res.status(200).json({
+      success: true,
+      ...result,
+    });
+  } catch (err) {
+    if (err.statusCode) {
+      return res.status(err.statusCode).json({ success: false, message: err.message });
+    }
+    next(err);
+  }
+}
