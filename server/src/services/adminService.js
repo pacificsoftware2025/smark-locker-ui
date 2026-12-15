@@ -299,9 +299,20 @@ export async function listOperatorsWithMetrics() {
       SELECT
         operator_id,
         COUNT(*) FILTER (WHERE binding_status = 'BOUND_ACTIVE')::INT AS bound_locker_count,
-        COUNT(*)::INT AS total_station_count
+        COUNT(*)::INT AS total_station_count,
+        COUNT(*) FILTER (
+          WHERE binding_status = 'BOUND_ACTIVE' AND epayment_enabled = TRUE
+        )::INT AS epay_station_count
       FROM locker_stations
       WHERE operator_id IS NOT NULL
+      GROUP BY operator_id
+    ),
+    epay_counts AS (
+      SELECT
+        operator_id,
+        COUNT(*)::INT AS merchant_count,
+        COUNT(*) FILTER (WHERE is_enabled = TRUE)::INT AS active_merchant_count
+      FROM operator_payment_accounts
       GROUP BY operator_id
     ),
     order_counts AS (
@@ -334,12 +345,18 @@ export async function listOperatorsWithMetrics() {
       op.updated_at,
       COALESCE(sc.bound_locker_count, 0)::INT AS locker_count,
       COALESCE(sc.total_station_count, 0)::INT AS total_station_count,
+      COALESCE(sc.epay_station_count, 0)::INT AS epay_station_count,
+      COALESCE(ec.merchant_count, 0)::INT AS epay_merchant_count,
       COALESCE(oc.order_count, 0)::INT AS order_count,
       COALESCE(pt.total_revenue, 0) AS revenue,
       COALESCE(ofs.sms_enabled, FALSE) AS sms_enabled,
-      COALESCE(ofs.epayment_enabled, FALSE) AS epayment_enabled
+      (
+        COALESCE(ec.active_merchant_count, 0) > 0
+        OR COALESCE(sc.epay_station_count, 0) > 0
+      ) AS epayment_enabled
     FROM operators op
     LEFT JOIN station_counts sc ON sc.operator_id = op.id
+    LEFT JOIN epay_counts ec ON ec.operator_id = op.id
     LEFT JOIN order_counts oc ON oc.operator_id = op.id
     LEFT JOIN payment_totals pt ON pt.operator_id = op.id
     LEFT JOIN operator_feature_settings ofs ON ofs.operator_id = op.id
@@ -365,6 +382,8 @@ export async function listOperatorsWithMetrics() {
     featureSettings: {
       smsEnabled: Boolean(row.sms_enabled),
       epaymentEnabled: Boolean(row.epayment_enabled),
+      epayMerchantCount: Number(row.epay_merchant_count || 0),
+      epayStationCount: Number(row.epay_station_count || 0),
     },
   }));
 }
