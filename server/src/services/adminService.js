@@ -884,12 +884,13 @@ export async function listAdminAuditLogs({ action = '', limit = 100 } = {}) {
   }
 
   const params = [];
-  let whereClause = '';
+  const conditions = ["al.action <> 'AUTO_SUSPEND_EXPIRED_OPERATOR'"];
   const cleanAction = String(action || '').trim().toUpperCase();
   if (cleanAction !== '') {
     params.push(cleanAction);
-    whereClause = 'WHERE al.action = $1';
+    conditions.push(`al.action = $${params.length}`);
   }
+  const whereClause = `WHERE ${conditions.join(' AND ')}`;
 
   params.push(safeLimit);
   const limitIdx = params.length;

@@ -106,7 +106,7 @@ export async function syncExpiredOperators(operatorId = null) {
          AND status = 'active'
          AND valid_until IS NOT NULL
          AND valid_until <= CURRENT_TIMESTAMP
-       RETURNING id, name, email, valid_until`,
+       RETURNING id, name, username, email, valid_until`,
       [numId]
     );
   } else {
@@ -116,37 +116,28 @@ export async function syncExpiredOperators(operatorId = null) {
        WHERE status = 'active'
          AND valid_until IS NOT NULL
          AND valid_until <= CURRENT_TIMESTAMP
-       RETURNING id, name, email, valid_until`
+       RETURNING id, name, username, email, valid_until`
     );
   }
 
   const expiredRows = expiredRes.rows || [];
   for (let i = 0; i < expiredRows.length; i += 1) {
     const row = expiredRows[i];
-    try {
-      await query(
-        `INSERT INTO admin_audit_logs (super_admin_id, action, target_type, target_id, details)
-         VALUES (NULL, 'AUTO_SUSPEND_EXPIRED_OPERATOR', 'operator', $1, $2::jsonb)`,
-        [
-          String(row.id),
-          JSON.stringify({
-            operatorEmail: row.email,
-            validUntil: row.valid_until,
-            reason: 'Validity period expired',
-          }),
-        ]
-      );
-    } catch (auditErr) {
-      // Non-blocking if admin_audit_logs does not exist yet
-    }
+    const identityLabel = row.username || row.email;
 
+    // Auto-suspension is a system lifecycle event — log strictly to System Logs > System Message
     await recordSystemLog({
       category: 'system',
       sourceId: 'Op #' + row.id,
       tag: 'Subscription Expired',
       severity: 'warning',
-      message: `Operator ${row.name || row.email} (${row.email}) was automatically suspended after subscription expiration.`,
-      details: { operatorId: row.id, email: row.email, validUntil: row.valid_until },
+      message: `Operator ${row.name || identityLabel} (${identityLabel}) was automatically suspended after subscription expiration.`,
+      details: {
+        operatorId: row.id,
+        username: row.username || null,
+        email: row.email,
+        validUntil: row.valid_until,
+      },
     });
   }
 
