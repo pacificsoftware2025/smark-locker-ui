@@ -1,10 +1,37 @@
 import { ENV } from '../config/env';
+import {
+  getStoredDeviceToken,
+  saveStoredDeviceToken,
+  clearStoredDeviceToken,
+} from './storage';
+import { getNativeKioskPairingKey } from '../native/LockerBridge';
 
-function kioskFetch(url, options = {}) {
+async function resolveUnboundProvisioningKey() {
+  if (ENV.kioskApiKey) {
+    return ENV.kioskApiKey;
+  }
+  return await getNativeKioskPairingKey();
+}
+
+// Central HTTP helper for all Kiosk -> Express API requests.
+// Similar to Express middleware in reverse:
+//   - Bound kiosks send ONLY `x-station-token` (their per-station deviceToken).
+//   - Unbound kiosks resolve the provisioning key (env or native BuildConfig) for `x-kiosk-key`.
+async function kioskFetch(url, options = {}) {
   const headers = {
     ...(options.headers || {}),
-    'x-kiosk-key': ENV.kioskApiKey,
   };
+
+  const deviceToken = await getStoredDeviceToken();
+  if (deviceToken) {
+    headers['x-station-token'] = deviceToken;
+  } else {
+    const pairingKey = await resolveUnboundProvisioningKey();
+    if (pairingKey) {
+      headers['x-kiosk-key'] = pairingKey;
+    }
+  }
+
   return fetch(url, { ...options, headers });
 }
 
@@ -501,11 +528,39 @@ export async function pollPairingStatus(stationId) {
   const url = `${ENV.apiBaseUrl}/stations/${encodeURIComponent(stationId)}/pairing-status`;
 
   try {
+    const hadStationToken = Boolean(await getStoredDeviceToken());
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 8000);
 
-    const response = await kioskFetch(url, { signal: controller.signal });
+    let response = await kioskFetch(url, { signal: controller.signal });
     clearTimeout(timeoutId);
+
+    // If the station was unbound on the server, its old deviceToken is revoked (HTTP 401).
+    // Clear the stale token immediately so the kiosk drops back to UNBOUND cleanly.
+    if (response.status === 401 && hadStationToken) {
+      await clearStoredDeviceToken();
+      const retryPairingKey = await resolveUnboundProvisioningKey();
+      if (retryPairingKey) {
+        const retryController = new AbortController();
+        const retryTimer = setTimeout(() => retryController.abort(), 8000);
+        response = await fetch(url, {
+          headers: { 'x-kiosk-key': retryPairingKey },
+          signal: retryController.signal,
+        });
+        clearTimeout(retryTimer);
+      } else {
+        return {
+          success: true,
+          stationId: stationId,
+          bindingStatus: 'UNBOUND',
+          exists: true,
+          operatorName: null,
+          operatorEmail: '',
+          pairingCode: null,
+          pairingRequestedAt: null,
+        };
+      }
+    }
 
     if (response.ok) {
       const result = await response.json();
@@ -514,13 +569,15 @@ export async function pollPairingStatus(stationId) {
         success: true,
         stationId: result.stationId,
         bindingStatus: result.bindingStatus || 'UNBOUND',
-        pairingCode: result.pairingCode,
+        pairingCode: result.pairingCode || null,
+        pairingRequestedAt: result.pairingRequestedAt || null,
         stationName: result.stationName,
         address: result.address,
         totalDoors: realDoors,
         total_compartments: realDoors,
         exists: result.exists !== false,
         operatorName: result.operatorName || result.operator_name || null,
+        operatorEmail: result.operatorEmail || result.operator_email || '',
       };
     }
   } catch (err) {
@@ -575,9 +632,27 @@ export async function confirmPairingHandshake(stationId, pairingCode) {
 
     if (response.ok) {
       const result = await response.json();
+      if (!result || !result.success) {
+        return {
+          success: false,
+          message: (result && result.message) || 'Pairing confirmation rejected by server.',
+        };
+      }
+
+      // Store the per-station deviceToken returned once from pair-confirm so future
+      // station-scoped requests include it in the `x-station-token` header.
+      const deviceToken =
+        (result && result.deviceToken) ||
+        (result && result.data && result.data.deviceToken) ||
+        '';
+      if (deviceToken) {
+        await saveStoredDeviceToken(deviceToken);
+      }
+
       return {
         success: true,
         message: result.message || 'Kiosk paired successfully.',
+        deviceToken: deviceToken,
         data: result.data,
       };
     } else {
@@ -666,8 +741,8 @@ export async function fetchStationPricing(stationId) {
 
 /**
  * Verifies the 6-digit Kiosk Master Setup PIN against the PostgreSQL platform_settings table.
- * Returns { reachable: true, valid, message } when server responds,
- * or { reachable: false } when offline/unreachable so the kiosk can use its local fallback.
+ * Returns { reachable: true, valid, message } when server responds (including HTTP 400/401/403/429),
+ * or { reachable: false } when offline/unreachable.
  */
 export async function verifyMasterSetupPin(pin) {
   const url = `${ENV.apiBaseUrl}/stations/verify-master-pin`;
@@ -702,11 +777,20 @@ export async function verifyMasterSetupPin(pin) {
       };
     }
 
-    if (response.status === 400 || response.status === 401 || response.status === 403) {
+    if (
+      response.status === 400 ||
+      response.status === 401 ||
+      response.status === 403 ||
+      response.status === 429
+    ) {
+      let defaultMessage = 'Incorrect Master Security PIN. Access denied.';
+      if (response.status === 429) {
+        defaultMessage = 'Too many Master PIN attempts. Please wait a moment and try again.';
+      }
       return {
         reachable: true,
         valid: false,
-        message: (json && json.message) || 'Incorrect Master Security PIN. Access denied.',
+        message: (json && json.message) || defaultMessage,
       };
     }
 

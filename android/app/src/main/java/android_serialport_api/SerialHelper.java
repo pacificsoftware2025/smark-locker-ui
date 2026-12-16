@@ -18,13 +18,14 @@ import android_serialport_api.SerialPort;
 public abstract class SerialHelper {
 
     private SerialPort mSerialPort;
-    private OutputStream mOutputStream;
-    private InputStream mInputStream;
+    private volatile OutputStream mOutputStream;
+    private volatile InputStream mInputStream;
     private ReadThread mReadThread;
     private SendThread mSendThread;
+    private final Object streamLock = new Object();
     private String sPort="/dev/ttyS3";
     private int iBaudRate=9600;
-    private boolean _isOpen=false;
+    private volatile boolean _isOpen=false;
     private byte[] _bLoopData=new byte[]{0x30};
     private int iDelay=500;
     //----------------------------------------------------
@@ -43,34 +44,55 @@ public abstract class SerialHelper {
     }
     //----------------------------------------------------
     public void open() throws SecurityException, IOException, InvalidParameterException {
-        mSerialPort =  new SerialPort(new File(sPort), iBaudRate, 0);
-        mOutputStream = mSerialPort.getOutputStream();
-        mInputStream = mSerialPort.getInputStream();
-        mReadThread = new ReadThread();
-        mReadThread.start();
-        mSendThread = new SendThread();
-        mSendThread.setSuspendFlag();
-        mSendThread.start();
-        _isOpen=true;
+        synchronized (streamLock) {
+            if (_isOpen) {
+                return;
+            }
+            mSerialPort =  new SerialPort(new File(sPort), iBaudRate, 0);
+            mOutputStream = mSerialPort.getOutputStream();
+            mInputStream = mSerialPort.getInputStream();
+            mReadThread = new ReadThread();
+            mReadThread.start();
+            mSendThread = new SendThread();
+            mSendThread.setSuspendFlag();
+            mSendThread.start();
+            _isOpen=true;
+        }
     }
     //----------------------------------------------------
     public void close(){
-        if (mReadThread != null)
-            mReadThread.interrupt();
-        if (mSerialPort != null) {
-            mSerialPort.close();
-            mSerialPort = null;
+        synchronized (streamLock) {
+            if (mReadThread != null) {
+                mReadThread.interrupt();
+                mReadThread = null;
+            }
+            if (mSendThread != null) {
+                mSendThread.interrupt();
+                mSendThread = null;
+            }
+            if (mSerialPort != null) {
+                mSerialPort.close();
+                mSerialPort = null;
+            }
+            mOutputStream = null;
+            mInputStream = null;
+            _isOpen=false;
         }
-        _isOpen=false;
     }
     //----------------------------------------------------
     public void send(byte[] bOutArray){
-        try
-        {
-            mOutputStream.write(bOutArray);
-        } catch (IOException e)
-        {
-            e.printStackTrace();
+        synchronized (streamLock) {
+            if (mOutputStream == null) {
+                throw new IllegalStateException("Serial output stream is not open");
+            }
+            try
+            {
+                mOutputStream.write(bOutArray);
+                mOutputStream.flush();
+            } catch (IOException e)
+            {
+                throw new RuntimeException("Serial write failed: " + e.getMessage(), e);
+            }
         }
     }
     //----------------------------------------------------

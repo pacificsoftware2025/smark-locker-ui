@@ -17,6 +17,8 @@ android/build/
 android/app/.cxx/
 android/.cxx/
 android/local.properties
+android/keystore.properties
+android/app/keystore.properties
 android/app/*.keystore
 android/app/*.jks
 android/app/src/main/assets/index.android.bundle

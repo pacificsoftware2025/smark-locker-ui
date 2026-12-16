@@ -1,4 +1,4 @@
-import { NativeModules } from 'react-native';
+import { NativeModules, Platform } from 'react-native';
 import { ENV } from '../config/env';
 import { LoggerService } from '../services/logger';
 
@@ -75,8 +75,15 @@ export async function openLockerDoor(boardId, doorNumber, timeoutMs = ENV.serial
   if (LockerModule && typeof LockerModule.openBox === 'function') {
     try {
       const result = await LockerModule.openBox(boardId, doorNumber, timeoutMs);
+      if (result !== 'SUCCESS') {
+        const hardwareRejectedError = new Error(
+          `Hardware did not confirm door unlock for Board ${boardId}, Door #${doorNumber} (status: ${String(result || 'UNKNOWN')}).`
+        );
+        LoggerService.addLog('ERROR', 'SERIAL_RS485', hardwareRejectedError.message);
+        throw hardwareRejectedError;
+      }
       LoggerService.addLog('SUCCESS', 'RELAY', `Hardware openBox: Board ${boardId}, Door #${doorNumber} (${result}).`);
-      return result; // "SUCCESS" or "SUCCESS_NO_HARDWARE"
+      return result;
     } catch (hardwareError) {
       console.error('Serial hardware error:', hardwareError.message);
       LoggerService.addLog('ERROR', 'SERIAL_RS485', `RS485 openBox error: Board ${boardId}, Door #${doorNumber}: ${hardwareError.message}`);
@@ -84,9 +91,15 @@ export async function openLockerDoor(boardId, doorNumber, timeoutMs = ENV.serial
     }
   }
 
-  // Development / Simulator fallback:
-  console.log(`[DEV MODE] Simulated opening Locker: Board ${boardId}, Door ${doorNumber}`);
-  LoggerService.addLog('HARDWARE', 'RELAY', `[SIMULATION] openBox: Board ${boardId}, Door #${doorNumber} (Simulated 200ms pulse).`);
+  if (Platform.OS === 'android') {
+    const missingModuleErr = new Error('Native LockerModule hardware bridge is not available.');
+    LoggerService.addLog('ERROR', 'SERIAL_RS485', missingModuleErr.message);
+    throw missingModuleErr;
+  }
+
+  // Web Browser Preview Simulation fallback:
+  console.log(`[WEB PREVIEW] Simulated opening Locker: Board ${boardId}, Door ${doorNumber}`);
+  LoggerService.addLog('HARDWARE', 'RELAY', `[SIMULATION] openBox: Board ${boardId}, Door #${doorNumber} (Web preview pulse).`);
   return 'SUCCESS';
 }
 
@@ -106,12 +119,13 @@ export async function isLockerBoxOpen(boardId, doorNumber) {
 }
 
 /**
- * Saves machine configuration to Android SharedPreferences.
+ * Saves full station JSON configuration to Android SharedPreferences.
  */
-export async function saveNativeMachineConfig(stationId, stationName, totalDoors) {
+export async function saveNativeMachineConfig(config) {
   if (LockerModule && typeof LockerModule.saveMachineConfig === 'function') {
     try {
-      return await LockerModule.saveMachineConfig(stationId, stationName, totalDoors);
+      const payload = typeof config === 'string' ? config : JSON.stringify(config || {});
+      return await LockerModule.saveMachineConfig(payload);
     } catch (err) {
       console.warn('Failed to save native config:', err.message);
     }
@@ -120,12 +134,22 @@ export async function saveNativeMachineConfig(stationId, stationName, totalDoors
 }
 
 /**
- * Reads machine configuration from Android SharedPreferences.
+ * Reads full station JSON configuration from Android SharedPreferences.
  */
 export async function getNativeMachineConfig() {
   if (LockerModule && typeof LockerModule.getMachineConfig === 'function') {
     try {
       const config = await LockerModule.getMachineConfig();
+      if (config && config.configJson) {
+        try {
+          const parsed = JSON.parse(config.configJson);
+          if (parsed && parsed.stationId) {
+            return parsed;
+          }
+        } catch (parseErr) {
+          console.warn('Failed to parse native stationConfigJson:', parseErr.message);
+        }
+      }
       if (config && config.stationId) {
         return config;
       }
@@ -134,4 +158,28 @@ export async function getNativeMachineConfig() {
     }
   }
   return null;
+}
+
+let cachedNativePairingKey = null;
+
+/**
+ * Reads the build-time Android kiosk provisioning key from LockerModule.getKioskPairingKey().
+ * Like reading an environment secret on Express startup, except scoped strictly to the APK;
+ * returns '' on web preview so secrets are never shipped in web/dist.
+ */
+export async function getNativeKioskPairingKey() {
+  if (cachedNativePairingKey !== null) {
+    return cachedNativePairingKey;
+  }
+  if (LockerModule && typeof LockerModule.getKioskPairingKey === 'function') {
+    try {
+      const key = await LockerModule.getKioskPairingKey();
+      cachedNativePairingKey = typeof key === 'string' ? key.trim() : '';
+      return cachedNativePairingKey;
+    } catch (err) {
+      console.warn('Failed to read native kiosk pairing key:', err.message);
+    }
+  }
+  cachedNativePairingKey = '';
+  return '';
 }

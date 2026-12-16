@@ -6,18 +6,21 @@ import {
   FaceScanCameraPreview,
   getFaceCameraStatus,
   captureFaceEmbedding,
+  isNativeFaceScanSupported,
 } from '../native/FaceScanBridge';
 
 // ==============================================================================
 // REACT NATIVE COMPONENT: PickupScreen
-// Step 3A: Defaults to Face Scan recognition with fallback to 6-digit SMS PIN.
+// Step 3A: Defaults to Face Scan recognition when native hardware is supported,
+// otherwise defaults to 6-digit SMS Claim PIN with Face Scan UI hidden.
 // ==============================================================================
 export function PickupScreen(props) {
   const onCancel = props.onCancel;
   const onUnlockSuccess = props.onUnlockSuccess;
   const stationId = props.stationId || '';
 
-  const [pickupMode, setPickupMode] = useState('face'); // 'face' | 'pin'
+  const faceScanSupported = isNativeFaceScanSupported();
+  const [pickupMode, setPickupMode] = useState(faceScanSupported ? 'face' : 'pin'); // 'face' | 'pin'
 
   // 6-digit claim PIN code state
   const [pin, setPin] = useState('');
@@ -31,7 +34,7 @@ export function PickupScreen(props) {
   const [scanError, setScanError] = useState('');
 
   useEffect(function () {
-    if (pickupMode !== 'face') return;
+    if (!faceScanSupported || pickupMode !== 'face') return;
 
     let mounted = true;
     async function pollCam() {
@@ -51,10 +54,10 @@ export function PickupScreen(props) {
       mounted = false;
       clearInterval(timer);
     };
-  }, [pickupMode]);
+  }, [faceScanSupported, pickupMode]);
 
   async function handleScanPickupFace() {
-    if (isScanning || isVerifying) return;
+    if (!faceScanSupported || isScanning || isVerifying) return;
     setScanError('');
     setIsScanning(true);
 
@@ -87,6 +90,9 @@ export function PickupScreen(props) {
   }
 
   function handleSwitchToFace() {
+    if (!faceScanSupported) {
+      return;
+    }
     setErrorMessage('');
     setScanError('');
     setPickupMode('face');
@@ -188,12 +194,12 @@ export function PickupScreen(props) {
       {/* ------------------------------------------------------------- */}
       {/* FACE SCAN PICKUP OR PIN ENTRY & TOUCH NUMPAD                  */}
       {/* ------------------------------------------------------------- */}
-      {pickupMode === 'face' ? (
+      {faceScanSupported && pickupMode === 'face' ? (
         <View style={styles.body}>
           <View style={styles.titleGroup}>
             <Text style={styles.mainTitle}>Face Scan Pickup</Text>
             <Text style={styles.subTitle}>
-              Center your face in the camera frame to verify and claim your laundry.
+              Center your face in the camera frame and blink once to verify and claim your laundry.
             </Text>
           </View>
 
@@ -298,7 +304,7 @@ export function PickupScreen(props) {
       {/* SUBMIT BUTTON & MODE TOGGLE (Min 48-58px Touch Targets)       */}
       {/* ------------------------------------------------------------- */}
       <View style={styles.footer}>
-        {pickupMode === 'face' ? (
+        {faceScanSupported && pickupMode === 'face' ? (
           <>
             <TouchableOpacity
               activeOpacity={0.85}
@@ -312,7 +318,7 @@ export function PickupScreen(props) {
               {isScanning ? (
                 <View style={styles.verifyingRow}>
                   <ActivityIndicator color={COLORS.white} size="small" />
-                  <Text style={styles.claimBtnText}>Verifying Face...</Text>
+                  <Text style={styles.claimBtnText}>Verifying (Please Blink)...</Text>
                 </View>
               ) : (
                 <View style={styles.verifyingRow}>
@@ -355,14 +361,16 @@ export function PickupScreen(props) {
               )}
             </TouchableOpacity>
 
-            <TouchableOpacity
-              activeOpacity={0.8}
-              onPress={handleSwitchToFace}
-              disabled={isVerifying}
-              style={styles.altModeBtn}
-            >
-              <Text style={styles.altModeBtnText}>Use Face Scan Instead</Text>
-            </TouchableOpacity>
+            {faceScanSupported && (
+              <TouchableOpacity
+                activeOpacity={0.8}
+                onPress={handleSwitchToFace}
+                disabled={isVerifying}
+                style={styles.altModeBtn}
+              >
+                <Text style={styles.altModeBtnText}>Use Face Scan Instead</Text>
+              </TouchableOpacity>
+            )}
           </>
         )}
       </View>

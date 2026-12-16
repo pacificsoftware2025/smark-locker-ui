@@ -30,6 +30,22 @@ static const char *TAG="serial_port";
 #define LOGD(fmt, args...) __android_log_print(ANDROID_LOG_DEBUG, TAG, fmt, ##args)
 #define LOGE(fmt, args...) __android_log_print(ANDROID_LOG_ERROR, TAG, fmt, ##args)
 
+/* Strict allowlist matching ^/dev/tty(S|USB)[0-4]$ */
+static int is_valid_serial_path(const char *path)
+{
+	if (path == NULL) {
+		return 0;
+	}
+	size_t len = strlen(path);
+	if (len == 10 && strncmp(path, "/dev/ttyS", 9) == 0) {
+		return (path[9] >= '0' && path[9] <= '4');
+	}
+	if (len == 12 && strncmp(path, "/dev/ttyUSB", 11) == 0) {
+		return (path[11] >= '0' && path[11] <= '4');
+	}
+	return 0;
+}
+
 static speed_t getBaudrate(jint baudrate)
 {
 	switch(baudrate) {
@@ -76,15 +92,19 @@ static speed_t getBaudrate(jint baudrate)
 JNIEXPORT jobject JNICALL Java_android_1serialport_1api_SerialPort_open
   (JNIEnv *env, jclass thiz, jstring path, jint baudrate, jint flags)
 {
-	int fd;
+	int fd = -1;
 	speed_t speed;
-	jobject mFileDescriptor;
+	jobject mFileDescriptor = NULL;
+
+	if (env == NULL || path == NULL) {
+		LOGE("Invalid JNI arguments in SerialPort.open");
+		return NULL;
+	}
 
 	/* Check arguments */
 	{
 		speed = getBaudrate(baudrate);
-		if (speed == -1) {
-			/* TODO: throw an exception */
+		if (speed == (speed_t)-1) {
 			LOGE("Invalid baudrate");
 			return NULL;
 		}
@@ -92,17 +112,25 @@ JNIEXPORT jobject JNICALL Java_android_1serialport_1api_SerialPort_open
 
 	/* Opening device */
 	{
-		jboolean iscopy;
+		jboolean iscopy = JNI_FALSE;
 		const char *path_utf = (*env)->GetStringUTFChars(env, path, &iscopy);
+		if (path_utf == NULL) {
+			LOGE("GetStringUTFChars returned NULL");
+			return NULL;
+		}
+
+		if (!is_valid_serial_path(path_utf)) {
+			LOGE("Rejected invalid serial device path: %s", path_utf);
+			(*env)->ReleaseStringUTFChars(env, path, path_utf);
+			return NULL;
+		}
+
 		LOGD("Opening serial port %s with flags 0x%x", path_utf, O_RDWR | flags);
 		fd = open(path_utf, O_RDWR | flags);
 		LOGD("open() fd = %d", fd);
 		(*env)->ReleaseStringUTFChars(env, path, path_utf);
-		if (fd == -1)
-		{
-			/* Throw an exception */
+		if (fd == -1) {
 			LOGE("Cannot open port");
-			/* TODO: throw an exception */
 			return NULL;
 		}
 	}
@@ -111,11 +139,9 @@ JNIEXPORT jobject JNICALL Java_android_1serialport_1api_SerialPort_open
 	{
 		struct termios cfg;
 		LOGD("Configuring serial port");
-		if (tcgetattr(fd, &cfg))
-		{
+		if (tcgetattr(fd, &cfg)) {
 			LOGE("tcgetattr() failed");
 			close(fd);
-			/* TODO: throw an exception */
 			return NULL;
 		}
 
@@ -123,11 +149,9 @@ JNIEXPORT jobject JNICALL Java_android_1serialport_1api_SerialPort_open
 		cfsetispeed(&cfg, speed);
 		cfsetospeed(&cfg, speed);
 
-		if (tcsetattr(fd, TCSANOW, &cfg))
-		{
+		if (tcsetattr(fd, TCSANOW, &cfg)) {
 			LOGE("tcsetattr() failed");
 			close(fd);
-			/* TODO: throw an exception */
 			return NULL;
 		}
 	}
@@ -135,9 +159,29 @@ JNIEXPORT jobject JNICALL Java_android_1serialport_1api_SerialPort_open
 	/* Create a corresponding file descriptor */
 	{
 		jclass cFileDescriptor = (*env)->FindClass(env, "java/io/FileDescriptor");
+		if (cFileDescriptor == NULL) {
+			LOGE("FindClass(java/io/FileDescriptor) returned NULL");
+			close(fd);
+			return NULL;
+		}
 		jmethodID iFileDescriptor = (*env)->GetMethodID(env, cFileDescriptor, "<init>", "()V");
+		if (iFileDescriptor == NULL) {
+			LOGE("GetMethodID(FileDescriptor.<init>) returned NULL");
+			close(fd);
+			return NULL;
+		}
 		jfieldID descriptorID = (*env)->GetFieldID(env, cFileDescriptor, "descriptor", "I");
+		if (descriptorID == NULL) {
+			LOGE("GetFieldID(FileDescriptor.descriptor) returned NULL");
+			close(fd);
+			return NULL;
+		}
 		mFileDescriptor = (*env)->NewObject(env, cFileDescriptor, iFileDescriptor);
+		if (mFileDescriptor == NULL) {
+			LOGE("NewObject(FileDescriptor) returned NULL");
+			close(fd);
+			return NULL;
+		}
 		(*env)->SetIntField(env, mFileDescriptor, descriptorID, (jint)fd);
 	}
 
@@ -152,16 +196,37 @@ JNIEXPORT jobject JNICALL Java_android_1serialport_1api_SerialPort_open
 JNIEXPORT void JNICALL Java_android_1serialport_1api_SerialPort_close
   (JNIEnv *env, jobject thiz)
 {
+	if (env == NULL || thiz == NULL) {
+		return;
+	}
+
 	jclass SerialPortClass = (*env)->GetObjectClass(env, thiz);
+	if (SerialPortClass == NULL) {
+		return;
+	}
 	jclass FileDescriptorClass = (*env)->FindClass(env, "java/io/FileDescriptor");
+	if (FileDescriptorClass == NULL) {
+		return;
+	}
 
 	jfieldID mFdID = (*env)->GetFieldID(env, SerialPortClass, "mFd", "Ljava/io/FileDescriptor;");
+	if (mFdID == NULL) {
+		return;
+	}
 	jfieldID descriptorID = (*env)->GetFieldID(env, FileDescriptorClass, "descriptor", "I");
+	if (descriptorID == NULL) {
+		return;
+	}
 
 	jobject mFd = (*env)->GetObjectField(env, thiz, mFdID);
+	if (mFd == NULL) {
+		return;
+	}
+
 	jint descriptor = (*env)->GetIntField(env, mFd, descriptorID);
-
-	LOGD("close(fd = %d)", descriptor);
-	close(descriptor);
+	if (descriptor >= 0) {
+		LOGD("close(fd = %d)", descriptor);
+		close(descriptor);
+		(*env)->SetIntField(env, mFd, descriptorID, (jint)-1);
+	}
 }
-

@@ -136,8 +136,8 @@ public class SerialControl extends SerialHelper {
     private static final long DeFaultDelayTime = 3000; //默认延迟时间
 
 
-    private boolean lastRevMSGIsOk = false; //是否有数据到达
-    private String lastRevMSG;                //最后一次接收串口数据
+    private volatile boolean lastRevMSGIsOk = false; //是否有数据到达
+    private volatile String lastRevMSG = "";         //最后一次接收串口数据
 
     private boolean initDll = false;     //是否初始化
 
@@ -174,30 +174,42 @@ public class SerialControl extends SerialHelper {
 
     public ResultMsg Init(String port, LockBoardType type)
     {
-        //如果初始化，不再初始化
-        if (initDll)
-        {
-            return new ResultMsg(ErrorType.No_Init);
+        synchronized (SerialServer.SERIAL_LOCK) {
+            //如果初始化，不再初始化
+            if (initDll)
+            {
+                return new ResultMsg(ErrorType.No_Init);
+            }
+
+            lockBoardType = type;
+
+            if (port == null || port.length() == 0)
+            {
+                return new ResultMsg(ErrorType.Invalid_COM_PORT);
+            }
+
+            this.setPort(port);
+
+            //---- 打开串口
+            try{
+                this.open();
+            }catch (Exception e){
+                return new ResultMsg(ErrorType.Invalid_COM_PORT,e.getMessage());
+            }
+
+            initDll = true;
+            return new ResultMsg(ErrorType.No_Error);
         }
+    }
 
-        lockBoardType = type;
-
-        if (port == null || port.length() == 0)
-        {
-            return new ResultMsg(ErrorType.Invalid_COM_PORT);
+    @Override
+    public void close() {
+        synchronized (SerialServer.SERIAL_LOCK) {
+            initDll = false;
+            lastRevMSGIsOk = false;
+            lastRevMSG = "";
+            super.close();
         }
-
-        this.setPort(port);
-
-        //---- 打开串口
-        try{
-            this.open();
-        }catch (Exception e){
-            return new ResultMsg(ErrorType.Invalid_COM_PORT,e.getMessage());
-        }
-
-        initDll = true;
-        return new ResultMsg(ErrorType.No_Error);
     }
 
     /**
@@ -208,28 +220,31 @@ public class SerialControl extends SerialHelper {
      */
     public ResultMsg hasBoard(int box, long delayTime)
     {
-        lastRevMSGIsOk = false;
+        synchronized (SerialServer.SERIAL_LOCK) {
+            lastRevMSG = "";
+            lastRevMSGIsOk = false;
 
-        if (!initDll)
-        {
-            return new ResultMsg(ErrorType.No_Init);
-        }
+            if (!initDll)
+            {
+                return new ResultMsg(ErrorType.No_Init);
+            }
 
-        if (lockBoardType == LockBoardType.ATZL)
-        {
-            return new ResultMsg(ErrorType.Invalid_Lock_Board_Type);
-        }
-        else if (lockBoardType == LockBoardType.ATJM)
-        {
-            return new ResultMsg(ErrorType.Invalid_Lock_Board_Type);
-        }
-        else if (lockBoardType == LockBoardType.ATAT)
-        {
-            return hasBoardAT(box, delayTime);
-        }
-        else
-        {
-            return new ResultMsg(ErrorType.Invalid_Lock_Board_Type);
+            if (lockBoardType == LockBoardType.ATZL)
+            {
+                return new ResultMsg(ErrorType.Invalid_Lock_Board_Type);
+            }
+            else if (lockBoardType == LockBoardType.ATJM)
+            {
+                return new ResultMsg(ErrorType.Invalid_Lock_Board_Type);
+            }
+            else if (lockBoardType == LockBoardType.ATAT)
+            {
+                return hasBoardAT(box, delayTime);
+            }
+            else
+            {
+                return new ResultMsg(ErrorType.Invalid_Lock_Board_Type);
+            }
         }
     }
     private ResultMsg hasBoardAT(int box, long delayTime)
@@ -366,29 +381,31 @@ public class SerialControl extends SerialHelper {
      * @return 0成功，其他失败
      */
     public ResultMsg OpenBox(int box, int door, long delayTime){
+        synchronized (SerialServer.SERIAL_LOCK) {
+            lastRevMSG = "";
+            lastRevMSGIsOk = false;
 
-        lastRevMSGIsOk = false;
+            if (!initDll)
+            {
+                return new ResultMsg(ErrorType.No_Init);
+            }
 
-        if (!initDll)
-        {
-            return new ResultMsg(ErrorType.No_Init);
-        }
-
-        if (lockBoardType == LockBoardType.ATZL)
-        {
-            return new ResultMsg(ErrorType.Invalid_Lock_Board_Type);
-        }
-        else if (lockBoardType == LockBoardType.ATJM)
-        {
-            return new ResultMsg(ErrorType.Invalid_Lock_Board_Type);
-        }
-        else if (lockBoardType == LockBoardType.ATAT)
-        {
-            return OpenBoxAT(box, door, delayTime);
-        }
-        else
-        {
-            return new ResultMsg(ErrorType.Invalid_Lock_Board_Type);
+            if (lockBoardType == LockBoardType.ATZL)
+            {
+                return new ResultMsg(ErrorType.Invalid_Lock_Board_Type);
+            }
+            else if (lockBoardType == LockBoardType.ATJM)
+            {
+                return new ResultMsg(ErrorType.Invalid_Lock_Board_Type);
+            }
+            else if (lockBoardType == LockBoardType.ATAT)
+            {
+                return OpenBoxAT(box, door, delayTime);
+            }
+            else
+            {
+                return new ResultMsg(ErrorType.Invalid_Lock_Board_Type);
+            }
         }
     }
 
@@ -448,60 +465,83 @@ public class SerialControl extends SerialHelper {
             return new ResultMsg(ErrorType.Communication_Timeout);
         }
 
-        Log.i("LockTest", "<< " + lastRevMSG);
+        String reply = lastRevMSG;
+        if (reply == null) {
+            reply = "";
+        }
+        reply = reply.trim().toUpperCase();
+        Log.i("LockTest", "<< " + reply);
 
-        if (lastRevMSG.length() <18)
+        if (reply.length() < 18 || (reply.length() % 2) != 0)
         {
             return new ResultMsg(ErrorType.Communication_Error,"Communication protocol error");
+        }
+
+        if (!reply.startsWith("5A5A"))
+        {
+            return new ResultMsg(ErrorType.Communication_Error,"Communication protocol error");
+        }
+
+        // Verify XOR checksum (bytes 2 .. len-2), board ID (byte 2), and command code (byte 5 == 0x04)
+        int replyBoardId;
+        int replyCmd;
+        try {
+            int computedXor = 0;
+            for (int i = 4; i < reply.length() - 2; i += 2) {
+                computedXor ^= Integer.parseInt(reply.substring(i, i + 2), 16);
+            }
+            int packetXor = Integer.parseInt(reply.substring(reply.length() - 2), 16);
+            if (computedXor != packetXor) {
+                return new ResultMsg(ErrorType.Communication_Error, "Controller reply checksum mismatch");
+            }
+
+            replyBoardId = Integer.parseInt(reply.substring(4, 6), 16);
+            replyCmd = Integer.parseInt(reply.substring(10, 12), 16);
+        } catch (NumberFormatException hexErr) {
+            return new ResultMsg(ErrorType.Communication_Error, "Invalid hex payload in controller reply");
+        }
+
+        if (replyBoardId != box) {
+            return new ResultMsg(ErrorType.Communication_Error, "Reply board ID mismatch");
+        }
+        if (replyCmd != 0x04) {
+            return new ResultMsg(ErrorType.Communication_Error, "Reply command code mismatch");
         }
 
         // 00 开门 02 锁门 11 锁没接
-
         //5A5A010000040002010107
         //5A5A010000040002020005
         //5A5A01000004020007
-
-        //Invalid_Parameter
-        if (lastRevMSG.substring(0, 2).equals("5A")
-                && lastRevMSG.substring(2, 2+2).equals("5A")
-                && lastRevMSG.substring(12, 12+2).equals("00")
-        )
+        String statusCode = reply.substring(12, 14);
+        if (statusCode.equals("00"))
         {
-            //5A5A010000040002010107
-            if (lastRevMSG.length() != 22)
+            if (reply.length() != 22 || !reply.substring(14, 16).equals("02"))
             {
                 return new ResultMsg(ErrorType.Communication_Error,"Communication protocol error");
             }
-            else
-            {
-                return new ResultMsg(ErrorType.No_Error);
+            try {
+                int replyDoor = Integer.parseInt(reply.substring(16, 18), 16);
+                if (replyDoor != door) {
+                    return new ResultMsg(ErrorType.Communication_Error, "Reply door number mismatch");
+                }
+            } catch (NumberFormatException hexErr) {
+                return new ResultMsg(ErrorType.Communication_Error, "Invalid door number in controller reply");
             }
+            return new ResultMsg(ErrorType.No_Error);
         }
-        else    if (lastRevMSG.substring(0, 2).equals("5A")
-                && lastRevMSG.substring(2, 2+2).equals("5A")
-                && lastRevMSG.substring(12, 12+2).equals("01")
-        )
+        else if (statusCode.equals("01"))
         {
             return new ResultMsg(ErrorType.Communication_Error,"Communication protocol error");
         }
-        else    if (lastRevMSG.substring(0, 2).equals("5A")
-                && lastRevMSG.substring(2, 2+2).equals("5A")
-                && lastRevMSG.substring(12, 12+2).equals("02")
-        )
+        else if (statusCode.equals("02"))
         {
             return new ResultMsg(ErrorType.Communication_Error,"Communication data error");
         }
-        else    if (lastRevMSG.substring(0, 2).equals("5A")
-                && lastRevMSG.substring(2, 2+2).equals("5A")
-                && lastRevMSG.substring(12, 12+2).equals("03")
-        )
+        else if (statusCode.equals("03"))
         {
             return new ResultMsg(ErrorType.Communication_Error,"Lock Board firmware error");
         }
-        else    if (lastRevMSG.substring(0, 2).equals("5A")
-                && lastRevMSG.substring(2, 2+2).equals("5A")
-                && lastRevMSG.substring(12, 12+2).equals("04")
-        )
+        else if (statusCode.equals("04"))
         {
             return new ResultMsg(ErrorType.Communication_Error,"Opening another lock");
         }
@@ -521,28 +561,31 @@ public class SerialControl extends SerialHelper {
      */
     public ResultMsg IsBoxOpen(int box, int door,  long delayTime)
     {
-        lastRevMSGIsOk = false;
+        synchronized (SerialServer.SERIAL_LOCK) {
+            lastRevMSG = "";
+            lastRevMSGIsOk = false;
 
-        if (!initDll)
-        {
-            return new ResultMsg(ErrorType.No_Init);
-        }
+            if (!initDll)
+            {
+                return new ResultMsg(ErrorType.No_Init);
+            }
 
-        if (lockBoardType == LockBoardType.ATZL)
-        {
-            return new ResultMsg(ErrorType.Invalid_Lock_Board_Type);
-        }
-        else if (lockBoardType == LockBoardType.ATJM)
-        {
-            return new ResultMsg(ErrorType.Invalid_Lock_Board_Type);
-        }
-        else if (lockBoardType == LockBoardType.ATAT)
-        {
-            return IsBoxOpenAT(box, door, delayTime);
-        }
-        else
-        {
-            return new ResultMsg(ErrorType.Invalid_Lock_Board_Type);
+            if (lockBoardType == LockBoardType.ATZL)
+            {
+                return new ResultMsg(ErrorType.Invalid_Lock_Board_Type);
+            }
+            else if (lockBoardType == LockBoardType.ATJM)
+            {
+                return new ResultMsg(ErrorType.Invalid_Lock_Board_Type);
+            }
+            else if (lockBoardType == LockBoardType.ATAT)
+            {
+                return IsBoxOpenAT(box, door, delayTime);
+            }
+            else
+            {
+                return new ResultMsg(ErrorType.Invalid_Lock_Board_Type);
+            }
         }
     }
 
@@ -687,29 +730,32 @@ public class SerialControl extends SerialHelper {
      */
     public ResultMsg IsBoxsOpen(int box,   long delayTime)
     {
-        lastRevMSGIsOk = false;
+        synchronized (SerialServer.SERIAL_LOCK) {
+            lastRevMSG = "";
+            lastRevMSGIsOk = false;
 
-        if (!initDll)
-        {
-            return new ResultMsg(ErrorType.No_Init);
-        }
+            if (!initDll)
+            {
+                return new ResultMsg(ErrorType.No_Init);
+            }
 
-        if (lockBoardType == LockBoardType.ATZL)
-        {
-            return new ResultMsg(ErrorType.Invalid_Lock_Board_Type);
+            if (lockBoardType == LockBoardType.ATZL)
+            {
+                return new ResultMsg(ErrorType.Invalid_Lock_Board_Type);
 
-        }
-        else if (lockBoardType == LockBoardType.ATJM)
-        {
-            return new ResultMsg(ErrorType.Invalid_Lock_Board_Type);
-        }
-        else if (lockBoardType == LockBoardType.ATAT)
-        {
-            return IsBoxsOpenAT(box, delayTime);
-        }
-        else
-        {
-            return new ResultMsg(ErrorType.Invalid_Lock_Board_Type);
+            }
+            else if (lockBoardType == LockBoardType.ATJM)
+            {
+                return new ResultMsg(ErrorType.Invalid_Lock_Board_Type);
+            }
+            else if (lockBoardType == LockBoardType.ATAT)
+            {
+                return IsBoxsOpenAT(box, delayTime);
+            }
+            else
+            {
+                return new ResultMsg(ErrorType.Invalid_Lock_Board_Type);
+            }
         }
     }
     private ResultMsg IsBoxsOpenAT(int box, long delayTime)
@@ -874,7 +920,7 @@ public class SerialControl extends SerialHelper {
             return new ResultMsg(ErrorType.No_Error,"", result);
 
         }
-        else if (lastRevMSG.substring(14, 2).equals("07") && lastRevMSG.length() == 32)
+        else if (lastRevMSG.substring(14, 16).equals("07") && lastRevMSG.length() == 32)
         {
             LockStatus result[] = new LockStatus[MAX_DOOR_NUM];
             for(int i = 0 ; i < MAX_DOOR_NUM; i++)
@@ -917,13 +963,19 @@ public class SerialControl extends SerialHelper {
     {
         try
         {
-            lastRevMSG = Public.ByteArrToHex(ComRecData.bRec);
-            lastRevMSG = lastRevMSG.trim();
-
+            if (ComRecData == null || ComRecData.bRec == null) {
+                return;
+            }
+            String hexMsg = Public.ByteArrToHex(ComRecData.bRec);
+            if (hexMsg == null) {
+                hexMsg = "";
+            }
+            // Assign volatile lastRevMSG BEFORE volatile lastRevMSGIsOk = true
+            // to establish happens-before memory visibility for foreground callers.
+            lastRevMSG = hexMsg.trim();
             lastRevMSGIsOk = true;
 
-
-            Log.i("LockTest",lastRevMSG);
+            Log.i("LockTest", lastRevMSG);
         }
         catch(Exception e)
         {

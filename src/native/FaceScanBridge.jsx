@@ -36,25 +36,27 @@ export async function getFaceCameraStatus() {
   if (FaceScanModule && typeof FaceScanModule.getCameraStatus === 'function') {
     return await FaceScanModule.getCameraStatus();
   }
-  return { ready: true, label: 'Web Simulator Mode' };
+  return { ready: false, label: 'Native camera unavailable' };
 }
 
 export async function switchFaceCamera() {
   if (FaceScanModule && typeof FaceScanModule.switchCamera === 'function') {
     return await FaceScanModule.switchCamera();
   }
-  return true;
+  return false;
 }
 
+// Calls the Android native Camera2/UVC + ML Kit + MobileFaceNet bridge.
+// Never fabricates deterministic fallback biometric vectors.
 export async function captureFaceEmbedding() {
   if (FaceScanModule && typeof FaceScanModule.captureFaceEmbedding === 'function') {
     return await FaceScanModule.captureFaceEmbedding();
   }
-  // Web / simulator fallback vector (128-dim normalized)
-  const sim = new Array(128).fill(0).map(function (_, idx) {
-    return Number((Math.sin(idx + 1) * 0.08).toFixed(5));
-  });
-  return { embedding: sim, cameraMode: 'Web Simulator' };
+  const isDevMode = typeof __DEV__ !== 'undefined' && __DEV__;
+  if (!isDevMode) {
+    throw new Error('Face scan biometric capture is unavailable without native kiosk hardware.');
+  }
+  throw new Error('Face scan requires the Android kiosk native camera module.');
 }
 
 export function FaceScanCameraPreview({ style }) {
@@ -64,9 +66,9 @@ export function FaceScanCameraPreview({ style }) {
 
   return (
     <View style={[styles.webFallback, style]}>
-      <Text style={styles.webFallbackTitle}>Camera Preview (Web Preview)</Text>
+      <Text style={styles.webFallbackTitle}>Camera Preview Unavailable</Text>
       <Text style={styles.webFallbackSub}>
-        On the Android kiosk, live Camera2 / USB UVC feed renders here.
+        Face Scan is only available on the Android kiosk hardware.
       </Text>
     </View>
   );

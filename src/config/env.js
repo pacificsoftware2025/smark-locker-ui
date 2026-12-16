@@ -12,7 +12,9 @@
 export const ENV = {
   // 1. Backend Express API Endpoint (Hosted live on Render)
   apiBaseUrl: (typeof process !== 'undefined' && process.env && process.env.API_BASE_URL) || 'https://smart-laundry-locker-api.onrender.com/api',
-  kioskApiKey: (typeof process !== 'undefined' && process.env && process.env.KIOSK_API_KEY) || 'ff81e865f7da27c4503f8d2fb31827f9',
+  // Never hardcode fallback kiosk secrets in source code or web/dist bundles.
+  // Bound kiosks authenticate with their per-station deviceToken (x-station-token).
+  kioskApiKey: (typeof process !== 'undefined' && process.env && process.env.KIOSK_API_KEY) || '',
 
   // 2. Kiosk Station Identity
   stationId: (typeof process !== 'undefined' && process.env && process.env.LOCKER_STATION_ID) || 'SETUP REQUIRED',

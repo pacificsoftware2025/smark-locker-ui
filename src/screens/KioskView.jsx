@@ -13,6 +13,7 @@ import { DropoffMethodModal } from './DropoffMethodModal';
 import { FaceScanModal } from './FaceScanModal';
 import { IdleAdOverlay } from './IdleAdOverlay';
 import { openLockerDoor } from '../native/LockerBridge';
+import { isNativeFaceScanSupported } from '../native/FaceScanBridge';
 import {
   submitDropoffOrder,
   reportOrderDoorOpenFailure,
@@ -29,6 +30,7 @@ import {
   saveMachineConfig,
   getTerminalHardwareId,
   resetMachineConfigToUnbound,
+  clearStoredDeviceToken,
 } from '../services/storage';
 import { COLORS, FONTS } from '../theme';
 import { ENV } from '../config/env';
@@ -58,7 +60,8 @@ export function KioskView() {
   // Incoming Remote Hardware Pairing Handshake state
   const [incomingPairingRequest, setIncomingPairingRequest] = useState(null);
   const [isApprovingPairing, setIsApprovingPairing] = useState(false);
-  const declinedPairingCodeRef = useRef(null);
+  const [pairingError, setPairingError] = useState('');
+  const declinedPairingRequestRef = useRef(null);
 
   // Drop-off Method & Face Scan Modal states
   const [isDropoffMethodVisible, setIsDropoffMethodVisible] = useState(false);
@@ -109,6 +112,7 @@ export function KioskView() {
               ...machineConfig,
               bindingStatus: 'BOUND_ACTIVE',
               operatorName: res.operatorName || 'Operator',
+              deviceToken: machineConfig.deviceToken || '',
             };
             await saveMachineConfig(updated);
             setMachineConfig(updated);
@@ -116,50 +120,57 @@ export function KioskView() {
             (res.bindingStatus === 'UNBOUND' || res.bindingStatus === 'UNREGISTERED') &&
             machineConfig.bindingStatus === 'BOUND_ACTIVE'
           ) {
+            await clearStoredDeviceToken();
             const updated = {
               ...machineConfig,
               bindingStatus: 'UNBOUND',
               operatorName: '',
+              deviceToken: '',
             };
             await saveMachineConfig(updated);
             setMachineConfig(updated);
             setIncomingPairingRequest(null);
+            setPairingError('');
             setIsPaymentModalVisible(false);
             setPendingPaymentOrder(null);
             setCurrentStep('HOME');
           }
 
           // 3. Incoming pairing request from operator (ignore if kiosk is already bound and active)
+          const requestKey = res.pairingRequestedAt || `${activeTerminalId}:PENDING`;
           if (
             res.bindingStatus === 'PENDING_CONFIRMATION' &&
             machineConfig.bindingStatus !== 'BOUND_ACTIVE' &&
-            res.pairingCode !== declinedPairingCodeRef.current
+            requestKey !== declinedPairingRequestRef.current
           ) {
             setIncomingPairingRequest({
               stationId: activeTerminalId,
               stationName: res.stationName || 'Station ' + activeTerminalId,
               address: res.address || 'Assigned Branch Location',
-              pairingCode: res.pairingCode || '849201',
               pairingRequestedAt: res.pairingRequestedAt || null,
               totalDoors: res.totalDoors || res.total_compartments || 4,
               operatorName: res.operatorName || 'Operator',
               operatorEmail: res.operatorEmail || '',
             });
           } else if (res.bindingStatus !== 'PENDING_CONFIRMATION') {
+            declinedPairingRequestRef.current = null;
             setIncomingPairingRequest(null);
+            setPairingError('');
           }
         }
 
-        // 3. Poll and execute any remote door-open commands via the native SDK bridge
-        const remoteCmds = await pollRemoteCommands(activeTerminalId);
-        if (isMounted && Array.isArray(remoteCmds) && remoteCmds.length > 0) {
-          for (let i = 0; i < remoteCmds.length; i += 1) {
-            const boxNum = parseInt(remoteCmds[i].box_number, 10);
-            if (!Number.isNaN(boxNum) && boxNum > 0) {
-              try {
-                await openLockerDoor(1, boxNum);
-              } catch (openErr) {
-                console.error('[KioskView] Remote openLockerDoor failed:', openErr);
+        // 3. Poll and execute remote door-open commands only once this station is BOUND_ACTIVE
+        if (machineConfig.bindingStatus === 'BOUND_ACTIVE') {
+          const remoteCmds = await pollRemoteCommands(activeTerminalId);
+          if (isMounted && Array.isArray(remoteCmds) && remoteCmds.length > 0) {
+            for (let i = 0; i < remoteCmds.length; i += 1) {
+              const boxNum = parseInt(remoteCmds[i].box_number, 10);
+              if (!Number.isNaN(boxNum) && boxNum > 0) {
+                try {
+                  await openLockerDoor(1, boxNum);
+                } catch (openErr) {
+                  console.error('[KioskView] Remote openLockerDoor failed:', openErr);
+                }
               }
             }
           }
@@ -178,37 +189,57 @@ export function KioskView() {
     };
   }, [machineConfig.stationId, machineConfig.bindingStatus]);
 
-  async function handleApprovePairing() {
+  async function handleApprovePairing(enteredPairingCode) {
     if (!incomingPairingRequest || isApprovingPairing) return;
+
+    const cleanPairingCode = String(enteredPairingCode || '').trim();
+    if (cleanPairingCode.length !== 6) {
+      setPairingError('Please enter the 6-digit pairing code shown in Super Admin.');
+      return;
+    }
+
     setIsApprovingPairing(true);
+    setPairingError('');
 
     try {
-      await confirmPairingHandshake(
+      const res = await confirmPairingHandshake(
         incomingPairingRequest.stationId,
-        incomingPairingRequest.pairingCode
+        cleanPairingCode
       );
+
+      // Only transition to BOUND_ACTIVE when the backend confirms success and issues a token.
+      if (!res || !res.success) {
+        const errMessage = (res && res.message) || 'Pairing confirmation rejected by server.';
+        setPairingError(errMessage);
+        Alert.alert('Pairing Error', errMessage);
+        return;
+      }
 
       const newConfig = {
         stationId: incomingPairingRequest.stationId,
-        hardwareId: incomingPairingRequest.stationId,
+        hardwareId: machineConfig.hardwareId || incomingPairingRequest.stationId,
         stationName: incomingPairingRequest.stationName,
         totalDoors: Number(incomingPairingRequest.totalDoors) || 4,
         locationTag: incomingPairingRequest.address,
-        doorSizes: null,
+        doorSizes: machineConfig.doorSizes || null,
         bindingStatus: 'BOUND_ACTIVE',
-        operatorName: incomingPairingRequest.operatorName || 'Carlos Test',
+        operatorName: incomingPairingRequest.operatorName || 'Operator',
+        deviceToken: res.deviceToken || '',
       };
 
       await saveMachineConfig(newConfig);
       setMachineConfig(newConfig);
       setIncomingPairingRequest(null);
+      setPairingError('');
       Alert.alert(
         'Station Provisioned Successfully',
         `This locker kiosk is now paired and active as ${newConfig.stationId} (${newConfig.stationName}). Customer drop-off is now unlocked.`,
         [{ text: 'OK' }]
       );
     } catch (err) {
-      Alert.alert('Pairing Error', err.message || 'Could not confirm pairing handshake.');
+      const errMessage = (err && err.message) || 'Could not confirm pairing handshake.';
+      setPairingError(errMessage);
+      Alert.alert('Pairing Error', errMessage);
     } finally {
       setIsApprovingPairing(false);
     }
@@ -216,10 +247,12 @@ export function KioskView() {
 
   async function handleDeclinePairing() {
     const requestToDecline = incomingPairingRequest;
-    if (requestToDecline && requestToDecline.pairingCode) {
-      declinedPairingCodeRef.current = requestToDecline.pairingCode;
+    if (requestToDecline) {
+      declinedPairingRequestRef.current =
+        requestToDecline.pairingRequestedAt || `${requestToDecline.stationId}:PENDING`;
     }
     setIncomingPairingRequest(null);
+    setPairingError('');
 
     if (requestToDecline && requestToDecline.stationId) {
       await declinePairingHandshake(requestToDecline.stationId);
@@ -228,6 +261,7 @@ export function KioskView() {
 
   function handlePairingTimeout() {
     setIncomingPairingRequest(null);
+    setPairingError('');
     Alert.alert(
       'Pairing Timed Out',
       'The pairing request expired after 60 seconds. Please send a new request from the Operator Dashboard.'
@@ -461,12 +495,22 @@ export function KioskView() {
     setCurrentStep('DROPOFF_PREFERENCE');
   }
 
-  // 1. Customer taps "DROP OFF LAUNDRY" -> Show Face Scan vs Manual choice
+  // 1. Customer taps "DROP OFF LAUNDRY" -> Show Face Scan vs Manual choice (or go straight to manual if unsupported)
   function handleStartDropoff() {
+    if (!isNativeFaceScanSupported()) {
+      setIsDropoffMethodVisible(false);
+      setIsFaceScanVisible(false);
+      setCurrentStep('DROPOFF_CONTACT');
+      return;
+    }
     setIsDropoffMethodVisible(true);
   }
 
   function handleChooseFaceScan() {
+    if (!isNativeFaceScanSupported()) {
+      handleChooseManualContact();
+      return;
+    }
     setIsDropoffMethodVisible(false);
     setIsFaceScanVisible(true);
   }
@@ -790,6 +834,7 @@ export function KioskView() {
           visible={Boolean(incomingPairingRequest)}
           requestData={incomingPairingRequest}
           isApproving={isApprovingPairing}
+          pairingError={pairingError}
           onApprove={handleApprovePairing}
           onDecline={handleDeclinePairing}
           onTimeout={handlePairingTimeout}

@@ -1,12 +1,13 @@
 import React, { useState, useEffect } from 'react';
-import { View, Text, TouchableOpacity, StyleSheet, Modal } from 'react-native';
-import { COLORS, FONTS } from '../theme';
+import { View, Text, TextInput, TouchableOpacity, StyleSheet, Modal } from 'react-native';
+import { FONTS } from '../theme';
 
 // ==============================================================================
 // REACT NATIVE COMPONENT: IncomingPairingModal
 // Industrial Kiosk Terminal Hardware Pairing Handshake Dialog:
-// - Displays incoming remote binding requests from the Operator Dashboard
-// - Enforces on-site physical presence confirmation
+// - Displays incoming remote binding request details from Super Admin
+// - Requires the on-site technician to manually enter the 6-digit pairing code
+//   shown in Super Admin (never displayed or auto-submitted on the kiosk)
 // - Strictly zero emojis across all UI elements
 // ==============================================================================
 export function IncomingPairingModal(props) {
@@ -16,13 +17,23 @@ export function IncomingPairingModal(props) {
   const onDecline = props.onDecline;
   const onTimeout = props.onTimeout;
   const isApproving = Boolean(props.isApproving);
+  const pairingError = props.pairingError || '';
 
+  // useState acts like a local component variable that triggers a UI redraw when updated.
   const [secondsLeft, setSecondsLeft] = useState(60);
+  const [enteredCode, setEnteredCode] = useState('');
+  const [validationError, setValidationError] = useState('');
 
+  // useEffect runs like window.addEventListener('load') / setup cleanup whenever visibility changes.
   useEffect(function () {
     if (!visible) {
+      setEnteredCode('');
+      setValidationError('');
       return undefined;
     }
+
+    setEnteredCode('');
+    setValidationError('');
 
     let initialSeconds = 60;
     if (requestData.pairingRequestedAt) {
@@ -54,7 +65,7 @@ export function IncomingPairingModal(props) {
     return function () {
       clearInterval(timerId);
     };
-  }, [visible, requestData.pairingCode, requestData.pairingRequestedAt]);
+  }, [visible, requestData.stationId, requestData.pairingRequestedAt]);
 
   if (!visible) return null;
 
@@ -63,8 +74,33 @@ export function IncomingPairingModal(props) {
   const stationName = requestData.stationName || 'Laundry Depot Station';
   const address = requestData.address || 'Assigned Location';
   const stationId = requestData.stationId || 'SLL-12901';
-  const pairingCode = requestData.pairingCode || '849201';
   const totalDoors = Number(requestData.totalDoors || requestData.total_compartments || 4);
+
+  function handleCodeChange(rawText) {
+    const digitsOnly = String(rawText || '').replace(/\D/g, '').slice(0, 6);
+    setEnteredCode(digitsOnly);
+    if (validationError) {
+      setValidationError('');
+    }
+  }
+
+  function handleApprovePress() {
+    if (isApproving) {
+      return;
+    }
+    const cleanCode = enteredCode.trim();
+    if (cleanCode.length !== 6) {
+      setValidationError('Enter the 6-digit pairing code shown in Super Admin.');
+      return;
+    }
+    setValidationError('');
+    if (onApprove) {
+      onApprove(cleanCode);
+    }
+  }
+
+  const displayedError = validationError || pairingError;
+  const isApproveDisabled = isApproving || enteredCode.trim().length !== 6;
 
   return (
     <Modal visible={visible} transparent={true} animationType="fade" onRequestClose={onDecline}>
@@ -84,7 +120,7 @@ export function IncomingPairingModal(props) {
             </View>
             <Text style={styles.title}>Hardware Station Binding</Text>
             <Text style={styles.subtitle}>
-              Verify the operator below before approving remote pairing for this kiosk.
+              Verify the operator below and enter the 6-digit pairing code shown in Super Admin.
             </Text>
           </View>
 
@@ -123,10 +159,26 @@ export function IncomingPairingModal(props) {
             </View>
 
             <View style={styles.codeBox}>
-              <Text style={styles.codeLabel}>Security Verification Key</Text>
-              <Text style={styles.codeValue}>{pairingCode}</Text>
+              <Text style={styles.codeLabel}>Enter 6-Digit Super Admin Pairing Code</Text>
+              <TextInput
+                style={styles.codeInput}
+                value={enteredCode}
+                onChangeText={handleCodeChange}
+                placeholder="000000"
+                placeholderTextColor="#94a3b8"
+                keyboardType="number-pad"
+                maxLength={6}
+                editable={!isApproving}
+                autoFocus={true}
+              />
             </View>
           </View>
+
+          {displayedError !== '' && (
+            <View style={styles.errorBanner}>
+              <Text style={styles.errorBannerText}>{displayedError}</Text>
+            </View>
+          )}
 
           {/* ACTION BUTTONS */}
           <View style={styles.actionRow}>
@@ -141,9 +193,9 @@ export function IncomingPairingModal(props) {
 
             <TouchableOpacity
               activeOpacity={0.85}
-              onPress={onApprove}
-              style={styles.approveBtn}
-              disabled={isApproving}
+              onPress={handleApprovePress}
+              style={[styles.approveBtn, isApproveDisabled && styles.approveBtnDisabled]}
+              disabled={isApproveDisabled}
             >
               <Text style={styles.approveBtnText}>
                 {isApproving ? 'Authorizing...' : 'Approve & Bind Station'}
@@ -171,7 +223,7 @@ const styles = StyleSheet.create({
     backgroundColor: '#ffffff',
     borderRadius: 8,
     padding: 28,
-    gap: 20,
+    gap: 18,
     shadowColor: '#000000',
     shadowOffset: { width: 0, height: 12 },
     shadowOpacity: 0.25,
@@ -273,7 +325,7 @@ const styles = StyleSheet.create({
     borderTopWidth: 1,
     borderTopColor: '#e2e8f0',
     alignItems: 'center',
-    gap: 4,
+    gap: 8,
   },
   codeLabel: {
     fontFamily: FONTS.family,
@@ -283,12 +335,37 @@ const styles = StyleSheet.create({
     textTransform: 'uppercase',
     letterSpacing: 0.5,
   },
-  codeValue: {
+  codeInput: {
+    width: '100%',
+    maxWidth: 240,
+    minHeight: 54,
+    backgroundColor: '#ffffff',
+    borderWidth: 1.5,
+    borderColor: '#cbd5e1',
+    borderRadius: 6,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    textAlign: 'center',
     fontFamily: FONTS.family,
     fontSize: 24,
     fontWeight: '900',
     color: '#0f172a',
-    letterSpacing: 3,
+    letterSpacing: 6,
+  },
+  errorBanner: {
+    backgroundColor: '#fef2f2',
+    borderWidth: 1,
+    borderColor: '#fecaca',
+    borderRadius: 6,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+  },
+  errorBannerText: {
+    fontFamily: FONTS.family,
+    fontSize: 12.5,
+    fontWeight: '700',
+    color: '#b91c1c',
+    textAlign: 'center',
   },
   actionRow: {
     flexDirection: 'row',
@@ -322,6 +399,11 @@ const styles = StyleSheet.create({
     shadowOpacity: 0.25,
     shadowRadius: 8,
     elevation: 3,
+  },
+  approveBtnDisabled: {
+    backgroundColor: '#cbd5e1',
+    shadowOpacity: 0,
+    elevation: 0,
   },
   approveBtnText: {
     fontFamily: FONTS.family,

@@ -23,12 +23,14 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.util.regex.Pattern;
 
 import android.util.Log;
 
 public class SerialPort {
 
 	private static final String TAG = "SerialPort";
+	private static final Pattern ALLOWED_SERIAL_PATH = Pattern.compile("^/dev/tty(S|USB)[0-4]$");
 
 	/*
 	 * Do not remove or rename the field mFd: it is used by native method close();
@@ -38,30 +40,26 @@ public class SerialPort {
 	private FileOutputStream mFileOutputStream;
 
 	public SerialPort(File device, int baudrate, int flags) throws SecurityException, IOException {
-
-		/* Check access permission */
-		if (!device.canRead() || !device.canWrite()) {
-			try {
-				/* Missing read/write permission, trying to chmod the file */
-				Process su;
-				su = Runtime.getRuntime().exec("/system/bin/su");
-				String cmd = "chmod 666 " + device.getAbsolutePath() + "\n"
-						+ "exit\n";
-				su.getOutputStream().write(cmd.getBytes());
-				if ((su.waitFor() != 0) || !device.canRead()
-						|| !device.canWrite()) {
-					throw new SecurityException();
-				}
-			} catch (Exception e) {
-				e.printStackTrace();
-				throw new SecurityException();
-			}
+		if (device == null) {
+			throw new SecurityException("Serial device cannot be null.");
 		}
 
-		mFd = open(device.getAbsolutePath(), baudrate, flags);
+		String rawPath = device.getAbsolutePath();
+		String canonicalPath = device.getCanonicalPath();
+		if (!ALLOWED_SERIAL_PATH.matcher(rawPath).matches()
+				|| !ALLOWED_SERIAL_PATH.matcher(canonicalPath).matches()) {
+			throw new SecurityException("Rejected unsupported serial device path: " + rawPath);
+		}
+
+		/* Check access permission strictly without invoking su/chmod */
+		if (!device.canRead() || !device.canWrite()) {
+			throw new SecurityException("Missing read/write permission for serial device: " + canonicalPath);
+		}
+
+		mFd = open(canonicalPath, baudrate, flags);
 		if (mFd == null) {
 			Log.e(TAG, "native open returns null");
-			throw new IOException();
+			throw new IOException("Unable to open serial port: " + canonicalPath);
 		}
 		mFileInputStream = new FileInputStream(mFd);
 		mFileOutputStream = new FileOutputStream(mFd);

@@ -14,7 +14,7 @@ import {
 } from 'react-native';
 import { COLORS } from '../theme/colors';
 import { openLockerDoor, getSimulatedFaultDoor, setSimulatedFaultDoor } from '../native/LockerBridge';
-import { saveMachineConfig, resetMachineConfigToUnbound, generatePermanentLockerId } from '../services/storage';
+import { saveMachineConfig, resetMachineConfigToUnbound, generatePermanentLockerId, getTerminalHardwareId } from '../services/storage';
 import { syncStationConfig, pollPairingStatus, verifyMasterSetupPin } from '../services/api';
 import { LoggerService } from '../services/logger';
 
@@ -25,8 +25,6 @@ import { LoggerService } from '../services/logger';
 // Typography: Plus Jakarta Sans uniformly across all components.
 // Strictly zero emojis.
 // ==============================================================================
-
-const OFFLINE_FALLBACK_MASTER_PIN = '999999';
 
 const FONT_FAMILY = Platform.select({
   web: "'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif",
@@ -96,12 +94,23 @@ export function AdminSetupModal(props) {
     }
   }
 
+  // Hardware Diagnostic State (declared before visibility effect so closing modal halts tests)
+  // Vanilla JS analogy: mutable variables + UI state tracking active relay test loop.
+  const [testingDoor, setTestingDoor] = useState(null);
+  const [testStatusMessage, setTestStatusMessage] = useState('');
+  const [isCycleTesting, setIsCycleTesting] = useState(false);
+  const cycleTestingRef = useRef(false);
+
   // 1. Sync form inputs whenever the modal opens or parent machineConfig updates (e.g. after Unbind).
-  // When the modal closes (!visible), reset viewState back to 'AUTH' (like resetting a dialog in Vanilla JS)
-  // so reopening the Admin panel always requires the Master PIN again.
+  // When the modal closes (!visible), immediately stop any active Sequential Cycle Test
+  // and reset viewState back to 'AUTH' so reopening always requires the Master PIN again.
   useEffect(
     function () {
       if (!visible) {
+        cycleTestingRef.current = false;
+        setIsCycleTesting(false);
+        setTestingDoor(null);
+        setTestStatusMessage('');
         setViewState('AUTH');
         setPinInput('');
         setAuthError('');
@@ -221,12 +230,6 @@ export function AdminSetupModal(props) {
     return initial;
   });
 
-  // Hardware Diagnostic State
-  const [testingDoor, setTestingDoor] = useState(null);
-  const [testStatusMessage, setTestStatusMessage] = useState('');
-  const [isCycleTesting, setIsCycleTesting] = useState(false);
-  const cycleTestingRef = useRef(false);
-
   // System & Error Logs State
   const [systemLogs, setSystemLogs] = useState(() => LoggerService.getLogs());
   const [logFilter, setLogFilter] = useState('ALL');
@@ -251,7 +254,8 @@ export function AdminSetupModal(props) {
     };
   }, []);
 
-  // Authenticate Master PIN (DB-managed via backend first, offline fallback if unreachable)
+  // Authenticate Master PIN strictly online via POST /api/stations/verify-master-pin
+  // (No hardcoded offline fallback PIN is permitted in production kiosks).
   async function verifyPinCode(codeToVerify) {
     if (isVerifyingPin) {
       return;
@@ -267,30 +271,22 @@ export function AdminSetupModal(props) {
     try {
       const verifyResult = await verifyMasterSetupPin(code);
 
-      if (verifyResult.reachable) {
-        if (verifyResult.valid) {
-          setViewState('SETUP');
-          setPinInput('');
-          setAuthError('');
-          LoggerService.addLog('INFO', 'AUTH', 'Master Technician authenticated successfully (Server PIN verified).');
-        } else {
-          setAuthError(verifyResult.message || 'Incorrect Master Security PIN. Access denied.');
-          setPinInput('');
-          LoggerService.addLog('WARN', 'AUTH', 'Unauthorized Master PIN attempt rejected by server.');
-        }
+      if (!verifyResult.reachable) {
+        setAuthError('Unable to reach server to verify Master Security PIN. Please check internet connection.');
+        setPinInput('');
+        LoggerService.addLog('ERROR', 'AUTH', 'Master PIN verification blocked: backend server unreachable.');
         return;
       }
 
-      // Offline fallback when server is completely unreachable
-      if (code === OFFLINE_FALLBACK_MASTER_PIN) {
+      if (verifyResult.valid) {
         setViewState('SETUP');
         setPinInput('');
         setAuthError('');
-        LoggerService.addLog('INFO', 'AUTH', 'Master Technician authenticated via offline fallback PIN.');
+        LoggerService.addLog('INFO', 'AUTH', 'Master Technician authenticated successfully (Server PIN verified).');
       } else {
-        setAuthError('Incorrect Master Security PIN. Access denied.');
+        setAuthError(verifyResult.message || 'Incorrect Master Security PIN. Access denied.');
         setPinInput('');
-        LoggerService.addLog('WARN', 'AUTH', 'Unauthorized offline Master PIN attempt rejected.');
+        LoggerService.addLog('WARN', 'AUTH', 'Unauthorized Master PIN attempt rejected by server.');
       }
     } finally {
       setIsVerifyingPin(false);
@@ -370,12 +366,14 @@ export function AdminSetupModal(props) {
 
     const newConfig = {
       stationId: stationId.trim().toUpperCase(),
+      hardwareId: currentConfig.hardwareId || getTerminalHardwareId(),
       stationName: stationName.trim(),
       totalDoors: Number(totalDoors),
       locationTag: locationTag.trim(),
       doorSizes: doorSizes,
       bindingStatus: isStationBound ? 'BOUND_ACTIVE' : 'UNBOUND',
-      operatorName: boundOperatorName || null,
+      operatorName: boundOperatorName || '',
+      deviceToken: currentConfig.deviceToken || '',
     };
 
     LoggerService.addLog(
@@ -508,6 +506,10 @@ export function AdminSetupModal(props) {
 
       // Safe pause between solenoid pulses to prevent power supply current spike
       await new Promise((resolve) => setTimeout(resolve, 1100));
+
+      if (!cycleTestingRef.current) {
+        break;
+      }
     }
 
     if (cycleTestingRef.current) {

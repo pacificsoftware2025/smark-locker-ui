@@ -4,6 +4,11 @@ import { ENV } from '../config/env';
 const STORAGE_KEY = 'SMART_LOCKER_STATION_CONFIG';
 const TERMINAL_HARDWARE_ID_KEY = 'SMART_LOCKER_TERMINAL_HARDWARE_ID';
 
+// In-memory cache of the per-station deviceToken (like a module-level session variable in Node.js)
+// so every fetch() call in api.js can attach x-station-token without re-reading disk each time.
+let cachedDeviceToken = '';
+let sessionFallbackHardwareId = '';
+
 /**
  * Generates a 10-digit Locker ID (e.g. SLL-4829104736) using Web Crypto when available.
  */
@@ -31,60 +36,149 @@ export function getTerminalHardwareId() {
     }
     return existing;
   }
-  return 'SLL-1290100001';
+  if (!sessionFallbackHardwareId) {
+    sessionFallbackHardwareId = generatePermanentLockerId();
+  }
+  return sessionFallbackHardwareId;
+}
+
+function readBrowserStoredConfig() {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      const raw = window.localStorage.getItem(STORAGE_KEY);
+      if (raw) {
+        return JSON.parse(raw);
+      }
+    }
+  } catch (err) {
+    console.warn('[Storage] localStorage lookup failed:', err);
+  }
+  return null;
+}
+
+/**
+ * Reads the persisted per-station deviceToken used in the `x-station-token` HTTP header.
+ */
+export async function getStoredDeviceToken() {
+  if (cachedDeviceToken) {
+    return cachedDeviceToken;
+  }
+
+  try {
+    const nativeConfig = await getNativeMachineConfig();
+    if (nativeConfig && nativeConfig.deviceToken) {
+      cachedDeviceToken = String(nativeConfig.deviceToken).trim();
+      return cachedDeviceToken;
+    }
+  } catch (err) {
+    // Native lookup fails gracefully on web
+  }
+
+  const parsed = readBrowserStoredConfig();
+  if (parsed && parsed.deviceToken) {
+    cachedDeviceToken = String(parsed.deviceToken).trim();
+    return cachedDeviceToken;
+  }
+
+  return '';
+}
+
+/**
+ * Saves or updates only the per-station deviceToken inside the persisted machine config.
+ */
+export async function saveStoredDeviceToken(token) {
+  const cleanToken = String(token || '').trim();
+  cachedDeviceToken = cleanToken;
+
+  const current = await loadMachineConfig();
+  return await saveMachineConfig({
+    ...current,
+    deviceToken: cleanToken,
+  });
+}
+
+/**
+ * Clears the stored per-station deviceToken (used on unbind, delete, or token revocation).
+ */
+export async function clearStoredDeviceToken() {
+  cachedDeviceToken = '';
+
+  const parsed = readBrowserStoredConfig();
+  if (parsed && typeof window !== 'undefined' && window.localStorage) {
+    try {
+      window.localStorage.setItem(
+        STORAGE_KEY,
+        JSON.stringify({
+          ...parsed,
+          deviceToken: '',
+        })
+      );
+    } catch (err) {
+      console.warn('[Storage] Failed clearing browser deviceToken:', err);
+    }
+  }
+
+  try {
+    const nativeConfig = await getNativeMachineConfig();
+    if (nativeConfig && nativeConfig.stationId) {
+      await saveNativeMachineConfig({
+        ...nativeConfig,
+        deviceToken: '',
+      });
+    }
+  } catch (err) {
+    // Ignore native cleanup errors on web
+  }
 }
 
 /**
  * Universal Storage Helper for Kiosk Machine Identity:
- * Checks localStorage (web) or Android SharedPreferences (native APK).
+ * Checks Android SharedPreferences (native APK) first, then localStorage (web).
  */
 export async function loadMachineConfig() {
   // 1. Try Native Android SharedPreferences first (Native APK on Android tablet)
   try {
     const nativeConfig = await getNativeMachineConfig();
     if (nativeConfig && nativeConfig.stationId) {
-      let doorSizes = null;
-      let locationTag = 'Level 1, Main Entrance';
-      return {
+      const normalized = {
         stationId: nativeConfig.stationId,
+        hardwareId: nativeConfig.hardwareId || getTerminalHardwareId(),
         stationName: nativeConfig.stationName || ENV.stationName,
         totalDoors: Number(nativeConfig.totalDoors || 16),
-        locationTag: locationTag,
-        doorSizes: doorSizes,
-        bindingStatus: 'UNBOUND',
-        operatorName: '',
+        locationTag: nativeConfig.locationTag || 'Level 1, Main Entrance',
+        doorSizes: nativeConfig.doorSizes || null,
+        bindingStatus: nativeConfig.bindingStatus || 'UNBOUND',
+        operatorName: nativeConfig.operatorName || '',
+        deviceToken: nativeConfig.deviceToken || '',
       };
+      cachedDeviceToken = normalized.deviceToken;
+      return normalized;
     }
   } catch (err) {
     // Native lookup fails gracefully on web
   }
 
   // 2. Try browser localStorage (Web / Vite preview)
-  try {
-    if (typeof window !== 'undefined' && window.localStorage) {
-      const raw = window.localStorage.getItem(STORAGE_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (parsed && parsed.stationId) {
-          return {
-            stationId: parsed.stationId,
-            hardwareId: parsed.hardwareId || getTerminalHardwareId(),
-            stationName: parsed.stationName || ENV.stationName,
-            totalDoors: Number(parsed.totalDoors || 16),
-            locationTag: parsed.locationTag || 'Level 1, Main Entrance',
-            doorSizes: parsed.doorSizes || null,
-            bindingStatus: parsed.bindingStatus || 'UNBOUND',
-            operatorName: parsed.operatorName || '',
-          };
-        }
-      }
-    }
-  } catch (err) {
-    console.warn('[Storage] localStorage lookup failed:', err);
+  const parsed = readBrowserStoredConfig();
+  if (parsed && parsed.stationId) {
+    const normalized = {
+      stationId: parsed.stationId,
+      hardwareId: parsed.hardwareId || getTerminalHardwareId(),
+      stationName: parsed.stationName || ENV.stationName,
+      totalDoors: Number(parsed.totalDoors || 16),
+      locationTag: parsed.locationTag || 'Level 1, Main Entrance',
+      doorSizes: parsed.doorSizes || null,
+      bindingStatus: parsed.bindingStatus || 'UNBOUND',
+      operatorName: parsed.operatorName || '',
+      deviceToken: parsed.deviceToken || '',
+    };
+    cachedDeviceToken = normalized.deviceToken;
+    return normalized;
   }
 
   // 3. Fallback to .env defaults
   const hardwareId = getTerminalHardwareId();
+  cachedDeviceToken = '';
   return {
     stationId: ENV.stationId || 'SETUP REQUIRED',
     hardwareId: hardwareId,
@@ -94,11 +188,12 @@ export async function loadMachineConfig() {
     doorSizes: null,
     bindingStatus: 'UNBOUND',
     operatorName: '',
+    deviceToken: '',
   };
 }
 
 /**
- * Persists station configuration to both Native SharedPreferences and localStorage.
+ * Persists full station configuration to both Native SharedPreferences and localStorage.
  */
 export async function saveMachineConfig(config) {
   const stationId = config.stationId || 'SETUP REQUIRED';
@@ -110,43 +205,54 @@ export async function saveMachineConfig(config) {
   const bindingStatus = config.bindingStatus || 'UNBOUND';
   const operatorName = config.operatorName || '';
 
-  // 1. Save to Android Native
+  let deviceToken = '';
+  if (Object.prototype.hasOwnProperty.call(config, 'deviceToken')) {
+    deviceToken = String(config.deviceToken || '').trim();
+  } else if (bindingStatus === 'BOUND_ACTIVE') {
+    deviceToken = cachedDeviceToken;
+  }
+
+  cachedDeviceToken = deviceToken;
+
+  const fullConfig = {
+    stationId,
+    hardwareId,
+    stationName,
+    totalDoors,
+    locationTag,
+    doorSizes,
+    bindingStatus,
+    operatorName,
+    deviceToken,
+  };
+
+  // 1. Save full JSON config to Android SharedPreferences
   try {
-    await saveNativeMachineConfig(stationId, stationName, totalDoors);
+    await saveNativeMachineConfig(fullConfig);
   } catch (err) {
     console.warn('[Storage] Could not write to native SharedPreferences:', err);
   }
 
-  // 2. Save to browser localStorage
+  // 2. Save full JSON config to browser localStorage
   try {
     if (typeof window !== 'undefined' && window.localStorage) {
-      window.localStorage.setItem(
-        STORAGE_KEY,
-        JSON.stringify({
-          stationId,
-          hardwareId,
-          stationName,
-          totalDoors,
-          locationTag,
-          doorSizes,
-          bindingStatus,
-          operatorName,
-        })
-      );
+      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(fullConfig));
     }
   } catch (err) {
     console.warn('[Storage] Could not write to localStorage:', err);
   }
 
-  return { stationId, hardwareId, stationName, totalDoors, locationTag, doorSizes, bindingStatus, operatorName };
+  return fullConfig;
 }
 
 /**
  * Resets the kiosk back to unprovisioned "Generate Locker ID" setup mode
- * whenever an operator unbinds the station from Central Management.
+ * whenever an operator unbinds or deletes the station from Central Management.
  */
 export async function resetMachineConfigToUnbound() {
   const freshHardwareId = generatePermanentLockerId();
+  sessionFallbackHardwareId = freshHardwareId;
+  cachedDeviceToken = '';
 
   try {
     if (typeof window !== 'undefined' && window.localStorage) {
@@ -165,6 +271,7 @@ export async function resetMachineConfigToUnbound() {
     doorSizes: null,
     bindingStatus: 'UNBOUND',
     operatorName: '',
+    deviceToken: '',
   };
 
   return await saveMachineConfig(resetConfig);

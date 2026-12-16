@@ -8,6 +8,7 @@ import {
   Platform,
 } from 'react-native';
 import { COLORS } from '../theme/colors';
+import { isNativeFaceScanSupported } from '../native/FaceScanBridge';
 
 const FONT_FAMILY = Platform.select({
   web: "'Plus Jakarta Sans', 'Inter', system-ui, -apple-system, sans-serif",
@@ -20,6 +21,7 @@ export function DropoffMethodModal(props) {
   const onSelectFaceScan = props.onSelectFaceScan;
   const onSelectManual = props.onSelectManual;
   const onClose = props.onClose;
+  const faceScanSupported = isNativeFaceScanSupported();
 
   return (
     <Modal
@@ -49,17 +51,19 @@ export function DropoffMethodModal(props) {
             Choose how you want to check in for your laundry drop-off.
           </Text>
 
-          {/* Primary Option: Face Scan */}
-          <TouchableOpacity
-            activeOpacity={0.85}
-            onPress={onSelectFaceScan}
-            style={styles.faceScanBtn}
-          >
-            <Text style={styles.faceScanBtnTitle}>Face Scan</Text>
-            <Text style={styles.faceScanBtnSub}>
-              Quick camera scan, then enter your contact number
-            </Text>
-          </TouchableOpacity>
+          {/* Primary Option: Face Scan (only shown when native Android camera module is available) */}
+          {faceScanSupported && (
+            <TouchableOpacity
+              activeOpacity={0.85}
+              onPress={onSelectFaceScan}
+              style={styles.faceScanBtn}
+            >
+              <Text style={styles.faceScanBtnTitle}>Face Scan</Text>
+              <Text style={styles.faceScanBtnSub}>
+                Quick camera scan, then enter your contact number
+              </Text>
+            </TouchableOpacity>
+          )}
 
           {/* Secondary Option Below: Manual Input Contact Details */}
           <TouchableOpacity

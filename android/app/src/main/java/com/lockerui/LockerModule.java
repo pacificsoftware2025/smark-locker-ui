@@ -11,20 +11,24 @@ import com.facebook.react.bridge.Promise;
 import com.facebook.react.bridge.WritableMap;
 import com.facebook.react.bridge.Arguments;
 
+import org.json.JSONObject;
+
 import android_serialport_api.SerialServer;
 import android_serialport_api.SerialControl;
 
 // ==============================================================================
 // REACT NATIVE NATIVE MODULE: LockerModule
-// Bridges JavaScript call LockerBridge.openBox(boardId, boxNumber)
-// to SerialServer.getInstance().OpenBox() over RS485 (/dev/ttyS3).
+// Bridges JavaScript calls from LockerBridge.js to SerialServer/SerialControl
+// over RS485 (/dev/ttyS3 or /dev/ttyS2) and persists station config in SharedPreferences.
 // ==============================================================================
 public class LockerModule extends ReactContextBaseJavaModule {
     private static final String MODULE_NAME = "LockerModule";
     private static final String TAG = "LockerModule";
-    private boolean isInitialized = false;
+    private static final String PREFS_NAME = "SmartLockerPrefs";
+    private static final String KEY_STATION_CONFIG_JSON = "stationConfigJson";
+    private static final int MAX_TIMEOUT_MS = 5000;
 
-    // Default Serial Port parameters (configurable via env / settings)
+    private boolean isInitialized = false;
     private String serialPort = "/dev/ttyS3";
     private SerialControl.LockBoardType boardType = SerialControl.LockBoardType.ATAT;
 
@@ -39,56 +43,113 @@ public class LockerModule extends ReactContextBaseJavaModule {
 
     /**
      * Initializes the RS485 serial communication port once.
+     * Probes only standard industrial tablet serial ports (/dev/ttyS3 for MT, /dev/ttyS2 for LK).
      */
     private synchronized void ensureInitialized() {
-        if (!isInitialized) {
-            // Auto-detect candidate ports based on Aituo hardware models (MT uses ttyS3, LK uses ttyS2)
-            String[] candidatePorts = new String[] { serialPort, "/dev/ttyS3", "/dev/ttyS2", "/dev/ttyS1", "/dev/ttyS4", "/dev/ttyS0", "/dev/ttyUSB0" };
-            for (String port : candidatePorts) {
-                File file = new File(port);
-                if (file.exists()) {
-                    try {
-                        Log.d(TAG, "Trying SerialServer on " + port + " with type ATAT...");
-                        SerialServer.getInstance().Init(port, boardType);
-                        SerialServer.getInstance().open();
-                        serialPort = port;
-                        isInitialized = true;
-                        Log.d(TAG, "SerialServer initialized successfully on " + port);
-                        break;
-                    } catch (Throwable e) {
-                        Log.w(TAG, "Hardware attempt on " + port + " failed: " + e.getMessage());
-                    }
-                }
-            }
+        if (isInitialized) {
+            return;
+        }
 
-            if (!isInitialized) {
-                Log.w(TAG, "No active physical RS485 port found (running in simulation/emulator mode).");
+        String[] candidatePorts = new String[] { "/dev/ttyS3", "/dev/ttyS2" };
+        for (String port : candidatePorts) {
+            File file = new File(port);
+            if (!file.exists()) {
+                continue;
             }
+            try {
+                Log.d(TAG, "Trying SerialServer.Init on " + port + " with type ATAT...");
+                SerialControl.ResultMsg initResult = SerialServer.getInstance().Init(port, boardType);
+                if (initResult != null && initResult.getErrType() == SerialControl.ErrorType.No_Error) {
+                    serialPort = port;
+                    isInitialized = true;
+                    Log.d(TAG, "SerialServer initialized successfully on " + port);
+                    break;
+                } else {
+                    String errDetail = initResult != null
+                        ? (initResult.getErrType() + " " + initResult.getErrMsg())
+                        : "null ResultMsg";
+                    Log.w(TAG, "SerialServer.Init failed on " + port + ": " + errDetail);
+                }
+            } catch (Throwable e) {
+                Log.w(TAG, "Hardware attempt on " + port + " failed: " + e.getMessage());
+            }
+        }
+
+        if (!isInitialized) {
+            Log.w(TAG, "No active physical RS485 port found (/dev/ttyS3 or /dev/ttyS2).");
         }
     }
 
     /**
+     * Reads configured door count from persisted station JSON or legacy totalDoors key.
+     */
+    private int getConfiguredTotalDoors() {
+        SharedPreferences prefs = getReactApplicationContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        int configuredDoors = 0;
+
+        String jsonStr = prefs.getString(KEY_STATION_CONFIG_JSON, null);
+        if (jsonStr != null && !jsonStr.trim().isEmpty()) {
+            try {
+                JSONObject obj = new JSONObject(jsonStr);
+                configuredDoors = obj.optInt("totalDoors", 0);
+            } catch (Exception e) {
+                Log.w(TAG, "Failed parsing totalDoors from stationConfigJson: " + e.getMessage());
+            }
+        }
+
+        if (configuredDoors <= 0) {
+            configuredDoors = prefs.getInt("totalDoors", 0);
+        }
+
+        if (configuredDoors <= 0) {
+            return SerialControl.MAX_DOOR_NUM;
+        }
+
+        return Math.min(configuredDoors, SerialControl.MAX_DOOR_NUM);
+    }
+
+    /**
      * Actuates the solenoid relay to pop open a locker compartment door.
-     * @param boardId Board address (typically 1 for single board, up to 15)
-     * @param doorNumber Solenoid slot (1 to 50)
-     * @param timeoutMs Solenoid pulse timeout in ms (default 200)
+     * @param boardId Board address (1 to 15)
+     * @param doorNumber Solenoid slot (1 to configured totalDoors)
+     * @param timeoutMs Solenoid pulse timeout in ms (1 to 5000)
      * @param promise React Native Promise returned to JavaScript
      */
     @ReactMethod
     public void openBox(int boardId, int doorNumber, int timeoutMs, Promise promise) {
         Log.i(TAG, "openBox called for Board: " + boardId + ", Door: " + doorNumber + ", Timeout: " + timeoutMs);
 
+        if (boardId < 1 || boardId > SerialControl.MAX_BOX_NUM) {
+            promise.reject("INVALID_BOARD_ID", "Invalid boardId " + boardId + ". Expected 1.." + SerialControl.MAX_BOX_NUM);
+            return;
+        }
+
+        int maxDoors = getConfiguredTotalDoors();
+        if (doorNumber < 1 || doorNumber > maxDoors) {
+            promise.reject("INVALID_DOOR_NUMBER", "Invalid doorNumber " + doorNumber + ". Expected 1.." + maxDoors);
+            return;
+        }
+
+        if (timeoutMs <= 0 || timeoutMs > MAX_TIMEOUT_MS) {
+            promise.reject("INVALID_TIMEOUT", "Invalid timeoutMs " + timeoutMs + ". Expected 1.." + MAX_TIMEOUT_MS + " ms");
+            return;
+        }
+
         try {
             ensureInitialized();
 
             if (!isInitialized) {
-                Log.w(TAG, "No physical RS485 serial port attached; returning dev fallback.");
+                if (!BuildConfig.DEBUG) {
+                    Log.e(TAG, "RS485 hardware not connected in release build; rejecting openBox.");
+                    promise.reject("HARDWARE_NOT_CONNECTED", "RS485 lock controller is not connected on /dev/ttyS3 or /dev/ttyS2.");
+                    return;
+                }
+                Log.w(TAG, "Debug build without physical RS485 port attached; returning SUCCESS_NO_HARDWARE.");
                 promise.resolve("SUCCESS_NO_HARDWARE");
                 return;
             }
 
-            int pulse = timeoutMs > 0 ? timeoutMs : 200;
-            SerialControl.ResultMsg result = SerialServer.getInstance().OpenBox(boardId, doorNumber, pulse);
+            SerialControl.ResultMsg result = SerialServer.getInstance().OpenBox(boardId, doorNumber, timeoutMs);
 
             if (result != null && result.getErrType() == SerialControl.ErrorType.No_Error) {
                 Log.i(TAG, "Successfully unlocked Board: " + boardId + ", Door: " + doorNumber);
@@ -115,8 +176,28 @@ public class LockerModule extends ReactContextBaseJavaModule {
      */
     @ReactMethod
     public void isBoxOpen(int boardId, int doorNumber, Promise promise) {
+        if (boardId < 1 || boardId > SerialControl.MAX_BOX_NUM) {
+            promise.reject("INVALID_BOARD_ID", "Invalid boardId " + boardId);
+            return;
+        }
+
+        int maxDoors = getConfiguredTotalDoors();
+        if (doorNumber < 1 || doorNumber > maxDoors) {
+            promise.reject("INVALID_DOOR_NUMBER", "Invalid doorNumber " + doorNumber);
+            return;
+        }
+
         try {
             ensureInitialized();
+            if (!isInitialized) {
+                if (!BuildConfig.DEBUG) {
+                    promise.reject("HARDWARE_NOT_CONNECTED", "RS485 lock controller is not connected.");
+                    return;
+                }
+                promise.resolve(false);
+                return;
+            }
+
             SerialControl.ResultMsg result = SerialServer.getInstance().IsBoxOpen(boardId, doorNumber, 200);
             if (result != null && result.getErrType() == SerialControl.ErrorType.No_Error) {
                 boolean isOpen = result.getValue() == SerialControl.LockStatus.Open;
@@ -130,19 +211,32 @@ public class LockerModule extends ReactContextBaseJavaModule {
     }
 
     /**
-     * Persists hardware station profile (station ID, station name, total doors)
-     * into Android SharedPreferences so machine identity survives reboots.
+     * Persists the full station JSON config (stationId, hardwareId, stationName, totalDoors,
+     * locationTag, doorSizes, bindingStatus, operatorName, deviceToken) into Android SharedPreferences
+     * so machine identity, binding status, and deviceToken survive tablet reboots.
      */
     @ReactMethod
-    public void saveMachineConfig(String stationId, String stationName, int totalDoors, Promise promise) {
+    public void saveMachineConfig(String configJson, Promise promise) {
         try {
-            SharedPreferences prefs = getReactApplicationContext().getSharedPreferences("SmartLockerPrefs", Context.MODE_PRIVATE);
+            if (configJson == null || configJson.trim().isEmpty()) {
+                promise.reject("CONFIG_SAVE_ERROR", "Station configuration JSON cannot be empty.");
+                return;
+            }
+
+            JSONObject obj = new JSONObject(configJson);
+            String stationId = obj.optString("stationId", "SETUP REQUIRED");
+            String stationName = obj.optString("stationName", "Unprovisioned Station");
+            int totalDoors = obj.optInt("totalDoors", 16);
+
+            SharedPreferences prefs = getReactApplicationContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
             prefs.edit()
+                .putString(KEY_STATION_CONFIG_JSON, obj.toString())
                 .putString("stationId", stationId)
                 .putString("stationName", stationName)
                 .putInt("totalDoors", totalDoors)
                 .apply();
-            Log.i(TAG, "Saved machine config: Station=" + stationId + ", Doors=" + totalDoors);
+
+            Log.i(TAG, "Saved full station JSON config: Station=" + stationId + ", Doors=" + totalDoors);
             promise.resolve(true);
         } catch (Exception e) {
             Log.e(TAG, "Failed to save machine config: " + e.getMessage());
@@ -151,20 +245,47 @@ public class LockerModule extends ReactContextBaseJavaModule {
     }
 
     /**
-     * Reads saved hardware station profile from Android SharedPreferences.
+     * Reads saved full station JSON config from Android SharedPreferences.
      */
     @ReactMethod
     public void getMachineConfig(Promise promise) {
         try {
-            SharedPreferences prefs = getReactApplicationContext().getSharedPreferences("SmartLockerPrefs", Context.MODE_PRIVATE);
+            SharedPreferences prefs = getReactApplicationContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
             WritableMap map = Arguments.createMap();
-            map.putString("stationId", prefs.getString("stationId", null));
-            map.putString("stationName", prefs.getString("stationName", null));
-            map.putInt("totalDoors", prefs.getInt("totalDoors", 0));
+
+            String jsonStr = prefs.getString(KEY_STATION_CONFIG_JSON, null);
+            if (jsonStr != null && !jsonStr.trim().isEmpty()) {
+                map.putString("configJson", jsonStr);
+                try {
+                    JSONObject obj = new JSONObject(jsonStr);
+                    map.putString("stationId", obj.optString("stationId", null));
+                    map.putString("stationName", obj.optString("stationName", null));
+                    map.putInt("totalDoors", obj.optInt("totalDoors", 0));
+                } catch (Exception parseErr) {
+                    map.putString("stationId", prefs.getString("stationId", null));
+                    map.putString("stationName", prefs.getString("stationName", null));
+                    map.putInt("totalDoors", prefs.getInt("totalDoors", 0));
+                }
+            } else {
+                map.putString("stationId", prefs.getString("stationId", null));
+                map.putString("stationName", prefs.getString("stationName", null));
+                map.putInt("totalDoors", prefs.getInt("totalDoors", 0));
+            }
+
             promise.resolve(map);
         } catch (Exception e) {
             Log.e(TAG, "Failed to get machine config: " + e.getMessage());
             promise.reject("CONFIG_READ_ERROR", e.getMessage());
         }
+    }
+
+    /**
+     * Exposes the build-time Android provisioning key (injected via Gradle BuildConfig)
+     * so unbound tablets can authenticate initial pairing without shipping secrets in web/dist.
+     */
+    @ReactMethod
+    public void getKioskPairingKey(Promise promise) {
+        String key = BuildConfig.KIOSK_PAIRING_KEY != null ? BuildConfig.KIOSK_PAIRING_KEY : "";
+        promise.resolve(key);
     }
 }

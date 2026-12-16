@@ -13,6 +13,7 @@ import {
   FaceScanCameraPreview,
   getFaceCameraStatus,
   captureFaceEmbedding,
+  isNativeFaceScanSupported,
 } from '../native/FaceScanBridge';
 import { COLORS } from '../theme/colors';
 
@@ -26,6 +27,8 @@ export function FaceScanModal(props) {
   const onComplete = props.onComplete; // ({ contactNumber, faceEmbedding, customerName })
   const onSwitchToManual = props.onSwitchToManual;
   const onClose = props.onClose;
+
+  const faceScanSupported = isNativeFaceScanSupported();
 
   const [step, setStep] = useState('scan'); // 'scan' | 'contact'
   const [cameraReady, setCameraReady] = useState(false);
@@ -45,6 +48,12 @@ export function FaceScanModal(props) {
     setContactNumber('');
     setContactError('');
 
+    if (!faceScanSupported) {
+      setCameraReady(false);
+      setCameraLabel('Native camera unavailable');
+      return undefined;
+    }
+
     let mounted = true;
     async function pollCam() {
       try {
@@ -63,10 +72,10 @@ export function FaceScanModal(props) {
       mounted = false;
       clearInterval(timer);
     };
-  }, [visible]);
+  }, [visible, faceScanSupported]);
 
   async function handleScanFace() {
-    if (isScanning) return;
+    if (isScanning || !faceScanSupported) return;
     setScanError('');
     setIsScanning(true);
 
@@ -136,11 +145,28 @@ export function FaceScanModal(props) {
             </TouchableOpacity>
           </View>
 
-          {step === 'scan' ? (
+          {!faceScanSupported && (
+            <>
+              <Text style={styles.title}>Face Scan Unavailable</Text>
+              <Text style={styles.subtitle}>
+                Biometric Face Scan requires the Android kiosk camera hardware. Please enter your contact details manually instead.
+              </Text>
+
+              <TouchableOpacity
+                activeOpacity={0.85}
+                onPress={onSwitchToManual}
+                style={styles.primaryBtn}
+              >
+                <Text style={styles.primaryBtnText}>Enter Contact Details Manually</Text>
+              </TouchableOpacity>
+            </>
+          )}
+
+          {faceScanSupported && step === 'scan' && (
             <>
               <Text style={styles.title}>Face Scan Check-In</Text>
               <Text style={styles.subtitle}>
-                Center your face in the camera frame and tap Scan Face.
+                Center your face in the camera frame, tap Scan Face, and blink once to verify.
               </Text>
 
               <View style={styles.cameraBox}>
@@ -170,7 +196,7 @@ export function FaceScanModal(props) {
                 {isScanning ? (
                   <View style={styles.loadingRow}>
                     <ActivityIndicator color={COLORS.white} size="small" />
-                    <Text style={styles.primaryBtnText}>Scanning Face...</Text>
+                    <Text style={styles.primaryBtnText}>Scanning (Please Blink)...</Text>
                   </View>
                 ) : (
                   <Text style={styles.primaryBtnText}>Scan Face</Text>
@@ -187,7 +213,9 @@ export function FaceScanModal(props) {
                 </Text>
               </TouchableOpacity>
             </>
-          ) : (
+          )}
+
+          {faceScanSupported && step === 'contact' && (
             <>
               <View style={styles.verifiedBadge}>
                 <Text style={styles.verifiedBadgeText}>Face Scanned Successfully</Text>

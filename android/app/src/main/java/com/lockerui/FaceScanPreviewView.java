@@ -54,7 +54,18 @@ public class FaceScanPreviewView extends FrameLayout implements TextureView.Surf
     private static final String TAG = "FaceScanPreviewView";
     private static final int REQUEST_CAMERA_PERMISSION = 2001;
     private static final int SCAN_FRAME_COUNT = 3;
-    private static final long SCAN_FRAME_DELAY_MS = 140L;
+    private static final int MAX_LIVENESS_ATTEMPTS = 45;
+    private static final long SCAN_FRAME_DELAY_MS = 120L;
+    private static final float EYE_CLOSED_THRESHOLD = 0.25f;
+    private static final float EYE_OPEN_THRESHOLD = 0.75f;
+
+    private static class LivenessScanSession {
+        final List<float[]> collected = new ArrayList<>();
+        volatile boolean sawEyesOpenBeforeBlink = false;
+        volatile boolean sawBlinkClosed = false;
+        volatile boolean sawBlinkReopen = false;
+        volatile boolean completed = false;
+    }
 
     public interface EmbeddingResultCallback {
         void onSuccess(float[] embedding, String cameraMode);
@@ -536,17 +547,39 @@ public class FaceScanPreviewView extends FrameLayout implements TextureView.Surf
             callback.onError("Camera is not ready yet. Please wait a moment.");
             return;
         }
-        List<float[]> collected = new ArrayList<>();
-        captureNextFrame(0, collected, callback);
+        LivenessScanSession session = new LivenessScanSession();
+        captureNextFrame(0, session, callback);
     }
 
-    private void captureNextFrame(int attempt, List<float[]> collected, EmbeddingResultCallback callback) {
-        if (attempt >= SCAN_FRAME_COUNT) {
-            if (collected.isEmpty()) {
+    private void captureNextFrame(int attempt, LivenessScanSession session, EmbeddingResultCallback callback) {
+        if (session.completed) {
+            return;
+        }
+
+        if (!isCameraReady || faceEmbedder == null || faceDetector == null) {
+            session.completed = true;
+            callback.onError("Camera stopped before face verification completed.");
+            return;
+        }
+
+        if (session.sawEyesOpenBeforeBlink && session.sawBlinkClosed && session.sawBlinkReopen && session.collected.size() >= SCAN_FRAME_COUNT) {
+            session.completed = true;
+            float[] averaged = FaceEmbedder.averageEmbeddings(session.collected);
+            callback.onSuccess(averaged, activeCameraLabel);
+            return;
+        }
+
+        if (attempt >= MAX_LIVENESS_ATTEMPTS) {
+            session.completed = true;
+            if (!session.sawEyesOpenBeforeBlink || !session.sawBlinkClosed || !session.sawBlinkReopen) {
+                callback.onError("Liveness check failed. Please look at the camera with eyes open, then blink once.");
+                return;
+            }
+            if (session.collected.isEmpty()) {
                 callback.onError("No clear face detected. Please look straight at the camera and try again.");
                 return;
             }
-            float[] averaged = FaceEmbedder.averageEmbeddings(collected);
+            float[] averaged = FaceEmbedder.averageEmbeddings(session.collected);
             callback.onSuccess(averaged, activeCameraLabel);
             return;
         }
@@ -554,56 +587,107 @@ public class FaceScanPreviewView extends FrameLayout implements TextureView.Surf
         if (usingUvcMode || singleStreamMode || imageReader == null) {
             mainHandler.post(() -> {
                 Bitmap bmp = textureView.getBitmap();
-                processCapturedBitmap(bmp, attempt, collected, callback);
+                processCapturedBitmap(bmp, attempt, session, callback);
             });
             return;
         }
 
         synchronized (frameLock) {
-            pendingFrameCallback = bitmap -> processCapturedBitmap(bitmap, attempt, collected, callback);
+            pendingFrameCallback = bitmap -> processCapturedBitmap(bitmap, attempt, session, callback);
         }
     }
 
-    private void processCapturedBitmap(Bitmap bitmap, int attempt, List<float[]> collected, EmbeddingResultCallback callback) {
+    private void processCapturedBitmap(Bitmap bitmap, int attempt, LivenessScanSession session, EmbeddingResultCallback callback) {
+        if (session.completed) {
+            return;
+        }
         if (bitmap == null || faceDetector == null || faceEmbedder == null) {
-            scheduleNextFrame(attempt + 1, collected, callback);
+            scheduleNextFrame(attempt + 1, session, callback);
             return;
         }
 
         InputImage inputImage = InputImage.fromBitmap(bitmap, 0);
         faceDetector.process(inputImage)
                 .addOnSuccessListener(faces -> {
+                    if (session.completed) {
+                        return;
+                    }
                     if (faces != null && !faces.isEmpty()) {
                         Face primaryFace = faces.get(0);
-                        // Basic frontal pose & eyes-open check to reduce blurry/angled spoofs
+                        // Frontal head-pose check
                         float yaw = Math.abs(primaryFace.getHeadEulerAngleY());
                         float pitch = Math.abs(primaryFace.getHeadEulerAngleX());
                         if (yaw > 25f || pitch > 25f) {
-                            scheduleNextFrame(attempt + 1, collected, callback);
+                            scheduleNextFrame(attempt + 1, session, callback);
                             return;
                         }
+
+                        // Active 3-phase blink liveness using ML Kit eye-open probabilities:
+                        // 1) Eyes open (> 0.75) -> 2) Eyes closed (< 0.25) -> 3) Eyes reopened (> 0.75)
+                        Float leftOpen = primaryFace.getLeftEyeOpenProbability();
+                        Float rightOpen = primaryFace.getRightEyeOpenProbability();
+                        if (leftOpen == null || rightOpen == null) {
+                            scheduleNextFrame(attempt + 1, session, callback);
+                            return;
+                        }
+
+                        boolean eyesAreOpen = leftOpen > EYE_OPEN_THRESHOLD && rightOpen > EYE_OPEN_THRESHOLD;
+                        boolean eyesAreClosed = leftOpen < EYE_CLOSED_THRESHOLD && rightOpen < EYE_CLOSED_THRESHOLD;
+
+                        if (!session.sawEyesOpenBeforeBlink) {
+                            if (eyesAreOpen) {
+                                session.sawEyesOpenBeforeBlink = true;
+                            }
+                            scheduleNextFrame(attempt + 1, session, callback);
+                            return;
+                        }
+
+                        if (!session.sawBlinkClosed) {
+                            if (eyesAreClosed) {
+                                session.sawBlinkClosed = true;
+                            }
+                            scheduleNextFrame(attempt + 1, session, callback);
+                            return;
+                        }
+
+                        if (!eyesAreOpen) {
+                            scheduleNextFrame(attempt + 1, session, callback);
+                            return;
+                        }
+
+                        session.sawBlinkReopen = true;
+
+                        if (backgroundExecutor.isShutdown()) {
+                            session.completed = true;
+                            callback.onError("Camera stopped before face verification completed.");
+                            return;
+                        }
+
                         backgroundExecutor.execute(() -> {
                             try {
                                 float[] emb = faceEmbedder.getAlignedEmbedding(bitmap, primaryFace);
                                 if (emb != null) {
-                                    synchronized (collected) {
-                                        collected.add(emb);
+                                    synchronized (session.collected) {
+                                        session.collected.add(emb);
                                     }
                                 }
                             } catch (Exception ex) {
                                 Log.w(TAG, "Frame embedding error", ex);
                             }
-                            scheduleNextFrame(attempt + 1, collected, callback);
+                            scheduleNextFrame(attempt + 1, session, callback);
                         });
                     } else {
-                        scheduleNextFrame(attempt + 1, collected, callback);
+                        scheduleNextFrame(attempt + 1, session, callback);
                     }
                 })
-                .addOnFailureListener(e -> scheduleNextFrame(attempt + 1, collected, callback));
+                .addOnFailureListener(e -> scheduleNextFrame(attempt + 1, session, callback));
     }
 
-    private void scheduleNextFrame(int nextAttempt, List<float[]> collected, EmbeddingResultCallback callback) {
-        mainHandler.postDelayed(() -> captureNextFrame(nextAttempt, collected, callback), SCAN_FRAME_DELAY_MS);
+    private void scheduleNextFrame(int nextAttempt, LivenessScanSession session, EmbeddingResultCallback callback) {
+        if (session.completed) {
+            return;
+        }
+        mainHandler.postDelayed(() -> captureNextFrame(nextAttempt, session, callback), SCAN_FRAME_DELAY_MS);
     }
 
     private Bitmap yuv420ImageToBitmap(Image image) {

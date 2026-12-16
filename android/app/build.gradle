@@ -6,8 +6,39 @@ react {
     autolinkLibrariesWithApp()
 }
 
-def enableProguardInReleaseBuilds = false
+def enableProguardInReleaseBuilds = true
 def jscFlavor = 'org.webkit:android-jsc:+'
+
+def keystoreProps = new Properties()
+def keystorePropsFile = rootProject.file("keystore.properties")
+if (keystorePropsFile.exists()) {
+    keystorePropsFile.withInputStream { stream ->
+        keystoreProps.load(stream)
+    }
+}
+
+def releaseStoreFilePath = System.getenv('LOCKER_UPLOAD_STORE_FILE')
+    ?: (project.findProperty('LOCKER_UPLOAD_STORE_FILE') as String)
+    ?: (project.findProperty('MYAPP_UPLOAD_STORE_FILE') as String)
+    ?: keystoreProps.getProperty('storeFile')
+def releaseStorePassword = System.getenv('LOCKER_UPLOAD_STORE_PASSWORD')
+    ?: (project.findProperty('LOCKER_UPLOAD_STORE_PASSWORD') as String)
+    ?: (project.findProperty('MYAPP_UPLOAD_STORE_PASSWORD') as String)
+    ?: keystoreProps.getProperty('storePassword')
+def releaseKeyAlias = System.getenv('LOCKER_UPLOAD_KEY_ALIAS')
+    ?: (project.findProperty('LOCKER_UPLOAD_KEY_ALIAS') as String)
+    ?: (project.findProperty('MYAPP_UPLOAD_KEY_ALIAS') as String)
+    ?: keystoreProps.getProperty('keyAlias')
+def releaseKeyPassword = System.getenv('LOCKER_UPLOAD_KEY_PASSWORD')
+    ?: (project.findProperty('LOCKER_UPLOAD_KEY_PASSWORD') as String)
+    ?: (project.findProperty('MYAPP_UPLOAD_KEY_PASSWORD') as String)
+    ?: keystoreProps.getProperty('keyPassword')
+
+def rawKioskPairingKey = System.getenv('KIOSK_API_KEY')
+    ?: (project.findProperty('LOCKER_KIOSK_PAIRING_KEY') as String)
+    ?: keystoreProps.getProperty('kioskPairingKey')
+    ?: ''
+def escapedKioskPairingKey = rawKioskPairingKey.replace('\\', '\\\\').replace('"', '\\"')
 
 android {
     if (rootProject.ext.has('ndkVersion')) {
@@ -24,6 +55,7 @@ android {
         targetSdkVersion rootProject.ext.targetSdkVersion
         versionCode 1
         versionName "1.0"
+        buildConfigField "String", "KIOSK_PAIRING_KEY", "\"${escapedKioskPairingKey}\""
 
         externalNativeBuild {
             cmake {
@@ -40,6 +72,20 @@ android {
             keyAlias 'androiddebugkey'
             keyPassword 'android'
         }
+        release {
+            if (releaseStoreFilePath) {
+                storeFile file(releaseStoreFilePath)
+            }
+            if (releaseStorePassword) {
+                storePassword releaseStorePassword
+            }
+            if (releaseKeyAlias) {
+                keyAlias releaseKeyAlias
+            }
+            if (releaseKeyPassword) {
+                keyPassword releaseKeyPassword
+            }
+        }
     }
 
     buildTypes {
@@ -47,7 +93,7 @@ android {
             signingConfig signingConfigs.debug
         }
         release {
-            signingConfig signingConfigs.debug
+            signingConfig signingConfigs.release
             minifyEnabled enableProguardInReleaseBuilds
             proguardFiles getDefaultProguardFile("proguard-android.txt"), "proguard-rules.pro"
         }
