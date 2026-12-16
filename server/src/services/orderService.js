@@ -1,5 +1,5 @@
 import crypto from 'crypto';
-import { query } from '../config/db.js';
+import { pool, query } from '../config/db.js';
 import { ENV } from '../config/env.js';
 import { allocateCompartment, markCompartmentOccupied, markCompartmentAvailable } from './lockerService.js';
 import { sendSmsForOperator } from './smsService.js';
@@ -69,13 +69,130 @@ async function ensureOrderTimestampColumns() {
 // SERVICE: Order Management & Pin Verification
 // ==============================================================================
 
-// Helper: Generates unique order id (e.g. ORD-78291)
+// Helper: Generates cryptographically random order id (12 hex chars = 48 bits entropy)
 function generateOrderId() {
-  const randomSuffix = Math.floor(10000 + Math.random() * 90000);
-  return `ORD-${randomSuffix}`;
+  return `ORD-${crypto.randomBytes(6).toString('hex').toUpperCase()}`;
 }
 
-// Creates customer dropoff order and occupies compartment
+// Resolves authoritative add-on unit prices from `operator_addons` on the server
+async function resolveServerSideAddons(dbClient, operatorId, rawAddons, existingOrderId = null) {
+  if (!Array.isArray(rawAddons) || rawAddons.length === 0) {
+    return [];
+  }
+
+  let catalogRows = [];
+  if (operatorId) {
+    const catRes = await dbClient.query(
+      `SELECT addon_key, label, price, category, active
+       FROM operator_addons
+       WHERE operator_id = $1;`,
+      [Number(operatorId)]
+    );
+    catalogRows = catRes.rows || [];
+  }
+
+  let existingOrderAddons = [];
+  if (existingOrderId && catalogRows.length > 0) {
+    const prevRes = await dbClient.query(
+      `SELECT addon_id, addon_name, category, unit_price
+       FROM order_addons
+       WHERE order_id = $1;`,
+      [existingOrderId]
+    );
+    existingOrderAddons = prevRes.rows || [];
+  }
+
+  const resolved = [];
+  for (let i = 0; i < rawAddons.length; i += 1) {
+    const addon = rawAddons[i];
+    if (!addon || (!addon.id && !addon.label)) continue;
+
+    const qty = parseInt(addon.quantity !== undefined ? addon.quantity : 1, 10);
+    if (!Number.isFinite(qty) || qty < 1 || qty > 50) {
+      const err = new Error('Add-on quantity must be between 1 and 50.');
+      err.statusCode = 400;
+      throw err;
+    }
+
+    const reqId = addon.id ? String(addon.id).trim() : '';
+    const reqLabel = addon.label ? String(addon.label).trim() : '';
+
+    if (catalogRows.length > 0) {
+      let matched = null;
+      if (reqId) {
+        matched = catalogRows.find((row) => String(row.addon_key || '').trim() === reqId);
+      }
+      if (!matched && reqLabel) {
+        matched = catalogRows.find(
+          (row) => String(row.label || '').trim().toLowerCase() === reqLabel.toLowerCase()
+        );
+      }
+
+      if (matched) {
+        if (matched.active === false) {
+          const err = new Error(`Selected add-on "${matched.label}" is currently disabled.`);
+          err.statusCode = 400;
+          throw err;
+        }
+        const unitPrice = Math.round(Number(matched.price) * 100) / 100;
+        resolved.push({
+          addonId: matched.addon_key ? String(matched.addon_key) : null,
+          label: String(matched.label).slice(0, 120),
+          category: matched.category ? String(matched.category).slice(0, 50) : null,
+          unitPrice,
+          quantity: qty,
+          lineTotal: Math.round(unitPrice * qty * 100) / 100,
+        });
+        continue;
+      }
+
+      // Allow previously stored add-ons during intake updates if catalog item was renamed later
+      const matchedExisting = existingOrderAddons.find(
+        (row) =>
+          (reqId && String(row.addon_id || '').trim() === reqId) ||
+          (reqLabel && String(row.addon_name || '').trim().toLowerCase() === reqLabel.toLowerCase())
+      );
+      if (matchedExisting) {
+        const unitPrice = Math.round(Math.max(0, Number(matchedExisting.unit_price) || 0) * 100) / 100;
+        resolved.push({
+          addonId: matchedExisting.addon_id ? String(matchedExisting.addon_id) : null,
+          label: String(matchedExisting.addon_name || reqLabel).slice(0, 120),
+          category: matchedExisting.category ? String(matchedExisting.category).slice(0, 50) : null,
+          unitPrice,
+          quantity: qty,
+          lineTotal: Math.round(unitPrice * qty * 100) / 100,
+        });
+        continue;
+      }
+
+      const err = new Error(`Unknown or unconfigured add-on "${reqLabel || reqId}".`);
+      err.statusCode = 400;
+      throw err;
+    }
+
+    // Operator has no custom add-on catalog configured yet: validate non-negative price
+    const rawPrice = addon.unitPrice !== undefined ? addon.unitPrice : addon.price;
+    const numericPrice = Number(rawPrice);
+    if (!Number.isFinite(numericPrice) || numericPrice < 0) {
+      const err = new Error(`Invalid price for add-on "${reqLabel || reqId}".`);
+      err.statusCode = 400;
+      throw err;
+    }
+    const unitPrice = Math.round(numericPrice * 100) / 100;
+    resolved.push({
+      addonId: reqId || null,
+      label: String(reqLabel || reqId).slice(0, 120),
+      category: addon.category ? String(addon.category).slice(0, 50) : null,
+      unitPrice,
+      quantity: qty,
+      lineTotal: Math.round(unitPrice * qty * 100) / 100,
+    });
+  }
+
+  return resolved;
+}
+
+// Creates customer dropoff order and occupies compartment inside one PostgreSQL transaction
 export async function createDropoffOrder(data) {
   const {
     customerName,
@@ -85,8 +202,14 @@ export async function createDropoffOrder(data) {
     serviceSize,
     temperature,
     specialInstructions,
-    compartmentNumber,
   } = data;
+
+  const normStationId = String(stationId || '').trim().toUpperCase();
+  if (!normStationId || normStationId === 'SETUP REQUIRED') {
+    const err = new Error('Station ID is required for drop-off.');
+    err.statusCode = 400;
+    throw err;
+  }
 
   const customerEmail = String(data.customerEmail || data.email || '').trim();
   const cleanPhone = String(contactNumber || '').trim();
@@ -99,22 +222,20 @@ export async function createDropoffOrder(data) {
   const cleanNotes = specialInstructions || 'Standard care';
   const rawAddons = Array.isArray(data.selectedAddons) ? data.selectedAddons : [];
 
-  // Always dynamically allocate the next available locker from database matching load size
-  const allocated = await allocateCompartment(stationId, serviceSize);
-  const assignedBox = allocated.box_number;
-
   const orderId = generateOrderId();
   const trackingToken = crypto.randomBytes(16).toString('hex');
 
   // If no PostgreSQL database is connected, use in-memory store for local testing
   if (!ENV.databaseUrl) {
     console.log('[OrderService Dev] No DATABASE_URL set. Saving order to in-memory store.');
+    const allocated = await allocateCompartment(normStationId, serviceSize);
+    const assignedBox = allocated.box_number;
     const devOrder = {
       id: orderId,
       customer_name: cleanName,
       customer_phone: cleanPhone,
       customer_email: customerEmail,
-      station_id: stationId,
+      station_id: normStationId,
       compartment_number: assignedBox,
       dropoff_box_number: assignedBox,
       service_tier: serviceTier,
@@ -130,125 +251,165 @@ export async function createDropoffOrder(data) {
     return devOrder;
   }
 
-  // 1. Find existing customer matching both phone AND name so a new name never overwrites past orders
-  let customerId = null;
-  const existingCustomerRes = await query(
-    `SELECT id FROM customers WHERE phone = $1 AND LOWER(TRIM(name)) = LOWER($2) ORDER BY id DESC LIMIT 1;`,
-    [cleanPhone, cleanName]
-  );
-  if (existingCustomerRes.rows.length > 0) {
-    customerId = existingCustomerRes.rows[0].id;
-    await query(
-      `UPDATE customers SET email = COALESCE(NULLIF($1, ''), email), updated_at = CURRENT_TIMESTAMP WHERE id = $2;`,
-      [customerEmail, customerId]
-    );
-  } else {
-    const newCustomerRes = await query(
-      `INSERT INTO customers (name, phone, email) VALUES ($1, $2, $3) RETURNING id;`,
-      [cleanName, cleanPhone, customerEmail || null]
-    );
-    customerId = newCustomerRes.rows[0].id;
-  }
-
-  // 2. Insert normalized laundry preferences row
-  const prefRes = await query(
-    `INSERT INTO order_preferences (service_tier, service_size, temperature, special_instructions)
-     VALUES ($1, $2, $3, $4)
-     RETURNING id;`,
-    [serviceTier, serviceSize, cleanTemp, cleanNotes]
-  );
-  const preferenceId = prefRes.rows[0].id;
-
-  // 3. Snapshot station's owning operator_id onto the order so history survives unbind/reassignment
   await ensureOrderTimestampColumns();
+
+  // Enforce owning operator active & non-expired check before accepting new drop-offs
+  // (existing ready orders can still be claimed on the kiosk while suspended/expired)
+  const stCheckRes = await query(
+    `SELECT
+       s.id,
+       s.binding_status,
+       s.operator_id,
+       op.status AS operator_status,
+       op.valid_until AS operator_valid_until
+     FROM locker_stations s
+     LEFT JOIN operators op ON op.id = s.operator_id
+     WHERE UPPER(s.id) = UPPER($1)
+     LIMIT 1;`,
+    [normStationId]
+  );
+
   let snapshotOperatorId = null;
-  try {
-    const stOpRes = await query(
-      `SELECT operator_id FROM locker_stations WHERE UPPER(id) = UPPER($1) LIMIT 1;`,
-      [stationId]
-    );
-    if (stOpRes.rows && stOpRes.rows[0] && stOpRes.rows[0].operator_id) {
-      snapshotOperatorId = Number(stOpRes.rows[0].operator_id);
+  let canonicalStationId = normStationId;
+  if (stCheckRes.rows && stCheckRes.rows.length > 0) {
+    const stRow = stCheckRes.rows[0];
+    canonicalStationId = stRow.id || normStationId;
+    if (stRow.operator_id) {
+      snapshotOperatorId = Number(stRow.operator_id);
+      if (
+        stRow.operator_status === 'active' &&
+        stRow.operator_valid_until &&
+        new Date(stRow.operator_valid_until).getTime() <= Date.now()
+      ) {
+        await syncExpiredOperators(snapshotOperatorId);
+        const err = new Error('Operator subscription has expired. New laundry drop-offs are disabled.');
+        err.statusCode = 403;
+        throw err;
+      }
+      if (stRow.operator_status && stRow.operator_status !== 'active') {
+        const err = new Error(`Locker operator account is ${stRow.operator_status}. New laundry drop-offs are disabled.`);
+        err.statusCode = 403;
+        throw err;
+      }
     }
+  }
+
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+
+    // Allocate compartment atomically inside the same transaction so concurrent drop-offs cannot collide
+    const allocated = await allocateCompartment(canonicalStationId, serviceSize, client);
+    const assignedBox = allocated.box_number;
+
+    // 1. Find existing customer matching both phone AND name so a new name never overwrites past orders
+    let customerId = null;
+    const existingCustomerRes = await client.query(
+      `SELECT id FROM customers WHERE phone = $1 AND LOWER(TRIM(name)) = LOWER($2) ORDER BY id DESC LIMIT 1;`,
+      [cleanPhone, cleanName]
+    );
+    if (existingCustomerRes.rows.length > 0) {
+      customerId = existingCustomerRes.rows[0].id;
+      await client.query(
+        `UPDATE customers SET email = COALESCE(NULLIF($1, ''), email), updated_at = CURRENT_TIMESTAMP WHERE id = $2;`,
+        [customerEmail, customerId]
+      );
+    } else {
+      const newCustomerRes = await client.query(
+        `INSERT INTO customers (name, phone, email) VALUES ($1, $2, $3) RETURNING id;`,
+        [cleanName, cleanPhone, customerEmail || null]
+      );
+      customerId = newCustomerRes.rows[0].id;
+    }
+
+    // 2. Insert normalized laundry preferences row
+    const prefRes = await client.query(
+      `INSERT INTO order_preferences (service_tier, service_size, temperature, special_instructions)
+       VALUES ($1, $2, $3, $4)
+       RETURNING id;`,
+      [serviceTier, serviceSize, cleanTemp, cleanNotes]
+    );
+    const preferenceId = prefRes.rows[0].id;
+
+    // 3. Insert order junction record (linking customer_id, preference_id, station_id, operator_id, tracking_token)
+    const insertSql = `
+      INSERT INTO orders (
+        id,
+        customer_id,
+        preference_id,
+        station_id,
+        operator_id,
+        compartment_number,
+        dropoff_box_number,
+        tracking_token,
+        status
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'dropped_off')
+      RETURNING *;
+    `;
+
+    const orderResult = await client.query(insertSql, [
+      orderId,
+      customerId,
+      preferenceId,
+      canonicalStationId,
+      snapshotOperatorId,
+      assignedBox,
+      assignedBox,
+      trackingToken,
+    ]);
+
+    // 4. Validate and insert selected add-ons using server-side catalog pricing
+    const resolvedAddons = await resolveServerSideAddons(client, snapshotOperatorId, rawAddons);
+    const savedAddons = [];
+    for (let i = 0; i < resolvedAddons.length; i += 1) {
+      const addon = resolvedAddons[i];
+      const addonInsert = await client.query(
+        `INSERT INTO order_addons (order_id, addon_id, addon_name, category, unit_price, quantity, line_total)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)
+         RETURNING *;`,
+        [
+          orderId,
+          addon.addonId,
+          addon.label,
+          addon.category,
+          addon.unitPrice,
+          addon.quantity,
+          addon.lineTotal,
+        ]
+      );
+      savedAddons.push(addonInsert.rows[0]);
+    }
+
+    // 5. Mark the allocated compartment occupied in the same transaction
+    await markCompartmentOccupied(canonicalStationId, assignedBox, orderId, client);
+
+    // 6. Save optional face scan embedding linked to order + customer
+    if (faceEmbedding) {
+      await client.query(
+        `INSERT INTO order_face_scans (order_id, customer_id, face_embedding)
+         VALUES ($1, $2, $3::jsonb);`,
+        [orderId, customerId, JSON.stringify(faceEmbedding)]
+      );
+    }
+
+    await client.query('COMMIT');
+
+    const createdOrder = orderResult.rows[0];
+    createdOrder.customer_name = cleanName;
+    createdOrder.customer_phone = cleanPhone;
+    createdOrder.customer_email = customerEmail || null;
+    createdOrder.service_tier = serviceTier;
+    createdOrder.service_size = serviceSize;
+    createdOrder.temperature = cleanTemp;
+    createdOrder.special_instructions = cleanNotes;
+    createdOrder.selected_addons = savedAddons;
+    return createdOrder;
   } catch (err) {
-    // Non-blocking fallback
+    await client.query('ROLLBACK').catch(() => {});
+    throw err;
+  } finally {
+    client.release();
   }
-
-  // 4. Insert order junction record (linking customer_id, preference_id, station_id, operator_id, tracking_token)
-  const insertSql = `
-    INSERT INTO orders (
-      id,
-      customer_id,
-      preference_id,
-      station_id,
-      operator_id,
-      compartment_number,
-      dropoff_box_number,
-      tracking_token,
-      status
-    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'dropped_off')
-    RETURNING *;
-  `;
-
-  const orderResult = await query(insertSql, [
-    orderId,
-    customerId,
-    preferenceId,
-    stationId,
-    snapshotOperatorId,
-    assignedBox,
-    assignedBox,
-    trackingToken,
-  ]);
-
-  // 4. Insert selected add-ons & quantities into order_addons
-  const savedAddons = [];
-  for (let i = 0; i < rawAddons.length; i += 1) {
-    const addon = rawAddons[i];
-    if (!addon || !addon.label) continue;
-    const qty = Math.max(1, parseInt(addon.quantity || 1, 10) || 1);
-    const unitPrice = Number(addon.price) || 0;
-    const lineTotal = Math.round(unitPrice * qty * 100) / 100;
-
-    const addonInsert = await query(
-      `INSERT INTO order_addons (order_id, addon_id, addon_name, category, unit_price, quantity, line_total)
-       VALUES ($1, $2, $3, $4, $5, $6, $7)
-       RETURNING *;`,
-      [
-        orderId,
-        addon.id ? String(addon.id) : null,
-        String(addon.label).slice(0, 120),
-        addon.category ? String(addon.category).slice(0, 50) : null,
-        unitPrice,
-        qty,
-        lineTotal,
-      ]
-    );
-    savedAddons.push(addonInsert.rows[0]);
-  }
-
-  // Mark the compartment occupied
-  await markCompartmentOccupied(stationId, assignedBox, orderId);
-
-  // Save optional face scan embedding linked to order + customer
-  if (faceEmbedding) {
-    await query(
-      `INSERT INTO order_face_scans (order_id, customer_id, face_embedding)
-       VALUES ($1, $2, $3::jsonb);`,
-      [orderId, customerId, JSON.stringify(faceEmbedding)]
-    );
-  }
-
-  const createdOrder = orderResult.rows[0];
-  createdOrder.customer_name = cleanName;
-  createdOrder.customer_phone = cleanPhone;
-  createdOrder.customer_email = customerEmail || null;
-  createdOrder.service_tier = serviceTier;
-  createdOrder.service_size = serviceSize;
-  createdOrder.temperature = cleanTemp;
-  createdOrder.special_instructions = cleanNotes;
-  createdOrder.selected_addons = savedAddons;
-  return createdOrder;
 }
 
 // Verifies a 6-digit Claim PIN for customer pickup scoped to the requesting locker station
@@ -298,23 +459,8 @@ export async function verifyClaimPin(pin, stationId) {
   }
 
   const order = result.rows[0];
-
-  // If already paid, mark order completed and release compartment immediately
-  if (order.is_paid) {
-    await ensureOrderTimestampColumns();
-    await query(
-      `UPDATE orders
-       SET status = 'completed',
-           completed_at = COALESCE(completed_at, CURRENT_TIMESTAMP),
-           updated_at = CURRENT_TIMESTAMP
-       WHERE id = $1`,
-      [order.id]
-    );
-    if (order.pickup_box_number) {
-      await markCompartmentAvailable(order.station_id, order.pickup_box_number);
-    }
-  }
-
+  // Do NOT mark order completed or release compartment on verify alone:
+  // the kiosk completes the order only after LockerModule.openBox() confirms physical door unlock.
   return order;
 }
 
@@ -425,9 +571,9 @@ export async function confirmOrderPayment(orderId, paymentMethod = 'qrph', refer
   return updatedOrder.rows[0];
 }
 
-// Fetches financial analytics & KPIs for Operator Dashboard
+// Fetches financial analytics & KPIs for Operator Dashboard (paid transactions only)
 export async function getPaymentAnalytics(stationId, operatorId = null) {
-  const conditions = [];
+  const conditions = ["p.status = 'paid'"];
   const params = [];
 
   if (operatorId) {
@@ -972,120 +1118,258 @@ export async function listOrders(statusFilter, operatorId, { includeClaimPin = f
   return rows;
 }
 
-// Driver collects dirty laundry from locker compartment
+// Driver collects dirty laundry from locker compartment (enforces valid status & transaction)
 export async function collectOrderByDriver(orderId) {
   await ensureOrderTimestampColumns();
-  const orderResult = await query('SELECT * FROM orders WHERE id = $1', [orderId]);
-  if (orderResult.rows.length === 0) {
-    throw new Error('Order not found');
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+
+    const orderResult = await client.query('SELECT * FROM orders WHERE id = $1 FOR UPDATE;', [orderId]);
+    if (orderResult.rows.length === 0) {
+      const err = new Error('Order not found');
+      err.statusCode = 404;
+      throw err;
+    }
+    const order = orderResult.rows[0];
+
+    if (order.status !== 'dropped_off') {
+      const err = new Error(`Order ${orderId} cannot be collected in status '${order.status}'. Expected 'dropped_off'.`);
+      err.statusCode = 409;
+      throw err;
+    }
+
+    // Update order status to in_transit
+    const updatedOrder = await client.query(
+      `UPDATE orders
+       SET status = 'in_transit',
+           collected_at = CURRENT_TIMESTAMP,
+           updated_at = CURRENT_TIMESTAMP
+       WHERE id = $1
+       RETURNING *`,
+      [orderId]
+    );
+
+    // Free the dropoff compartment in locker atomically
+    await markCompartmentAvailable(order.station_id, order.dropoff_box_number, client);
+
+    await client.query('COMMIT');
+    return updatedOrder.rows[0];
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw err;
+  } finally {
+    client.release();
   }
-  const order = orderResult.rows[0];
-
-  // Update order status to in_transit
-  const updatedOrder = await query(
-    `UPDATE orders
-     SET status = 'in_transit',
-         collected_at = CURRENT_TIMESTAMP,
-         updated_at = CURRENT_TIMESTAMP
-     WHERE id = $1
-     RETURNING *`,
-    [orderId]
-  );
-
-  // Free the dropoff compartment in locker
-  await markCompartmentAvailable(order.station_id, order.dropoff_box_number);
-
-  return updatedOrder.rows[0];
 }
 
-// Facility updates laundry weight & price, marks in_wash, optionally updates order_addons, and ensures drop-off box is freed
+// Facility updates laundry weight & price, marks in_wash, optionally updates order_addons with server pricing
 export async function updateOrderIntake(orderId, weightKg, amount, selectedAddons = null) {
   await ensureOrderTimestampColumns();
-  const updated = await query(
-    `UPDATE orders 
-     SET status = 'in_wash', 
-         weight_kg = $1, 
-         amount = $2, 
-         in_wash_at = CURRENT_TIMESTAMP,
-         updated_at = CURRENT_TIMESTAMP 
-     WHERE id = $3 
-     RETURNING *`,
-    [weightKg, amount, orderId]
-  );
-  const order = updated.rows[0];
-  if (order && Array.isArray(selectedAddons)) {
-    await query('DELETE FROM order_addons WHERE order_id = $1;', [orderId]);
-    for (let i = 0; i < selectedAddons.length; i += 1) {
-      const ad = selectedAddons[i];
-      if (!ad || !ad.label) continue;
-      const qty = Math.max(1, parseInt(ad.quantity || 1, 10) || 1);
-      const unitPrice = Math.max(0, parseFloat(ad.unitPrice !== undefined ? ad.unitPrice : ad.price) || 0);
-      const lineTotal = ad.lineTotal !== undefined && ad.lineTotal !== null
-        ? Math.max(0, parseFloat(ad.lineTotal) || 0)
-        : Math.round(unitPrice * qty * 100) / 100;
-      await query(
-        `INSERT INTO order_addons (order_id, addon_id, addon_name, category, unit_price, quantity, line_total)
-         VALUES ($1, $2, $3, $4, $5, $6, $7);`,
-        [
-          orderId,
-          ad.id ? String(ad.id) : null,
-          String(ad.label).slice(0, 120),
-          ad.category ? String(ad.category).slice(0, 50) : null,
-          unitPrice,
-          qty,
-          lineTotal,
-        ]
-      );
+
+  const numericWeight = Number(weightKg);
+  if (!Number.isFinite(numericWeight) || numericWeight <= 0) {
+    const err = new Error('Laundry weightKg must be greater than 0.');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const numericAmount = Number(amount);
+  if (!Number.isFinite(numericAmount) || numericAmount <= 0) {
+    const err = new Error('Order billing amount must be greater than 0.');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+
+    const orderRes = await client.query('SELECT * FROM orders WHERE id = $1 FOR UPDATE;', [orderId]);
+    if (orderRes.rows.length === 0) {
+      const err = new Error('Order not found');
+      err.statusCode = 404;
+      throw err;
     }
+    const existingOrder = orderRes.rows[0];
+    if (existingOrder.status !== 'in_transit') {
+      const err = new Error(`Order ${orderId} cannot complete intake in status '${existingOrder.status}'. Expected 'in_transit'.`);
+      err.statusCode = 409;
+      throw err;
+    }
+
+    const updated = await client.query(
+      `UPDATE orders 
+       SET status = 'in_wash', 
+           weight_kg = $1, 
+           amount = $2, 
+           in_wash_at = CURRENT_TIMESTAMP,
+           updated_at = CURRENT_TIMESTAMP 
+       WHERE id = $3 
+       RETURNING *`,
+      [numericWeight, Math.round(numericAmount * 100) / 100, orderId]
+    );
+    const order = updated.rows[0];
+
+    if (order && Array.isArray(selectedAddons)) {
+      const resolvedAddons = await resolveServerSideAddons(
+        client,
+        existingOrder.operator_id,
+        selectedAddons,
+        orderId
+      );
+      await client.query('DELETE FROM order_addons WHERE order_id = $1;', [orderId]);
+      for (let i = 0; i < resolvedAddons.length; i += 1) {
+        const ad = resolvedAddons[i];
+        await client.query(
+          `INSERT INTO order_addons (order_id, addon_id, addon_name, category, unit_price, quantity, line_total)
+           VALUES ($1, $2, $3, $4, $5, $6, $7);`,
+          [
+            orderId,
+            ad.addonId,
+            ad.label,
+            ad.category,
+            ad.unitPrice,
+            ad.quantity,
+            ad.lineTotal,
+          ]
+        );
+      }
+    }
+
+    if (order && order.station_id && order.dropoff_box_number) {
+      await markCompartmentAvailable(order.station_id, order.dropoff_box_number, client);
+    }
+
+    await client.query('COMMIT');
+    return order;
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw err;
+  } finally {
+    client.release();
   }
-  if (order && order.station_id && order.dropoff_box_number) {
-    await markCompartmentAvailable(order.station_id, order.dropoff_box_number);
-  }
-  return order;
 }
 
-// Facility marks washed laundry as ready for rider delivery
+// Facility marks washed laundry as ready for rider delivery (enforces prior status 'in_wash')
 export async function markOrderReadyForDelivery(orderId) {
   await ensureOrderTimestampColumns();
+  const existingRes = await query('SELECT id, status FROM orders WHERE id = $1 LIMIT 1;', [orderId]);
+  if (existingRes.rows.length === 0) {
+    const err = new Error('Order not found');
+    err.statusCode = 404;
+    throw err;
+  }
+  const existing = existingRes.rows[0];
+  if (existing.status !== 'in_wash') {
+    const err = new Error(`Order ${orderId} cannot be marked ready for delivery from status '${existing.status}'. Expected 'in_wash'.`);
+    err.statusCode = 409;
+    throw err;
+  }
+
   const updated = await query(
     `UPDATE orders
      SET status = 'ready_for_delivery',
          ready_for_delivery_at = CURRENT_TIMESTAMP,
          updated_at = CURRENT_TIMESTAMP
-     WHERE id = $1
+     WHERE id = $1 AND status = 'in_wash'
      RETURNING *`,
     [orderId]
   );
   if (updated.rows.length === 0) {
-    throw new Error('Order not found');
+    const err = new Error('Order status changed concurrently; please refresh.');
+    err.statusCode = 409;
+    throw err;
   }
   return updated.rows[0];
 }
 
-// Driver delivers clean laundry back to a locker compartment
+// Driver delivers clean laundry back to an available locker compartment atomically
 export async function deliverCleanOrder(orderId, stationId, boxNumber) {
   await ensureOrderTimestampColumns();
+
+  const normStationId = String(stationId || '').trim().toUpperCase();
+  const parsedBox = parseInt(boxNumber, 10);
+  const normBox = String(boxNumber || '').trim().padStart(2, '0');
+  if (!normStationId || !Number.isInteger(parsedBox) || parsedBox < 1) {
+    const err = new Error('Valid stationId and boxNumber are required for delivery.');
+    err.statusCode = 400;
+    throw err;
+  }
+
   // Generate 6-digit claim PIN
   const claimPin = Math.floor(100000 + Math.random() * 900000).toString();
 
-  // Mark order ready_for_pickup
-  const updatedOrder = await query(
-    `UPDATE orders 
-     SET status = 'ready_for_pickup', 
-         pickup_box_number = $1, 
-         compartment_number = $1,
-         claim_pin = $2, 
-         delivered_at = CURRENT_TIMESTAMP,
-         updated_at = CURRENT_TIMESTAMP 
-     WHERE id = $3 
-     RETURNING *`,
-    [boxNumber, claimPin, orderId]
-  );
+  let committedOrder = null;
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
 
-  // Mark compartment occupied
-  await markCompartmentOccupied(stationId, boxNumber, orderId);
+    const orderRes = await client.query('SELECT * FROM orders WHERE id = $1 FOR UPDATE;', [orderId]);
+    if (orderRes.rows.length === 0) {
+      const err = new Error('Order not found');
+      err.statusCode = 404;
+      throw err;
+    }
+    const existingOrder = orderRes.rows[0];
 
-  // Optional SMS notification hook (non-blocking: silently skips if SMS is disabled)
+    if (existingOrder.status !== 'ready_for_delivery') {
+      const err = new Error(`Order ${orderId} cannot be delivered in status '${existingOrder.status}'. Expected 'ready_for_delivery'.`);
+      err.statusCode = 409;
+      throw err;
+    }
+
+    if (String(existingOrder.station_id || '').trim().toUpperCase() !== normStationId) {
+      const err = new Error(`Station mismatch: Order ${orderId} belongs to station ${existingOrder.station_id}.`);
+      err.statusCode = 403;
+      throw err;
+    }
+
+    // Lock target compartment and require it to be 'available' (never overwrite an occupied or maintenance box)
+    const compRes = await client.query(
+      `SELECT box_number, status, current_order_id
+       FROM locker_compartments
+       WHERE UPPER(station_id) = $1 AND box_number = $2
+       FOR UPDATE;`,
+      [normStationId, normBox]
+    );
+    if (!compRes.rows || compRes.rows.length === 0) {
+      const err = new Error(`Compartment #${normBox} was not found at station ${normStationId}.`);
+      err.statusCode = 404;
+      throw err;
+    }
+    const comp = compRes.rows[0];
+    if (comp.status !== 'available' || comp.current_order_id) {
+      const err = new Error(`Compartment #${normBox} is not available for delivery (current status: ${comp.status}).`);
+      err.statusCode = 409;
+      throw err;
+    }
+
+    const updatedOrder = await client.query(
+      `UPDATE orders 
+       SET status = 'ready_for_pickup', 
+           pickup_box_number = $1, 
+           compartment_number = $1,
+           claim_pin = $2, 
+           delivered_at = CURRENT_TIMESTAMP,
+           updated_at = CURRENT_TIMESTAMP 
+       WHERE id = $3 
+       RETURNING *`,
+      [normBox, claimPin, orderId]
+    );
+
+    await markCompartmentOccupied(existingOrder.station_id, normBox, orderId, client);
+
+    await client.query('COMMIT');
+    committedOrder = updatedOrder.rows[0];
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw err;
+  } finally {
+    client.release();
+  }
+
+  // Optional SMS notification hook after commit (non-blocking: skips cleanly if SMS disabled or operator suspended)
   try {
     const infoRes = await query(
       `SELECT
@@ -1108,12 +1392,12 @@ export async function deliverCleanOrder(orderId, stationId, boxNumber) {
         if (info.customer_name && String(info.customer_name).trim() !== '') {
           customerDisplayName = String(info.customer_name).trim();
         }
-        let stationDisplayName = String(stationId);
+        let stationDisplayName = String(normStationId);
         if (info.station_name && String(info.station_name).trim() !== '') {
           stationDisplayName = String(info.station_name).trim();
         }
         const smsMessage =
-          `Hi ${customerDisplayName}, your clean laundry (Order #${orderId}) is ready at ${stationDisplayName} Box #${boxNumber}. Pickup PIN: ${claimPin}.`;
+          `Hi ${customerDisplayName}, your clean laundry (Order #${orderId}) is ready at ${stationDisplayName} Box #${normBox}. Pickup PIN: ${claimPin}.`;
 
         await sendSmsForOperator({
           operatorId: info.operator_id,
@@ -1127,7 +1411,163 @@ export async function deliverCleanOrder(orderId, stationId, boxNumber) {
     console.warn('[OrderService] Non-blocking SMS notification warning:', smsErr.message);
   }
 
-  return updatedOrder.rows[0];
+  return committedOrder;
+}
+
+// Finalizes pickup ONLY after physical kiosk door unlock succeeded:
+// marks order completed, releases compartment, and deletes ephemeral biometric scan inside one transaction.
+export async function completePickupUnlocked(orderId, stationId = null) {
+  await ensureOrderTimestampColumns();
+
+  if (!ENV.databaseUrl) {
+    const matched = inMemoryOrders.find((o) => o.id === orderId);
+    if (!matched) {
+      const err = new Error(`Order ${orderId} not found.`);
+      err.statusCode = 404;
+      throw err;
+    }
+    matched.status = 'completed';
+    return { alreadyCompleted: false, order: matched };
+  }
+
+  let completedOrder = null;
+  let alreadyCompleted = false;
+  let releasedBox = null;
+
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+
+    const orderRes = await client.query('SELECT * FROM orders WHERE id = $1 FOR UPDATE;', [orderId]);
+    if (orderRes.rows.length === 0) {
+      const err = new Error(`Order ${orderId} not found.`);
+      err.statusCode = 404;
+      throw err;
+    }
+    const order = orderRes.rows[0];
+
+    if (stationId && String(order.station_id || '').trim().toUpperCase() !== String(stationId).trim().toUpperCase()) {
+      const err = new Error(`Forbidden: Order ${orderId} does not belong to station ${stationId}.`);
+      err.statusCode = 403;
+      throw err;
+    }
+
+    if (!Boolean(order.is_paid)) {
+      const err = new Error(`Order ${orderId} cannot complete pickup before payment settlement.`);
+      err.statusCode = 409;
+      throw err;
+    }
+
+    const boxToRelease = order.pickup_box_number || order.compartment_number || null;
+
+    if (order.status === 'completed') {
+      alreadyCompleted = true;
+      await client.query('DELETE FROM order_face_scans WHERE order_id = $1;', [order.id]);
+      if (boxToRelease) {
+        await markCompartmentAvailable(order.station_id, boxToRelease, client);
+      }
+      await client.query('COMMIT');
+      return { alreadyCompleted: true, order, boxNumber: boxToRelease };
+    }
+
+    if (order.status !== 'ready_for_pickup') {
+      const err = new Error(`Order ${orderId} cannot finalize pickup in status '${order.status}'.`);
+      err.statusCode = 409;
+      throw err;
+    }
+
+    const updatedRes = await client.query(
+      `UPDATE orders
+       SET status = 'completed',
+           completed_at = COALESCE(completed_at, CURRENT_TIMESTAMP),
+           updated_at = CURRENT_TIMESTAMP
+       WHERE id = $1
+       RETURNING *;`,
+      [order.id]
+    );
+    completedOrder = updatedRes.rows[0];
+
+    if (boxToRelease) {
+      releasedBox = boxToRelease;
+      await markCompartmentAvailable(order.station_id, boxToRelease, client);
+    }
+
+    await client.query('DELETE FROM order_face_scans WHERE order_id = $1;', [order.id]);
+    await client.query('COMMIT');
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw err;
+  } finally {
+    client.release();
+  }
+
+  if (!alreadyCompleted && completedOrder) {
+    await recordSystemLog({
+      category: 'system',
+      sourceId: completedOrder.station_id || completedOrder.id,
+      tag: 'Pickup Completed',
+      severity: 'info',
+      message: `[${completedOrder.station_id || 'KIOSK'}] Order ${completedOrder.id} picked up cleanly; Box #${releasedBox || '??'} released.`,
+      details: {
+        orderId: completedOrder.id,
+        stationId: completedOrder.station_id,
+        boxNumber: releasedBox,
+      },
+    });
+  }
+
+  return { alreadyCompleted, order: completedOrder, boxNumber: releasedBox };
+}
+
+// Logs a stuck-door incident during paid pickup WITHOUT revoking payment or releasing the occupied box
+export async function logPickupHardwareFailure(orderId, { stationId = null, boxNumber = null, reason = '' } = {}) {
+  const orderRes = await query(
+    `SELECT id, station_id, pickup_box_number, compartment_number, status, is_paid
+     FROM orders
+     WHERE id = $1
+     LIMIT 1;`,
+    [orderId]
+  );
+
+  if (!orderRes.rows || orderRes.rows.length === 0) {
+    const err = new Error(`Order ${orderId} not found.`);
+    err.statusCode = 404;
+    throw err;
+  }
+
+  const order = orderRes.rows[0];
+  if (stationId && String(order.station_id || '').trim().toUpperCase() !== String(stationId).trim().toUpperCase()) {
+    const err = new Error(`Forbidden: Order ${orderId} does not belong to station ${stationId}.`);
+    err.statusCode = 403;
+    throw err;
+  }
+
+  const affectedBox = String(boxNumber || order.pickup_box_number || order.compartment_number || '').trim().padStart(2, '0');
+  const cleanReason = String(reason || 'Locker door solenoid failed to unlock after payment.').slice(0, 300);
+
+  await recordSystemLog({
+    category: 'error',
+    sourceId: order.station_id || order.id,
+    tag: 'Pickup Door Fault',
+    severity: 'error',
+    message: `[${order.station_id || 'KIOSK'}] Paid pickup door unlock failed for Order ${order.id} (Box #${affectedBox || '??'}): ${cleanReason}`,
+    details: {
+      orderId: order.id,
+      stationId: order.station_id,
+      boxNumber: affectedBox || null,
+      orderStatus: order.status,
+      isPaid: Boolean(order.is_paid),
+      reason: cleanReason,
+    },
+  });
+
+  return {
+    orderId: order.id,
+    stationId: order.station_id,
+    boxNumber: affectedBox || null,
+    status: order.status,
+    isPaid: Boolean(order.is_paid),
+  };
 }
 
 // Deletes stored face scan vector(s) for an order once pickup unlock completes
@@ -1209,22 +1649,6 @@ export async function verifyPickupFace(stationId, embedding, threshold = PICKUP_
       similarity: bestScore > 0 ? Math.round(bestScore * 10000) / 10000 : 0,
       totalCandidates: rows.length,
     };
-  }
-
-  // If order was already pre-paid, mark completed and release compartment (face row deletes after door unlock)
-  if (bestRow.is_paid) {
-    await ensureOrderTimestampColumns();
-    await query(
-      `UPDATE orders
-       SET status = 'completed',
-           completed_at = COALESCE(completed_at, CURRENT_TIMESTAMP),
-           updated_at = CURRENT_TIMESTAMP
-       WHERE id = $1`,
-      [bestRow.id]
-    );
-    if (bestRow.pickup_box_number) {
-      await markCompartmentAvailable(bestRow.station_id, bestRow.pickup_box_number);
-    }
   }
 
   return {

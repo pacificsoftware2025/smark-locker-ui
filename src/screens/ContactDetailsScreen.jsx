@@ -10,6 +10,7 @@ import {
   Modal,
 } from 'react-native';
 import { COLORS } from '../theme';
+import { ENV } from '../config/env';
 
 // ==============================================================================
 // REACT NATIVE COMPONENT: ContactDetailsScreen (GEMINI.md Rules 1, 2, 3 & 4)
@@ -416,15 +417,20 @@ export function ContactDetailsScreen(props) {
 
             <ScrollView style={styles.modalBody} showsVerticalScrollIndicator={false}>
               <View style={styles.modalNoticeBadge}>
-                <Text style={styles.modalNoticeBadgeText}>DATA PRIVACY</Text>
+                <Text style={styles.modalNoticeBadgeText}>REPUBLIC ACT NO. 10173</Text>
               </View>
-              <Text style={styles.modalBodyTextBold}>Privacy Policy Terms</Text>
-              <Text style={styles.modalContentNotice}>Content to follow.</Text>
+              <Text style={styles.modalBodyTextBold}>Smart Locker Kiosk Data Privacy Policy</Text>
               <Text style={styles.modalBodyText}>
-                We value your privacy. Information gathered through this kiosk (full name, Philippine contact number, and optional email) is strictly used for locker claim codes, order tracking, and receipt notifications.
+                1. Personal Information Collected: We collect only your full name, Philippine mobile number, and optional email address when placing a laundry drop-off.
               </Text>
               <Text style={styles.modalBodyText}>
-                The complete formal privacy policy content will be placed here.
+                2. Purpose & Use: Your contact details are used solely to generate order tracking links, send your 6-digit pickup Claim PIN via SMS, issue payment receipts, and let authorized branch staff or drivers resolve locker issues.
+              </Text>
+              <Text style={styles.modalBodyText}>
+                3. Security & Non-Sharing: Personal contact details are encrypted in transit and never sold or shared with third-party advertisers. Order tracking QR pages withhold phone numbers and email addresses from unauthenticated views.
+              </Text>
+              <Text style={styles.modalBodyText}>
+                4. Customer Rights & Inquiries: Under the Philippine Data Privacy Act of 2012 (RA 10173), you may request access, correction, or deletion of your customer record after completing pickup by contacting support at {ENV.supportHotline}.
               </Text>
             </ScrollView>
 

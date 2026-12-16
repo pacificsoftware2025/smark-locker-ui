@@ -20,20 +20,22 @@ import grabNGoLogo from '../assets/images/grabngo_logo.png';
 // ==============================================================================
 
 export function DoorOpenScreen(props) {
-  const assignedBox = String(props.assignedBox || '03').padStart(2, '0');
+  const assignedBox = props.assignedBox ? String(props.assignedBox).padStart(2, '0') : '--';
   const orderId = props.orderId || '';
   const trackingToken = props.trackingToken || '';
   const flowType = props.flowType || 'dropoff';
   const onFinish = props.onFinish;
 
-  // useState stores the countdown seconds
+  // useState stores the countdown seconds and whether the customer shut the door
   const [secondsRemaining, setSecondsRemaining] = useState(ENV.doorOpenTimeout);
   const [isFinishing, setIsFinishing] = useState(false);
+  const [doorClosedGrace, setDoorClosedGrace] = useState(false);
   const showQrOnPage = flowType === 'dropoff' && Boolean(orderId);
 
   // Tracks whether the magnetic door sensor observed the door open before closing
   // (Prevents premature auto-advance when running on a phone/emulator without sensors)
   const hasObservedDoorOpenRef = useRef(false);
+  const hasTriggeredPostCloseRef = useRef(false);
 
   let trackingUrl = ENV.smartLockerWebUrl;
   if (orderId) {
@@ -96,10 +98,14 @@ export function DoorOpenScreen(props) {
         if (isCancelled) return;
         if (isOpen) {
           hasObservedDoorOpenRef.current = true;
-        } else if (hasObservedDoorOpenRef.current) {
-          if (onFinish) {
-            onFinish();
-          }
+        } else if (hasObservedDoorOpenRef.current && !hasTriggeredPostCloseRef.current) {
+          // Keep the Tracking QR code on screen for a 15-second grace period after door close
+          // so customers closing the door immediately still have time to scan it.
+          hasTriggeredPostCloseRef.current = true;
+          setDoorClosedGrace(true);
+          setSecondsRemaining(function (prev) {
+            return prev > 15 ? 15 : prev;
+          });
         }
       } catch (err) {
         // Ignore transient sensor read errors; manual CTA remains available
@@ -151,7 +157,9 @@ export function DoorOpenScreen(props) {
           <View style={styles.heroTopRow}>
             <View style={styles.liveStatusPill}>
               <View style={styles.liveStatusDot} />
-              <Text style={styles.liveStatusText}>DOOR UNLOCKED</Text>
+              <Text style={styles.liveStatusText}>
+                {doorClosedGrace ? 'DOOR CLOSED — SCAN QR BEFORE LEAVING' : 'DOOR UNLOCKED'}
+              </Text>
             </View>
 
             {Boolean(orderId) && (

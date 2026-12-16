@@ -67,20 +67,20 @@ export async function submitDropoffOrder(payload) {
 
     if (response.ok) {
       const result = await response.json();
-      console.log('[Kiosk API] Drop-off order saved to database:', result?.data?.orderId);
       return {
         success: true,
         orderId: result.data?.orderId,
         trackingToken: result.data?.trackingToken || '',
-        compartmentNumber: result.data?.compartmentNumber || payload.compartmentNumber || '03',
+        compartmentNumber: result.data?.compartmentNumber || '',
         isOfflineMode: false,
       };
     } else {
       const errData = await response.json().catch(() => ({}));
-      console.warn('[Kiosk API] Server returned error:', errData.message);
+      console.warn('[Kiosk API] Drop-off server returned error:', response.status, errData.message);
       return {
         success: false,
-        message: errData.message || 'No available locker compartments at this station.',
+        statusCode: response.status,
+        message: errData.message || `Drop-off could not be completed (HTTP ${response.status}).`,
         isOfflineMode: false,
       };
     }
@@ -190,21 +190,35 @@ export async function fetchStationAvailability(stationId = ENV.stationId) {
 
       return {
         success: true,
+        isNetworkError: false,
         totalAvailable: totalAvailable,
         isStationFull: totalAvailable === 0,
         sizeAvailability: sizeAvailability,
       };
     }
+
+    const errJson = await response.json().catch(function () {
+      return {};
+    });
+    return {
+      success: false,
+      isNetworkError: false,
+      errorMessage: errJson.message || `Server returned HTTP ${response.status} checking availability.`,
+      totalAvailable: 0,
+      isStationFull: false,
+      sizeAvailability: { small: 0, medium: 0, large: 0 },
+    };
   } catch (err) {
     console.warn('[Kiosk API] Failed to fetch station availability:', err.message);
+    return {
+      success: false,
+      isNetworkError: true,
+      errorMessage: 'Network error contacting server. Please check kiosk internet connection.',
+      totalAvailable: 0,
+      isStationFull: false,
+      sizeAvailability: { small: 0, medium: 0, large: 0 },
+    };
   }
-
-  return {
-    success: true,
-    totalAvailable: 16,
-    isStationFull: false,
-    sizeAvailability: { small: 4, medium: 8, large: 4 },
-  };
 }
 
 function mapPickupVerificationData(raw = {}) {
@@ -264,7 +278,6 @@ export async function verifyPickupPin(pin, stationId) {
     const result = await response.json();
 
     if (response.ok && result.success) {
-      console.log('[Kiosk API] PIN verified successfully:', result);
       return {
         success: true,
         ...mapPickupVerificationData(result.data),
@@ -312,7 +325,6 @@ export async function verifyPickupFace(stationId, embedding) {
     const result = await response.json();
 
     if (response.ok && result.success) {
-      console.log('[Kiosk API] Pickup face verified successfully:', result);
       return {
         success: true,
         ...mapPickupVerificationData(result.data),
@@ -853,5 +865,114 @@ export async function fetchStationMediaAds(stationId) {
     };
   } catch (err) {
     return { success: false, media: [] };
+  }
+}
+
+/**
+ * Confirms to the backend that LockerModule.openBox() physically opened the paid pickup door.
+ * Only then does the server complete the order, release the box, and purge biometric data.
+ */
+export async function reportPickupUnlocked(orderId) {
+  if (!orderId) {
+    return { success: false, message: 'Order ID missing.' };
+  }
+
+  const url = `${ENV.apiBaseUrl}/orders/${encodeURIComponent(orderId)}/pickup-unlocked`;
+
+  try {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(function () {
+      controller.abort();
+    }, 10000);
+
+    const response = await kioskFetch(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({}),
+      signal: controller.signal,
+    });
+
+    clearTimeout(timeoutId);
+
+    const json = await response.json().catch(function () {
+      return {};
+    });
+
+    if (response.ok && json.success) {
+      return {
+        success: true,
+        data: json.data || null,
+        message: json.message || 'Pickup finalized.',
+      };
+    }
+
+    return {
+      success: false,
+      message: (json && json.message) || 'Failed to finalize pickup completion on server.',
+    };
+  } catch (err) {
+    return {
+      success: false,
+      isNetworkError: true,
+      message: err.message || 'Network error while reporting pickup unlock.',
+    };
+  }
+}
+
+/**
+ * Reports a stuck pickup door after payment succeeded so support can manually assist
+ * without revoking customer payment status.
+ */
+export async function reportPickupHardwareFailed(orderId, boxNumber, reason) {
+  if (!orderId) {
+    return { success: false, message: 'Order ID missing.' };
+  }
+
+  const url = `${ENV.apiBaseUrl}/orders/${encodeURIComponent(orderId)}/pickup-hardware-failed`;
+
+  try {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(function () {
+      controller.abort();
+    }, 8000);
+
+    const response = await kioskFetch(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        boxNumber: boxNumber || null,
+        reason: reason || 'Door solenoid failed to open after payment.',
+      }),
+      signal: controller.signal,
+    });
+
+    clearTimeout(timeoutId);
+
+    const json = await response.json().catch(function () {
+      return {};
+    });
+
+    if (response.ok && json.success) {
+      return {
+        success: true,
+        data: json.data || null,
+        message: json.message || 'Hardware incident recorded.',
+      };
+    }
+
+    return {
+      success: false,
+      message: (json && json.message) || 'Failed to log pickup hardware error.',
+    };
+  } catch (err) {
+    return {
+      success: false,
+      isNetworkError: true,
+      message: err.message || 'Network error while logging pickup hardware fault.',
+    };
   }
 }

@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   Modal,
   View,
@@ -6,6 +6,7 @@ import {
   TextInput,
   TouchableOpacity,
   ActivityIndicator,
+  ScrollView,
   StyleSheet,
   Platform,
 } from 'react-native';
@@ -16,6 +17,7 @@ import {
   isNativeFaceScanSupported,
 } from '../native/FaceScanBridge';
 import { COLORS } from '../theme/colors';
+import { ENV } from '../config/env';
 
 const FONT_FAMILY = Platform.select({
   web: "'Plus Jakarta Sans', 'Inter', system-ui, -apple-system, sans-serif",
@@ -38,6 +40,41 @@ export function FaceScanModal(props) {
   const [capturedEmbedding, setCapturedEmbedding] = useState(null);
   const [contactNumber, setContactNumber] = useState('');
   const [contactError, setContactError] = useState('');
+  const [biometricConsentAccepted, setBiometricConsentAccepted] = useState(false);
+  const [showPrivacyModal, setShowPrivacyModal] = useState(false);
+
+  const faceIdleTimerRef = useRef(null);
+
+  function resetFaceIdleTimer() {
+    if (faceIdleTimerRef.current) {
+      clearTimeout(faceIdleTimerRef.current);
+      faceIdleTimerRef.current = null;
+    }
+    if (!visible) return;
+    faceIdleTimerRef.current = setTimeout(function () {
+      if (onClose) {
+        onClose();
+      }
+    }, 60000);
+  }
+
+  useEffect(function () {
+    if (!visible) {
+      if (faceIdleTimerRef.current) {
+        clearTimeout(faceIdleTimerRef.current);
+        faceIdleTimerRef.current = null;
+      }
+      return undefined;
+    }
+
+    resetFaceIdleTimer();
+    return function () {
+      if (faceIdleTimerRef.current) {
+        clearTimeout(faceIdleTimerRef.current);
+        faceIdleTimerRef.current = null;
+      }
+    };
+  }, [visible]);
 
   useEffect(function () {
     if (!visible) return;
@@ -47,6 +84,8 @@ export function FaceScanModal(props) {
     setCapturedEmbedding(null);
     setContactNumber('');
     setContactError('');
+    setBiometricConsentAccepted(false);
+    setShowPrivacyModal(false);
 
     if (!faceScanSupported) {
       setCameraReady(false);
@@ -75,7 +114,8 @@ export function FaceScanModal(props) {
   }, [visible, faceScanSupported]);
 
   async function handleScanFace() {
-    if (isScanning || !faceScanSupported) return;
+    resetFaceIdleTimer();
+    if (isScanning || !faceScanSupported || !biometricConsentAccepted) return;
     setScanError('');
     setIsScanning(true);
 
@@ -95,6 +135,7 @@ export function FaceScanModal(props) {
   }
 
   function handlePhoneChange(txt) {
+    resetFaceIdleTimer();
     const digitsOnly = String(txt || '').replace(/\D/g, '');
     if (digitsOnly.length <= 10) {
       setContactNumber(digitsOnly);
@@ -132,7 +173,11 @@ export function FaceScanModal(props) {
       animationType="fade"
       onRequestClose={onClose}
     >
-      <View style={styles.overlay}>
+      <View
+        style={styles.overlay}
+        onTouchStart={resetFaceIdleTimer}
+        onMouseDown={resetFaceIdleTimer}
+      >
         <View style={styles.card}>
           {/* Header */}
           <View style={styles.headerRow}>
@@ -184,13 +229,50 @@ export function FaceScanModal(props) {
                 </View>
               )}
 
+              {/* Explicit Biometric Consent (Republic Act No. 10173 - Data Privacy Act) */}
+              <View style={styles.consentBox}>
+                <TouchableOpacity
+                  activeOpacity={0.75}
+                  onPress={function () {
+                    resetFaceIdleTimer();
+                    setBiometricConsentAccepted(function (prev) {
+                      return !prev;
+                    });
+                  }}
+                  style={styles.consentCheckRow}
+                >
+                  <View
+                    style={[
+                      styles.checkboxBox,
+                      biometricConsentAccepted && styles.checkboxBoxChecked,
+                    ]}
+                  >
+                    {biometricConsentAccepted && <Text style={styles.checkboxTick}>✓</Text>}
+                  </View>
+                  <Text style={styles.consentText}>
+                    I explicitly consent to capture a temporary facial template solely for verifying my laundry pickup (RA 10173). Deleted automatically once unlocked.
+                  </Text>
+                </TouchableOpacity>
+
+                <TouchableOpacity
+                  activeOpacity={0.7}
+                  onPress={function () {
+                    resetFaceIdleTimer();
+                    setShowPrivacyModal(true);
+                  }}
+                  style={styles.privacyLinkBtn}
+                >
+                  <Text style={styles.privacyLinkText}>Read Full Privacy Policy (RA 10173)</Text>
+                </TouchableOpacity>
+              </View>
+
               <TouchableOpacity
                 activeOpacity={0.85}
                 onPress={handleScanFace}
-                disabled={isScanning || !cameraReady}
+                disabled={isScanning || !cameraReady || !biometricConsentAccepted}
                 style={[
                   styles.primaryBtn,
-                  (isScanning || !cameraReady) && styles.primaryBtnDisabled,
+                  (isScanning || !cameraReady || !biometricConsentAccepted) && styles.primaryBtnDisabled,
                 ]}
               >
                 {isScanning ? (
@@ -277,6 +359,45 @@ export function FaceScanModal(props) {
           )}
         </View>
       </View>
+
+      {/* RA 10173 Biometric Data Privacy Notice Modal */}
+      <Modal
+        visible={showPrivacyModal}
+        transparent
+        animationType="fade"
+        onRequestClose={function () { setShowPrivacyModal(false); }}
+      >
+        <View style={styles.overlay}>
+          <View style={styles.privacyModalCard}>
+            <Text style={styles.privacyModalTitle}>Data Privacy & Biometric Notice (RA 10173)</Text>
+            <ScrollView style={styles.privacyScroll} showsVerticalScrollIndicator={false}>
+              <Text style={styles.privacyBodyText}>
+                1. Personal Information Collected: When you use Face Scan Drop-Off, this kiosk captures a mathematical facial recognition vector (128 numeric values) together with your Philippine mobile number. No camera video recording or raw photograph is uploaded to the cloud.
+              </Text>
+              <Text style={styles.privacyBodyText}>
+                2. Specific Purpose: Your facial template is used strictly to verify your identity when collecting clean laundry from the compartment and to prevent unauthorized pickup.
+              </Text>
+              <Text style={styles.privacyBodyText}>
+                3. Retention & Automatic Erasure: Biometric vectors are temporary and are permanently erased from the database immediately once your paid pickup locker door unlocks (or upon order rollback).
+              </Text>
+              <Text style={styles.privacyBodyText}>
+                4. Your Rights & Voluntary Choice: Biometric scanning is completely optional. You may decline below and enter contact details manually at any time. To request data inquiries or deletion, contact support at {ENV.supportHotline}.
+              </Text>
+            </ScrollView>
+            <TouchableOpacity
+              activeOpacity={0.85}
+              onPress={function () {
+                setBiometricConsentAccepted(true);
+                setShowPrivacyModal(false);
+                resetFaceIdleTimer();
+              }}
+              style={styles.primaryBtn}
+            >
+              <Text style={styles.primaryBtnText}>Agree & Continue</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
     </Modal>
   );
 }
@@ -474,5 +595,84 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: '700',
     color: COLORS.slate600,
+  },
+  consentBox: {
+    backgroundColor: COLORS.slate50,
+    borderWidth: 1,
+    borderColor: COLORS.slate200,
+    borderRadius: 6,
+    padding: 10,
+    marginBottom: 12,
+  },
+  consentCheckRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 10,
+  },
+  checkboxBox: {
+    width: 22,
+    height: 22,
+    borderRadius: 4,
+    borderWidth: 2,
+    borderColor: COLORS.slate400,
+    backgroundColor: COLORS.white,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginTop: 1,
+  },
+  checkboxBoxChecked: {
+    backgroundColor: COLORS.orange,
+    borderColor: COLORS.orange,
+  },
+  checkboxTick: {
+    color: COLORS.white,
+    fontSize: 13,
+    fontWeight: '900',
+  },
+  consentText: {
+    flex: 1,
+    fontFamily: FONT_FAMILY,
+    fontSize: 12,
+    lineHeight: 16,
+    color: COLORS.slate700,
+  },
+  privacyLinkBtn: {
+    marginTop: 6,
+    alignSelf: 'flex-start',
+    paddingLeft: 32,
+  },
+  privacyLinkText: {
+    fontFamily: FONT_FAMILY,
+    fontSize: 12,
+    fontWeight: '800',
+    color: COLORS.orange,
+    textDecorationLine: 'underline',
+  },
+  privacyModalCard: {
+    width: '100%',
+    maxWidth: 460,
+    backgroundColor: COLORS.white,
+    borderRadius: 10,
+    padding: 20,
+    borderWidth: 1,
+    borderColor: COLORS.slate200,
+  },
+  privacyModalTitle: {
+    fontFamily: FONT_FAMILY,
+    fontSize: 17,
+    fontWeight: '900',
+    color: COLORS.slate900,
+    marginBottom: 10,
+  },
+  privacyScroll: {
+    maxHeight: 260,
+    marginBottom: 14,
+  },
+  privacyBodyText: {
+    fontFamily: FONT_FAMILY,
+    fontSize: 13,
+    lineHeight: 19,
+    color: COLORS.slate700,
+    marginBottom: 10,
   },
 });

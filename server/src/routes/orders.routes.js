@@ -2,6 +2,7 @@ import { Router } from 'express';
 import * as ordersController from '../controllers/orders.controller.js';
 import { validateDropoffPayload, validatePinPayload } from '../middleware/validate.js';
 import { requireAuth, requireKioskAuth } from '../middleware/auth.js';
+import { kioskVerifyRateLimiter, publicPaymentInitRateLimiter } from '../middleware/rateLimit.js';
 
 const router = Router();
 
@@ -14,9 +15,13 @@ router.post('/dropoff', requireKioskAuth, validateDropoffPayload, ordersControll
 // Rollback drop-off & deactivate compartment if physical locker door fails to open on Kiosk
 router.post('/:id/hardware-failed', requireKioskAuth, ordersController.handleHardwareFailedRollback);
 
+// Finalize paid pickup ONLY after physical kiosk door unlock succeeds (or log fault without revoking payment)
+router.post('/:id/pickup-unlocked', requireKioskAuth, ordersController.handlePickupUnlocked);
+router.post('/:id/pickup-hardware-failed', requireKioskAuth, ordersController.handlePickupHardwareFailed);
+
 // Claim PIN or Face Scan verification on Kiosk Pickup screen
-router.post('/verify-pin', requireKioskAuth, validatePinPayload, ordersController.handleVerifyPin);
-router.post('/verify-face', requireKioskAuth, ordersController.handleVerifyPickupFace);
+router.post('/verify-pin', kioskVerifyRateLimiter, requireKioskAuth, validatePinPayload, ordersController.handleVerifyPin);
+router.post('/verify-face', kioskVerifyRateLimiter, requireKioskAuth, ordersController.handleVerifyPickupFace);
 
 // Delete ephemeral face scan record once customer successfully opens pickup compartment
 router.delete('/:id/face-scan', requireKioskAuth, ordersController.handleDeleteOrderFaceScan);
@@ -33,7 +38,7 @@ router.get('/analytics/payments', requireAuth('operator'), ordersController.hand
 router.get('/analytics/overview', requireAuth('operator'), ordersController.handleGetOperatorAnalyticsOverview);
 
 // Public QR Tracker V5Pay online pre-payment initiation & status polling (gated by tracking_token)
-router.post('/:id/public-payment/init', ordersController.handlePublicInitOrderPayment);
+router.post('/:id/public-payment/init', publicPaymentInitRateLimiter, ordersController.handlePublicInitOrderPayment);
 router.get('/:id/public-payment/status', ordersController.handlePublicGetOrderPaymentStatus);
 
 // Check order status (public QR tracker returns sanitized status only; never exposes tracking_token)

@@ -237,7 +237,7 @@ export function PickupScreen(props) {
             </View>
           )}
 
-          {/* 6 Digit Display Boxes */}
+          {/* 6 Digit Display Boxes (masked to prevent shoulder-surfing at the kiosk) */}
           <View style={styles.pinBoxesRow}>
             {[0, 1, 2, 3, 4, 5].map(function (index) {
               const digit = pin[index];
@@ -247,7 +247,7 @@ export function PickupScreen(props) {
                   key={index}
                   style={[styles.pinDigitBox, isFilled && styles.pinDigitBoxFilled]}
                 >
-                  <Text style={styles.pinDigitText}>{isFilled ? digit : ''}</Text>
+                  <Text style={styles.pinDigitText}>{isFilled ? '●' : ''}</Text>
                 </View>
               );
             })}

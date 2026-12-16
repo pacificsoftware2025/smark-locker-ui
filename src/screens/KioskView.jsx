@@ -17,6 +17,8 @@ import { isNativeFaceScanSupported } from '../native/FaceScanBridge';
 import {
   submitDropoffOrder,
   reportOrderDoorOpenFailure,
+  reportPickupUnlocked,
+  reportPickupHardwareFailed,
   deletePickupFaceScan,
   fetchStationAvailability,
   fetchStationMediaAds,
@@ -161,16 +163,19 @@ export function KioskView() {
 
         // 3. Poll and execute remote door-open commands only once this station is BOUND_ACTIVE
         if (machineConfig.bindingStatus === 'BOUND_ACTIVE') {
+          const maxDoors = Number(machineConfig.totalDoors) || 0;
           const remoteCmds = await pollRemoteCommands(activeTerminalId);
           if (isMounted && Array.isArray(remoteCmds) && remoteCmds.length > 0) {
             for (let i = 0; i < remoteCmds.length; i += 1) {
               const boxNum = parseInt(remoteCmds[i].box_number, 10);
-              if (!Number.isNaN(boxNum) && boxNum > 0) {
+              if (!Number.isNaN(boxNum) && boxNum >= 1 && (maxDoors <= 0 || boxNum <= maxDoors)) {
                 try {
                   await openLockerDoor(1, boxNum);
                 } catch (openErr) {
                   console.error('[KioskView] Remote openLockerDoor failed:', openErr);
                 }
+              } else {
+                console.warn('[KioskView] Ignored invalid remote open door number:', remoteCmds[i].box_number);
               }
             }
           }
@@ -273,6 +278,9 @@ export function KioskView() {
   const [currentStep, setCurrentStep] = useState('HOME');
   const [isSubmittingOrder, setIsSubmittingOrder] = useState(false);
 
+  // Double-tap lock preventing duplicate solenoid unlock pulses on rapid touches
+  const isUnlockingDoorRef = useRef(false);
+
   // Cashless QRPH Payment Gate state
   const [isPaymentModalVisible, setIsPaymentModalVisible] = useState(false);
   const [pendingPaymentOrder, setPendingPaymentOrder] = useState(null);
@@ -284,8 +292,8 @@ export function KioskView() {
     email: '',
     customerEmail: '',
     trackingToken: '',
-    assignedBox: '03',
-    compartmentNumber: '03',
+    assignedBox: '',
+    compartmentNumber: '',
   });
 
   // Global 60-second inactivity timer reference
@@ -326,11 +334,13 @@ export function KioskView() {
     };
   }, [stationId, machineConfig.bindingStatus]);
 
-  // Live locker station availability state (determines if station is FULL and per-size capacity)
+  // Live locker station availability state (starts empty until server confirms real counts)
   const [stationAvailability, setStationAvailability] = useState({
-    totalAvailable: 16,
+    totalAvailable: 0,
     isStationFull: false,
-    sizeAvailability: { small: 4, medium: 8, large: 4 },
+    hasError: false,
+    errorMessage: '',
+    sizeAvailability: { small: 0, medium: 0, large: 0 },
   });
 
   // Query live box availability whenever customer is on HOME or DROPOFF_PREFERENCE screen
@@ -344,7 +354,17 @@ export function KioskView() {
           setStationAvailability({
             totalAvailable: res.totalAvailable,
             isStationFull: res.isStationFull,
-            sizeAvailability: res.sizeAvailability || { small: 4, medium: 8, large: 4 },
+            hasError: false,
+            errorMessage: '',
+            sizeAvailability: res.sizeAvailability || { small: 0, medium: 0, large: 0 },
+          });
+        } else {
+          setStationAvailability({
+            totalAvailable: 0,
+            isStationFull: false,
+            hasError: true,
+            errorMessage: (res && res.errorMessage) || 'Unable to verify locker availability.',
+            sizeAvailability: { small: 0, medium: 0, large: 0 },
           });
         }
       });
@@ -460,8 +480,8 @@ export function KioskView() {
       customerEmail: '',
       trackingToken: '',
       faceEmbedding: null,
-      assignedBox: '03',
-      compartmentNumber: '03',
+      assignedBox: '',
+      compartmentNumber: '',
     });
   }
 
@@ -474,7 +494,17 @@ export function KioskView() {
         setStationAvailability({
           totalAvailable: res.totalAvailable,
           isStationFull: res.isStationFull,
-          sizeAvailability: res.sizeAvailability || { small: 4, medium: 8, large: 4 },
+          hasError: false,
+          errorMessage: '',
+          sizeAvailability: res.sizeAvailability || { small: 0, medium: 0, large: 0 },
+        });
+      } else {
+        setStationAvailability({
+          totalAvailable: 0,
+          isStationFull: false,
+          hasError: true,
+          errorMessage: (res && res.errorMessage) || 'Unable to verify locker availability.',
+          sizeAvailability: { small: 0, medium: 0, large: 0 },
         });
       }
     });
@@ -561,8 +591,8 @@ export function KioskView() {
         addonQuantities: orderPreferences.addonQuantities || {},
         selectedAddons: orderPreferences.selectedAddons || [],
         specialInstructions: orderPreferences.specialInstructions,
-        compartmentNumber: orderPreferences.compartmentNumber || prev.compartmentNumber || '03',
-        assignedBox: orderPreferences.assignedBox || prev.assignedBox || '03',
+        compartmentNumber: orderPreferences.compartmentNumber || prev.compartmentNumber || '',
+        assignedBox: orderPreferences.assignedBox || prev.assignedBox || '',
       };
     });
     setCurrentStep('DROPOFF_SUMMARY');
@@ -593,25 +623,46 @@ export function KioskView() {
       createdAt: new Date().toISOString(),
     };
 
-    console.log('[KioskView] Submitting Drop-off Order to API:', customerOrderPayload);
-
     try {
       // Call Backend API with automatic dynamic box allocation
       const apiResponse = await submitDropoffOrder(customerOrderPayload);
 
-      // Fail-safe: If server rejected order (e.g. all lockers full), do NOT open door or advance screen
+      // Separate network/offline failures from station-full or operator-suspended responses
       if (!apiResponse || !apiResponse.success) {
+        let alertTitle = 'Drop-Off Unavailable';
+        let alertMessage =
+          (apiResponse && apiResponse.message) ||
+          'Unable to create your drop-off order right now.';
+
+        if (apiResponse && apiResponse.isOfflineMode) {
+          alertTitle = 'Connection Issue';
+          alertMessage =
+            apiResponse.message ||
+            'Cannot connect to the server. Please check kiosk internet and try again.';
+        } else if (apiResponse && apiResponse.statusCode === 409) {
+          alertTitle = 'Station Full';
+          alertMessage =
+            apiResponse.message ||
+            'All locker compartments for this size are currently occupied.';
+        } else if (apiResponse && apiResponse.statusCode === 403) {
+          alertTitle = 'Station Temporarily Unavailable';
+        }
+
+        Alert.alert(alertTitle, alertMessage, [{ text: 'OK', onPress: handleResetToHome }]);
+        return;
+      }
+
+      const assignedCompartment = apiResponse.compartmentNumber;
+      const boxNumber = parseInt(assignedCompartment, 10);
+      if (!assignedCompartment || Number.isNaN(boxNumber) || boxNumber < 1) {
         Alert.alert(
-          'Station Full',
-          apiResponse?.message || 'All locker compartments are currently occupied. Please try again later.',
+          'Assignment Error',
+          `Order ${apiResponse.orderId || ''} did not return a valid compartment number. Please contact support (${ENV.supportHotline}).`,
           [{ text: 'OK', onPress: handleResetToHome }]
         );
         return;
       }
-
-      const assignedCompartment = apiResponse.compartmentNumber || '01';
-      const paddedBox = String(assignedCompartment).padStart(2, '0');
-      const boxNumber = parseInt(assignedCompartment, 10);
+      const paddedBox = String(boxNumber).padStart(2, '0');
       const boardId = 1;
 
       try {
@@ -622,9 +673,13 @@ export function KioskView() {
         console.error('Failed to actuate locker door:', doorErr);
 
         let rollbackOk = false;
+        let rollbackMessage = '';
         if (apiResponse.orderId) {
           const rollbackRes = await reportOrderDoorOpenFailure(apiResponse.orderId, true);
           rollbackOk = Boolean(rollbackRes && rollbackRes.success);
+          if (!rollbackOk && rollbackRes && rollbackRes.message) {
+            rollbackMessage = rollbackRes.message;
+          }
         }
 
         refreshStationAvailabilityNow();
@@ -635,6 +690,8 @@ export function KioskView() {
           orderId: apiResponse.orderId || '',
           message: doorErr && doorErr.message ? doorErr.message : 'The locker door did not respond.',
           deactivated: rollbackOk,
+          rollbackOk: rollbackOk,
+          rollbackMessage: rollbackMessage,
         });
         return;
       }
@@ -681,46 +738,84 @@ export function KioskView() {
     executeDoorUnlock(pickupData);
   }
 
-  // Actuates physical solenoid and completes pickup
+  // Actuates physical solenoid first, then confirms pickup completion on the server
   async function executeDoorUnlock(orderData) {
-    const boxNumber = parseInt(orderData.assignedBox || '5', 10);
-    const paddedBox = String(boxNumber).padStart(2, '0');
-    const boardId = 1;
+    if (isUnlockingDoorRef.current) {
+      return;
+    }
 
-    setIsPaymentModalVisible(false);
-
-    try {
-      // Trigger native Java hardware bridge (untouched & identical)
-      await openLockerDoor(boardId, boxNumber);
-
-      // Delete stored face biometric row only after locker door unlock succeeds
+    const rawBox = orderData && orderData.assignedBox;
+    const boxNumber = parseInt(rawBox, 10);
+    if (!rawBox || Number.isNaN(boxNumber) || boxNumber < 1) {
+      setIsPaymentModalVisible(false);
+      setPendingPaymentOrder(null);
+      const invalidReason = 'Invalid compartment assignment returned for this order.';
       if (orderData && orderData.orderId) {
-        deletePickupFaceScan(orderData.orderId);
+        reportPickupHardwareFailed(orderData.orderId, '', invalidReason);
       }
-    } catch (err) {
-      console.error('Failed to unlock pickup box:', err);
       setDoorErrorModal({
         mode: 'pickup',
-        boxNumber: paddedBox,
-        orderId: orderData.orderId || '',
-        message: err && err.message ? err.message : 'Unable to unlock pickup compartment.',
+        boxNumber: '--',
+        orderId: (orderData && orderData.orderId) || '',
+        message: invalidReason,
         deactivated: false,
         orderData: orderData,
       });
       return;
     }
 
-    setSessionOrder(function (prev) {
-      return {
-        ...prev,
-        orderId: orderData.orderId || prev.orderId || '',
-        assignedBox: orderData.assignedBox || '05',
-        customerName: orderData.customerName || 'Customer',
-        flowType: 'pickup',
-      };
-    });
+    const paddedBox = String(boxNumber).padStart(2, '0');
+    const boardId = 1;
 
-    setCurrentStep('DOOR_OPENED');
+    isUnlockingDoorRef.current = true;
+    setIsPaymentModalVisible(false);
+    setPendingPaymentOrder(null);
+
+    try {
+      try {
+        // Trigger native Java hardware bridge first; payment alone never marks pickup completed
+        await openLockerDoor(boardId, boxNumber);
+      } catch (err) {
+        console.error('Failed to unlock pickup box:', err);
+        const failReason = err && err.message ? err.message : 'Unable to unlock pickup compartment.';
+        if (orderData && orderData.orderId) {
+          reportPickupHardwareFailed(orderData.orderId, paddedBox, failReason);
+        }
+        setDoorErrorModal({
+          mode: 'pickup',
+          boxNumber: paddedBox,
+          orderId: (orderData && orderData.orderId) || '',
+          message: failReason,
+          deactivated: false,
+          orderData: orderData,
+        });
+        return;
+      }
+
+      // Only once physical LockerModule.openBox() succeeds do we finalize order & purge biometrics
+      if (orderData && orderData.orderId) {
+        const unlockRes = await reportPickupUnlocked(orderData.orderId);
+        if (!unlockRes || !unlockRes.success) {
+          // Best-effort cleanup of face biometric even if pickup-unlocked encountered transient issue
+          deletePickupFaceScan(orderData.orderId);
+        }
+      }
+
+      setSessionOrder(function (prev) {
+        return {
+          ...prev,
+          orderId: (orderData && orderData.orderId) || prev.orderId || '',
+          assignedBox: paddedBox,
+          compartmentNumber: paddedBox,
+          customerName: (orderData && orderData.customerName) || 'Customer',
+          flowType: 'pickup',
+        };
+      });
+
+      setCurrentStep('DOOR_OPENED');
+    } finally {
+      isUnlockingDoorRef.current = false;
+    }
   }
 
   return (
@@ -767,8 +862,9 @@ export function KioskView() {
             <ServicePreferenceModal
               visible={true}
               onClose={handleResetToHome}
+              onUserInteraction={handleUserScreenInteraction}
               stationId={stationId}
-              assignedBox={sessionOrder.assignedBox || '03'}
+              assignedBox={sessionOrder.assignedBox || ''}
               sizeAvailability={stationAvailability.sizeAvailability}
               initialPreferences={sessionOrder}
               onSaveAndUnlock={handlePreferenceComplete}
@@ -814,7 +910,10 @@ export function KioskView() {
         <PickupPaymentModal
           visible={isPaymentModalVisible}
           order={pendingPaymentOrder}
-          onClose={() => setIsPaymentModalVisible(false)}
+          onClose={function () {
+            setIsPaymentModalVisible(false);
+            setPendingPaymentOrder(null);
+          }}
           onPaymentSuccess={executeDoorUnlock}
         />
 
@@ -877,8 +976,10 @@ export function KioskView() {
 
               <Text style={styles.errBody}>
                 {doorErrorModal && doorErrorModal.mode === 'dropoff'
-                  ? 'This locker door could not be opened. No order was placed—please tap Try Again to continue with another available compartment.'
-                  : 'This locker door could not be opened. Please tap Retry Unlock or contact support for assistance.'}
+                  ? (doorErrorModal.rollbackOk === false
+                      ? `This locker door could not be opened and automatic order cancellation failed. Please note Order ID ${doorErrorModal.orderId || 'N/A'} and contact support at ${ENV.supportHotline}.`
+                      : 'This locker door could not be opened. No order was placed—please tap Try Again to continue with another available compartment.')
+                  : `This locker door could not be opened (Order ID: ${doorErrorModal && doorErrorModal.orderId ? doorErrorModal.orderId : 'N/A'}). Your payment remains recorded—please tap Retry Unlock or call support at ${ENV.supportHotline}.`}
               </Text>
 
               <View style={styles.errActionsRow}>

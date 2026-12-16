@@ -7,6 +7,7 @@ import {
   requireOperatorOrKiosk,
   requireOperatorOrKioskPairing,
 } from '../middleware/auth.js';
+import { kioskVerifyRateLimiter } from '../middleware/rateLimit.js';
 
 const router = Router();
 
@@ -44,6 +45,6 @@ router.post('/:stationId/remote-open', requireAuth('operator', 'rider'), station
 router.get('/:stationId/remote-commands', requireKioskAuth, stationsController.handlePollRemoteCommands);
 
 // Kiosk technician Master Setup PIN verification
-router.post('/verify-master-pin', requireKioskPairingAuth, stationsController.handleVerifyMasterPin);
+router.post('/verify-master-pin', kioskVerifyRateLimiter, requireKioskPairingAuth, stationsController.handleVerifyMasterPin);
 
 export default router;

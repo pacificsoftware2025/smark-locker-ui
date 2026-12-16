@@ -37,16 +37,17 @@ const FONT_FAMILY = Platform.select({
 export function ServicePreferenceModal(props) {
   const visible = props.visible;
   const onClose = props.onClose;
+  const onUserInteraction = props.onUserInteraction;
   const onSaveAndUnlock = props.onSaveAndUnlock;
   const stationId = props.stationId || 'SETUP REQUIRED';
-  const assignedBox = props.assignedBox || '03';
-  const sizeAvailability = props.sizeAvailability || { small: 4, medium: 8, large: 4 };
+  const assignedBox = props.assignedBox || '';
+  const sizeAvailability = props.sizeAvailability || { small: 0, medium: 0, large: 0 };
   const initialPreferences = props.initialPreferences || {};
 
   // Helper to verify if compartments exist for a size
   function isSizeAvailable(sizeName) {
     const key = (sizeName || '').toLowerCase();
-    return (sizeAvailability[key] ?? 1) > 0;
+    return Number(sizeAvailability[key] || 0) > 0;
   }
 
   // Selected Service Options States
@@ -276,7 +277,11 @@ export function ServicePreferenceModal(props) {
       transparent={true}
       onRequestClose={onClose}
     >
-      <View style={styles.modalOverlay}>
+      <View
+        style={styles.modalOverlay}
+        onTouchStart={onUserInteraction}
+        onMouseDown={onUserInteraction}
+      >
         <View style={styles.modalCard}>
           
           {/* ----------------------------------------------------------- */}

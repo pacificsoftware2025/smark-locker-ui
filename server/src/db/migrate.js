@@ -11,15 +11,10 @@ async function runMigrations() {
 
   try {
     const schemaSql = fs.readFileSync(path.join(__dirname, 'schema.sql'), 'utf-8');
-    const seedSql = fs.readFileSync(path.join(__dirname, 'seed.sql'), 'utf-8');
 
-    console.log('[Database Migration] Applying schema.sql...');
+    console.log('[Database Migration] Applying schema.sql (schema-only; run "npm run seed" in development if demo data is needed)...');
     await pool.query(schemaSql);
     console.log('[Database Migration] Schema applied successfully.');
-
-    console.log('[Database Migration] Applying seed.sql...');
-    await pool.query(seedSql);
-    console.log('[Database Migration] Seed data applied successfully.');
 
     // Query compartments count to verify
     const verifyRes = await pool.query('SELECT COUNT(*) FROM locker_compartments;');

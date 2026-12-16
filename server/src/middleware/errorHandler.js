@@ -5,10 +5,11 @@ import { recordSystemLog } from '../services/systemLogService.js';
 // ==============================================================================
 
 export function errorHandler(err, req, res, next) {
+  const cleanUrl = String(req.originalUrl || req.url || '/').split('?')[0];
   console.error('[Server Error]', {
     message: err.message,
     stack: err.stack,
-    url: req.originalUrl,
+    url: cleanUrl,
     method: req.method,
   });
 

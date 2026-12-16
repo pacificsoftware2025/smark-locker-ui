@@ -105,14 +105,15 @@ export async function openLockerDoor(boardId, doorNumber, timeoutMs = ENV.serial
 
 /**
  * Reads sensor status of an individual door.
+ * Propagates hardware/serial errors so callers never mistake a sensor failure for a shut door.
  */
 export async function isLockerBoxOpen(boardId, doorNumber) {
   if (LockerModule && typeof LockerModule.isBoxOpen === 'function') {
     try {
       return await LockerModule.isBoxOpen(boardId, doorNumber);
     } catch (err) {
-      console.warn('Hardware sensor read error:', err.message);
-      return false;
+      LoggerService.addLog('ERROR', 'DOOR_SENSOR', `Door #${doorNumber} sensor read failed: ${err.message}`);
+      throw err;
     }
   }
   return false;

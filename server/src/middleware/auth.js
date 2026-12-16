@@ -99,11 +99,11 @@ export function extractBearerToken(req) {
 export async function verifyActiveAccountStatus(payload) {
   let tableSql = '';
   if (payload.role === 'operator') {
-    tableSql = 'SELECT status, valid_until FROM operators WHERE id = $1 LIMIT 1';
+    tableSql = 'SELECT status, token_version, valid_until FROM operators WHERE id = $1 LIMIT 1';
   } else if (payload.role === 'super_admin') {
-    tableSql = 'SELECT status FROM super_admins WHERE id = $1 LIMIT 1';
+    tableSql = 'SELECT status, token_version FROM super_admins WHERE id = $1 LIMIT 1';
   } else if (payload.role === 'rider') {
-    tableSql = 'SELECT status, operator_id FROM riders WHERE id = $1 LIMIT 1';
+    tableSql = 'SELECT status, token_version, operator_id FROM riders WHERE id = $1 LIMIT 1';
   } else {
     return {
       ok: false,
@@ -131,6 +131,21 @@ export async function verifyActiveAccountStatus(payload) {
   }
 
   const row = result.rows[0];
+  const dbTokenVersion = Number(row.token_version || 1);
+  const jwtTokenVersion =
+    payload.tokenVersion === undefined || payload.tokenVersion === null
+      ? 1
+      : Number(payload.tokenVersion);
+
+  if (!Number.isFinite(jwtTokenVersion) || jwtTokenVersion !== dbTokenVersion) {
+    return {
+      ok: false,
+      statusCode: 401,
+      code: 'SESSION_REVOKED',
+      message: 'Session has been revoked or password was reset. Please log in again.',
+    };
+  }
+
   if (
     payload.role === 'operator' &&
     row.status === 'active' &&
@@ -141,6 +156,7 @@ export async function verifyActiveAccountStatus(payload) {
     return {
       ok: false,
       statusCode: 403,
+      code: 'ACCOUNT_DISABLED',
       message: 'Subscription has expired. Access denied.',
     };
   }
@@ -150,6 +166,7 @@ export async function verifyActiveAccountStatus(payload) {
     return {
       ok: false,
       statusCode: 403,
+      code: 'ACCOUNT_DISABLED',
       message: `Account is ${accountStatus}. Access denied.`,
     };
   }
@@ -161,6 +178,7 @@ export async function verifyActiveAccountStatus(payload) {
       return {
         ok: false,
         statusCode: 403,
+        code: 'ACCOUNT_DISABLED',
         message: 'Forbidden: Rider account is not assigned to an operator.',
       };
     }
@@ -170,6 +188,7 @@ export async function verifyActiveAccountStatus(payload) {
       return {
         ok: false,
         statusCode: 403,
+        code: 'ACCOUNT_DISABLED',
         message: 'Forbidden: Rider account has an invalid operator assignment.',
       };
     }
@@ -182,6 +201,7 @@ export async function verifyActiveAccountStatus(payload) {
       return {
         ok: false,
         statusCode: 403,
+        code: 'ACCOUNT_DISABLED',
         message: 'Forbidden: Assigned operator account not found.',
       };
     }
@@ -196,6 +216,7 @@ export async function verifyActiveAccountStatus(payload) {
       return {
         ok: false,
         statusCode: 403,
+        code: 'ACCOUNT_DISABLED',
         message: 'Operator subscription has expired. Access denied.',
       };
     }
@@ -203,6 +224,7 @@ export async function verifyActiveAccountStatus(payload) {
       return {
         ok: false,
         statusCode: 403,
+        code: 'ACCOUNT_DISABLED',
         message: `Operator account is ${parentOp.status}. Access denied.`,
       };
     }
@@ -239,6 +261,7 @@ export function requireAuth(...allowedRoles) {
       if (!statusCheck.ok) {
         return res.status(statusCheck.statusCode).json({
           success: false,
+          code: statusCheck.code || undefined,
           message: statusCheck.message,
         });
       }
@@ -461,6 +484,7 @@ function createOperatorOrKioskMiddleware({ allowUnboundPairingKey = false } = {}
       if (!statusCheck.ok) {
         return res.status(statusCheck.statusCode).json({
           success: false,
+          code: statusCheck.code || undefined,
           message: statusCheck.message,
         });
       }
@@ -547,6 +571,7 @@ export async function requireAdminRegisterAccess(req, res, next) {
       if (!statusCheck.ok) {
         return res.status(statusCheck.statusCode).json({
           success: false,
+          code: statusCheck.code || undefined,
           message: statusCheck.message,
         });
       }

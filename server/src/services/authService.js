@@ -19,26 +19,32 @@ export function hashPassword(password) {
 
 /**
  * Verifies a plaintext password against a stored salt:hash string.
- * Supports legacy/seed plain passwords and upgrades them on login.
+ * Rejects legacy unhashed values without a PBKDF2 salt:hash pair.
  */
 export function verifyPassword(password, storedPasswordHash) {
-  if (!storedPasswordHash) return false;
-  // Fallback for seed plain text
+  if (!storedPasswordHash || typeof storedPasswordHash !== 'string') return false;
   if (!storedPasswordHash.includes(':')) {
-    return password === storedPasswordHash;
+    return false;
   }
   const [salt, originalHash] = storedPasswordHash.split(':');
   if (!salt || !originalHash) return false;
 
   const hashToVerify = crypto.pbkdf2Sync(password, salt, 10000, 64, 'sha512').toString('hex');
-  return crypto.timingSafeEqual(Buffer.from(originalHash, 'hex'), Buffer.from(hashToVerify, 'hex'));
+  const storedBuf = Buffer.from(originalHash, 'hex');
+  const verifyBuf = Buffer.from(hashToVerify, 'hex');
+  if (storedBuf.length !== verifyBuf.length) return false;
+  return crypto.timingSafeEqual(storedBuf, verifyBuf);
 }
 
 /**
  * Generates a signed HS256 JWT session token for an Operator.
  */
-export function generateSessionToken(operatorId) {
-  return signJwt({ id: Number(operatorId), role: 'operator' });
+export function generateSessionToken(operatorId, tokenVersion = 1) {
+  return signJwt({
+    id: Number(operatorId),
+    role: 'operator',
+    tokenVersion: Number(tokenVersion || 1),
+  });
 }
 
 let operatorsSchemaCleaned = false;
@@ -53,6 +59,7 @@ async function ensureOperatorsSchemaClean() {
     await query('ALTER TABLE operators DROP COLUMN IF EXISTS locker_station_id;');
     await query('ALTER TABLE operators ADD COLUMN IF NOT EXISTS valid_until TIMESTAMP WITH TIME ZONE;');
     await query('ALTER TABLE operators ADD COLUMN IF NOT EXISTS username VARCHAR(50);');
+    await query('ALTER TABLE operators ADD COLUMN IF NOT EXISTS token_version INT NOT NULL DEFAULT 1;');
     await query(
       `CREATE UNIQUE INDEX IF NOT EXISTS idx_operators_username_lower
        ON operators(LOWER(username))
@@ -173,12 +180,12 @@ export async function registerOperator({ name, email, phone, password }) {
   const insertResult = await query(
     `INSERT INTO operators (name, username, email, phone, password_hash, status)
      VALUES ($1, $2, $3, $4, $5, 'active')
-     RETURNING id, name, username, email, phone, status, created_at, updated_at`,
+     RETURNING id, name, username, email, phone, status, token_version, created_at, updated_at`,
     [cleanName, generatedUsername, normalizedEmail, cleanPhone, passwordHash]
   );
 
   const newOperator = insertResult.rows[0];
-  const token = generateSessionToken(newOperator.id);
+  const token = generateSessionToken(newOperator.id, newOperator.token_version);
 
   return {
     operator: {
@@ -204,7 +211,7 @@ export async function authenticateOperator(username, password) {
 
   // 1. Query operator by username
   const opResult = await query(
-    `SELECT id, name, username, email, phone, password_hash, status, valid_until, last_login_at
+    `SELECT id, name, username, email, phone, password_hash, status, token_version, valid_until, last_login_at
      FROM operators
      WHERE LOWER(username) = $1`,
     [normalizedUsername]
@@ -245,17 +252,11 @@ export async function authenticateOperator(username, password) {
     throw error;
   }
 
-  // 4. Upgrade plaintext password if legacy seed
-  if (!operator.password_hash.includes(':')) {
-    const newHash = hashPassword(password);
-    await query('UPDATE operators SET password_hash = $1 WHERE id = $2', [newHash, operator.id]);
-  }
-
-  // 5. Update last_login_at
+  // 4. Update last_login_at
   const now = new Date();
   await query('UPDATE operators SET last_login_at = $1 WHERE id = $2', [now, operator.id]);
 
-  const token = generateSessionToken(operator.id);
+  const token = generateSessionToken(operator.id, operator.token_version);
 
   return {
     operator: {
@@ -352,6 +353,7 @@ export async function ensureRidersTable() {
     );
   `);
   await query(`ALTER TABLE riders ADD COLUMN IF NOT EXISTS operator_id INT REFERENCES operators(id) ON DELETE CASCADE;`);
+  await query(`ALTER TABLE riders ADD COLUMN IF NOT EXISTS token_version INT NOT NULL DEFAULT 1;`);
   try {
     await query(`ALTER TABLE riders ALTER COLUMN operator_id SET NOT NULL;`);
   } catch (err) {
@@ -365,8 +367,12 @@ export async function ensureRidersTable() {
 /**
  * Generates a signed HS256 JWT session token for a Rider.
  */
-export function generateRiderSessionToken(riderId) {
-  return signJwt({ id: Number(riderId), role: 'rider' });
+export function generateRiderSessionToken(riderId, tokenVersion = 1) {
+  return signJwt({
+    id: Number(riderId),
+    role: 'rider',
+    tokenVersion: Number(tokenVersion || 1),
+  });
 }
 
 /**
@@ -428,12 +434,12 @@ export async function registerRider({ name, email, phone, password, vehiclePlate
   const insertResult = await query(
     `INSERT INTO riders (name, email, phone, password_hash, vehicle_plate, assigned_route, operator_id, status)
      VALUES ($1, $2, $3, $4, $5, $6, $7, 'active')
-     RETURNING id, name, email, phone, vehicle_plate, assigned_route, operator_id, status, created_at, updated_at`,
+     RETURNING id, name, email, phone, vehicle_plate, assigned_route, operator_id, status, token_version, created_at, updated_at`,
     [cleanName, normalizedEmail, cleanPhone, passwordHash, cleanPlate, cleanRoute, validOperatorId]
   );
 
   const newRider = insertResult.rows[0];
-  const token = generateRiderSessionToken(newRider.id);
+  const token = generateRiderSessionToken(newRider.id, newRider.token_version);
 
   return {
     rider: {
@@ -461,7 +467,7 @@ export async function authenticateRider(email, password) {
 
   // 1. Query rider by email
   const riderResult = await query(
-    `SELECT id, name, email, phone, password_hash, vehicle_plate, assigned_route, operator_id, status, last_login_at
+    `SELECT id, name, email, phone, password_hash, vehicle_plate, assigned_route, operator_id, status, token_version, last_login_at
      FROM riders
      WHERE LOWER(email) = $1`,
     [normalizedEmail]
@@ -525,17 +531,11 @@ export async function authenticateRider(email, password) {
     throw error;
   }
 
-  // 4. Upgrade legacy seed plaintext password to PBKDF2 hash on first login
-  if (!rider.password_hash.includes(':')) {
-    const newHash = hashPassword(password);
-    await query('UPDATE riders SET password_hash = $1 WHERE id = $2', [newHash, rider.id]);
-  }
-
-  // 5. Record login timestamp
+  // 4. Record login timestamp
   const now = new Date();
   await query('UPDATE riders SET last_login_at = $1, updated_at = $1 WHERE id = $2', [now, rider.id]);
 
-  const token = generateRiderSessionToken(rider.id);
+  const token = generateRiderSessionToken(rider.id, rider.token_version);
 
   return {
     rider: {
@@ -661,10 +661,21 @@ export async function updateRiderPasswordByOperator(riderId, operatorId, newPass
   const passwordHash = hashPassword(newPassword);
   await query(
     `UPDATE riders
-     SET password_hash = $1, updated_at = CURRENT_TIMESTAMP
+     SET password_hash = $1,
+         token_version = COALESCE(token_version, 1) + 1,
+         updated_at = CURRENT_TIMESTAMP
      WHERE id = $2 AND operator_id = $3`,
     [passwordHash, numRiderId, numOpId]
   );
+
+  await recordSystemLog({
+    category: 'system',
+    sourceId: `Op #${numOpId}`,
+    tag: 'Rider Password Reset',
+    severity: 'info',
+    message: `Operator #${numOpId} reset password for rider ${rider.name} (${rider.email}) and revoked prior sessions.`,
+    details: { operatorId: numOpId, riderId: numRiderId, email: rider.email },
+  });
 
   return {
     id: rider.id,
@@ -710,9 +721,58 @@ export async function deleteRiderByOperator(riderId, operatorId) {
     [numRiderId, numOpId]
   );
 
+  await recordSystemLog({
+    category: 'system',
+    sourceId: `Op #${numOpId}`,
+    tag: 'Rider Removed',
+    severity: 'warning',
+    message: `Operator #${numOpId} removed rider account ${rider.name} (${rider.email}).`,
+    details: { operatorId: numOpId, riderId: numRiderId, email: rider.email },
+  });
+
   return {
     id: rider.id,
     name: rider.name,
     email: rider.email,
   };
+}
+
+/**
+ * Increments token_version for the given account so all previously issued JWTs are rejected immediately.
+ */
+export async function invalidateAccountSessionToken(role, userId) {
+  const numId = Number(userId);
+  if (!Number.isInteger(numId) || numId <= 0) return false;
+
+  if (role === 'operator') {
+    await query(
+      `UPDATE operators
+       SET token_version = COALESCE(token_version, 1) + 1,
+           updated_at = CURRENT_TIMESTAMP
+       WHERE id = $1`,
+      [numId]
+    );
+    return true;
+  }
+  if (role === 'rider') {
+    await query(
+      `UPDATE riders
+       SET token_version = COALESCE(token_version, 1) + 1,
+           updated_at = CURRENT_TIMESTAMP
+       WHERE id = $1`,
+      [numId]
+    );
+    return true;
+  }
+  if (role === 'super_admin') {
+    await query(
+      `UPDATE super_admins
+       SET token_version = COALESCE(token_version, 1) + 1,
+           updated_at = CURRENT_TIMESTAMP
+       WHERE id = $1`,
+      [numId]
+    );
+    return true;
+  }
+  return false;
 }

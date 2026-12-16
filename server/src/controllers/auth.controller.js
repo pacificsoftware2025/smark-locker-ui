@@ -100,6 +100,7 @@ export async function handleGetMe(req, res, next) {
     if (operator.status !== 'active') {
       return res.status(403).json({
         success: false,
+        code: 'ACCOUNT_DISABLED',
         message: `Account is ${operator.status}. Please contact system administrator.`,
       });
     }
@@ -322,6 +323,24 @@ export async function handleDeleteRider(req, res, next) {
     if (err.statusCode) {
       return res.status(err.statusCode).json({ success: false, message: err.message });
     }
+    next(err);
+  }
+}
+
+/**
+ * POST /api/auth/logout
+ * Revokes existing JWT sessions for the logged-in operator or rider by incrementing token_version.
+ */
+export async function handleLogout(req, res, next) {
+  try {
+    if (req.user && req.user.id && req.user.role) {
+      await authService.invalidateAccountSessionToken(req.user.role, req.user.id);
+    }
+    return res.status(200).json({
+      success: true,
+      message: 'Session revoked successfully.',
+    });
+  } catch (err) {
     next(err);
   }
 }

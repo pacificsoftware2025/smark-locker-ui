@@ -30,8 +30,12 @@ export async function getStationAvailability(stationId) {
   return result.rows;
 }
 
-// Finds and reserves the first available compartment matching the exact requested size
-export async function allocateCompartment(stationId, loadSize) {
+// Finds and reserves the first available compartment matching the exact requested size.
+// Accepts optional dbClient so drop-off allocation runs inside the same transaction as order insert.
+export async function allocateCompartment(stationId, loadSize, dbClient = null) {
+  const execQuery = dbClient
+    ? (text, params) => dbClient.query(text, params)
+    : query;
   const targetSize = mapSizeCategory(loadSize);
 
   // Find an available box of the exact requested size
@@ -43,36 +47,46 @@ export async function allocateCompartment(stationId, loadSize) {
     LIMIT 1
     FOR UPDATE SKIP LOCKED;
   `;
-  const result = await query(sql, [stationId, targetSize]);
+  const result = await execQuery(sql, [stationId, targetSize]);
 
   if (result.rows.length === 0) {
-    throw new Error(`No available ${targetSize} locker compartments at this station.`);
+    const err = new Error(`No available ${targetSize} locker compartments at this station.`);
+    err.statusCode = 409;
+    throw err;
   }
 
   return result.rows[0];
 }
 
-// Marks a compartment occupied by an order
-export async function markCompartmentOccupied(stationId, boxNumber, orderId) {
+export const findNextAvailableCompartment = allocateCompartment;
+
+// Marks a compartment occupied by an order (participates in caller transaction when dbClient is supplied)
+export async function markCompartmentOccupied(stationId, boxNumber, orderId, dbClient = null) {
+  const execQuery = dbClient
+    ? (text, params) => dbClient.query(text, params)
+    : query;
   const sql = `
     UPDATE locker_compartments
     SET status = 'occupied', current_order_id = $1, updated_at = CURRENT_TIMESTAMP
     WHERE station_id = $2 AND box_number = $3
     RETURNING *;
   `;
-  const result = await query(sql, [orderId, stationId, boxNumber]);
+  const result = await execQuery(sql, [orderId, stationId, boxNumber]);
   return result.rows[0];
 }
 
-// Marks a compartment available when customer completes pickup
-export async function markCompartmentAvailable(stationId, boxNumber) {
+// Marks a compartment available when customer completes pickup (participates in caller transaction when dbClient is supplied)
+export async function markCompartmentAvailable(stationId, boxNumber, dbClient = null) {
+  const execQuery = dbClient
+    ? (text, params) => dbClient.query(text, params)
+    : query;
   const sql = `
     UPDATE locker_compartments
     SET status = 'available', current_order_id = NULL, updated_at = CURRENT_TIMESTAMP
     WHERE station_id = $1 AND box_number = $2
     RETURNING *;
   `;
-  const result = await query(sql, [stationId, boxNumber]);
+  const result = await execQuery(sql, [stationId, boxNumber]);
   return result.rows[0];
 }
 
@@ -823,6 +837,22 @@ export async function updateStationPaymentConfig({
   );
 
   const updated = updateRes.rows[0];
+
+  await recordSystemLog({
+    category: 'system',
+    sourceId: updated.id,
+    tag: 'Station ePayment Updated',
+    severity: 'info',
+    message: `[${updated.id}] Operator #${opId} set ePayment=${Boolean(updated.epayment_enabled)} (accountId=${updated.payment_account_id || 'none'}).`,
+    details: {
+      stationId: updated.id,
+      operatorId: opId,
+      epaymentEnabled: Boolean(updated.epayment_enabled),
+      paymentAccountId: updated.payment_account_id ? Number(updated.payment_account_id) : null,
+      merchantNo: accountSummary ? accountSummary.merchant_no : null,
+    },
+  });
+
   return {
     stationId: updated.id,
     stationName: updated.name,

@@ -100,6 +100,45 @@ export function AdminSetupModal(props) {
   const [testStatusMessage, setTestStatusMessage] = useState('');
   const [isCycleTesting, setIsCycleTesting] = useState(false);
   const cycleTestingRef = useRef(false);
+  const adminIdleTimerRef = useRef(null);
+
+  // 120-second idle auto-lock so unattended technician portals lock & close cleanly
+  function resetAdminIdleTimer() {
+    if (adminIdleTimerRef.current) {
+      clearTimeout(adminIdleTimerRef.current);
+      adminIdleTimerRef.current = null;
+    }
+    if (!visible) return;
+    adminIdleTimerRef.current = setTimeout(function () {
+      cycleTestingRef.current = false;
+      setIsCycleTesting(false);
+      setTestingDoor(null);
+      setViewState('AUTH');
+      setPinInput('');
+      setAuthError('');
+      LoggerService.addLog('WARN', 'AUTH', 'Admin portal auto-locked after 120s of inactivity.');
+      if (onClose) {
+        onClose();
+      }
+    }, 120000);
+  }
+
+  useEffect(function () {
+    if (!visible) {
+      if (adminIdleTimerRef.current) {
+        clearTimeout(adminIdleTimerRef.current);
+        adminIdleTimerRef.current = null;
+      }
+      return undefined;
+    }
+    resetAdminIdleTimer();
+    return function () {
+      if (adminIdleTimerRef.current) {
+        clearTimeout(adminIdleTimerRef.current);
+        adminIdleTimerRef.current = null;
+      }
+    };
+  }, [visible]);
 
   // 1. Sync form inputs whenever the modal opens or parent machineConfig updates (e.g. after Unbind).
   // When the modal closes (!visible), immediately stop any active Sequential Cycle Test
@@ -294,6 +333,7 @@ export function AdminSetupModal(props) {
   }
 
   function handleNumpadPress(digit) {
+    resetAdminIdleTimer();
     if (pinInput.length < 6) {
       const next = pinInput + digit;
       setPinInput(next);
@@ -552,7 +592,11 @@ export function AdminSetupModal(props) {
 
   return (
     <Modal visible={visible} transparent={true} animationType="fade" onRequestClose={onClose}>
-      <View style={[styles.overlay, isMobile && styles.overlayMobile]}>
+      <View
+        style={[styles.overlay, isMobile && styles.overlayMobile]}
+        onTouchStart={resetAdminIdleTimer}
+        onMouseDown={resetAdminIdleTimer}
+      >
         <View
           style={[
             styles.card,

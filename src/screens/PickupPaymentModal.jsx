@@ -68,7 +68,17 @@ export function PickupPaymentModal(props) {
   const pollInFlightRef = useRef(false);
   const hasDispatchedSuccessRef = useRef(false);
   const successTimerRef = useRef(null);
+  const idleCloseTimerRef = useRef(null);
   const isMountedRef = useRef(true);
+  const visibleRef = useRef(visible);
+  const sessionCounterRef = useRef(0);
+
+  useEffect(function () {
+    visibleRef.current = visible;
+    if (!visible) {
+      sessionCounterRef.current += 1;
+    }
+  }, [visible]);
 
   useEffect(function () {
     isMountedRef.current = true;
@@ -77,23 +87,33 @@ export function PickupPaymentModal(props) {
       if (successTimerRef.current) {
         clearTimeout(successTimerRef.current);
       }
+      if (idleCloseTimerRef.current) {
+        clearTimeout(idleCloseTimerRef.current);
+      }
     };
   }, []);
 
   function triggerPaidTransition() {
-    if (hasDispatchedSuccessRef.current) {
+    if (!visibleRef.current || hasDispatchedSuccessRef.current) {
       return;
     }
     hasDispatchedSuccessRef.current = true;
+    const expectedSession = sessionCounterRef.current;
     setPaymentState('PAID');
 
     if (successTimerRef.current) {
       clearTimeout(successTimerRef.current);
     }
 
-    // Show green "Payment Received!" confirmation for 1.2s before opening locker door
+    // Show green "Payment Received!" confirmation for 1.2s before opening locker door,
+    // aborting immediately if customer cancelled/closed the modal before timer fires.
     successTimerRef.current = setTimeout(function () {
-      if (isMountedRef.current && onPaymentSuccess) {
+      if (
+        isMountedRef.current &&
+        visibleRef.current &&
+        sessionCounterRef.current === expectedSession &&
+        onPaymentSuccess
+      ) {
         onPaymentSuccess({
           ...order,
           isPaid: true,
@@ -103,10 +123,11 @@ export function PickupPaymentModal(props) {
   }
 
   async function requestFreshQr(forceRefresh) {
-    if (!orderId || isRefreshingQr) {
+    if (!orderId || isRefreshingQr || !visibleRef.current) {
       return;
     }
 
+    const expectedSession = sessionCounterRef.current;
     setIsRefreshingQr(true);
     setPaymentState('LOADING_QR');
     setErrorMessage('');
@@ -114,7 +135,7 @@ export function PickupPaymentModal(props) {
 
     try {
       const response = await initOrderPaymentQr(orderId, Boolean(forceRefresh));
-      if (!isMountedRef.current) {
+      if (!isMountedRef.current || !visibleRef.current || sessionCounterRef.current !== expectedSession) {
         return;
       }
 
@@ -165,6 +186,11 @@ export function PickupPaymentModal(props) {
       clearTimeout(successTimerRef.current);
       successTimerRef.current = null;
     }
+    if (idleCloseTimerRef.current) {
+      clearTimeout(idleCloseTimerRef.current);
+      idleCloseTimerRef.current = null;
+    }
+    sessionCounterRef.current += 1;
     hasDispatchedSuccessRef.current = false;
     pollInFlightRef.current = false;
     setReconnectingNotice(false);
@@ -250,21 +276,36 @@ export function PickupPaymentModal(props) {
     };
   }, [visible, paymentState, qrData.expiresAt]);
 
-  // 3-second backend payment status polling while waiting
+  // 3-second backend payment status polling while waiting (guarded against cancel races)
   useEffect(function () {
     if (!visible || paymentState !== 'WAITING' || !orderId) {
-      return;
+      return undefined;
     }
 
+    let cancelled = false;
+    const expectedSession = sessionCounterRef.current;
+
     async function checkPaymentStatus() {
-      if (pollInFlightRef.current || hasDispatchedSuccessRef.current) {
+      if (
+        cancelled ||
+        !visibleRef.current ||
+        sessionCounterRef.current !== expectedSession ||
+        pollInFlightRef.current ||
+        hasDispatchedSuccessRef.current
+      ) {
         return;
       }
 
       pollInFlightRef.current = true;
       try {
         const res = await pollOrderPaymentStatus(orderId);
-        if (!isMountedRef.current || hasDispatchedSuccessRef.current) {
+        if (
+          cancelled ||
+          !visibleRef.current ||
+          !isMountedRef.current ||
+          sessionCounterRef.current !== expectedSession ||
+          hasDispatchedSuccessRef.current
+        ) {
           return;
         }
 
@@ -298,9 +339,38 @@ export function PickupPaymentModal(props) {
 
     const pollIntervalId = setInterval(checkPaymentStatus, 3000);
     return function () {
+      cancelled = true;
       clearInterval(pollIntervalId);
     };
   }, [visible, paymentState, orderId]);
+
+  // 60-second idle auto-reset timer when modal rests on EXPIRED, FAILED, or EPAYMENT_DISABLED
+  useEffect(function () {
+    if (idleCloseTimerRef.current) {
+      clearTimeout(idleCloseTimerRef.current);
+      idleCloseTimerRef.current = null;
+    }
+    const isTerminalWait =
+      paymentState === 'EXPIRED' ||
+      paymentState === 'FAILED' ||
+      paymentState === 'EPAYMENT_DISABLED';
+    if (!visible || !isTerminalWait) {
+      return undefined;
+    }
+
+    idleCloseTimerRef.current = setTimeout(function () {
+      if (isMountedRef.current && visibleRef.current && onClose) {
+        onClose();
+      }
+    }, 60000);
+
+    return function () {
+      if (idleCloseTimerRef.current) {
+        clearTimeout(idleCloseTimerRef.current);
+        idleCloseTimerRef.current = null;
+      }
+    };
+  }, [visible, paymentState]);
 
   if (!visible) return null;
 
@@ -333,7 +403,7 @@ export function PickupPaymentModal(props) {
           </Text>
           <TouchableOpacity
             style={styles.primaryActionBtn}
-            onPress={onClose}
+            onPress={handleRequestClose}
             activeOpacity={0.85}
           >
             <Text style={styles.primaryActionBtnText}>Back</Text>
@@ -475,7 +545,7 @@ export function PickupPaymentModal(props) {
             <View style={styles.footer}>
               <TouchableOpacity
                 style={styles.cancelBtn}
-                onPress={onClose}
+                onPress={handleRequestClose}
                 disabled={isRefreshingQr}
                 activeOpacity={0.8}
               >

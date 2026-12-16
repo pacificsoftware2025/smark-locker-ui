@@ -2,6 +2,7 @@ import { Router } from 'express';
 import {
   handleAdminRegister,
   handleAdminLogin,
+  handleAdminLogout,
   handleAdminGetMe,
   handleGetAnalytics,
   handleListOperators,
@@ -20,6 +21,11 @@ import {
   handleUpdateMasterPin,
 } from '../controllers/admin.controller.js';
 import { requireAuth, requireSuperAdminBootstrapKey } from '../middleware/auth.js';
+import {
+  loginRateLimiter,
+  adminRegisterRateLimiter,
+  testSmsRateLimiter,
+} from '../middleware/rateLimit.js';
 
 // ==============================================================================
 // SUPER ADMIN ROUTES: /api/admin
@@ -27,8 +33,9 @@ import { requireAuth, requireSuperAdminBootstrapKey } from '../middleware/auth.j
 const router = Router();
 
 // Super Admin Authentication
-router.post('/register', requireSuperAdminBootstrapKey, handleAdminRegister);
-router.post('/login', handleAdminLogin);
+router.post('/register', adminRegisterRateLimiter, requireSuperAdminBootstrapKey, handleAdminRegister);
+router.post('/login', loginRateLimiter, handleAdminLogin);
+router.post('/logout', requireAuth('super_admin'), handleAdminLogout);
 router.get('/me', requireAuth('super_admin'), handleAdminGetMe);
 
 // Platform Analytics
@@ -47,7 +54,7 @@ router.get('/stations', requireAuth('super_admin'), handleListStationsFleet);
 // Optional SMS Gateway Binding (Phase 2)
 router.get('/sms/operators', requireAuth('super_admin'), handleListOperatorSmsConfigs);
 router.put('/sms/operators/:operatorId', requireAuth('super_admin'), handleUpdateOperatorSmsConfig);
-router.post('/sms/operators/:operatorId/test', requireAuth('super_admin'), handleSendTestSms);
+router.post('/sms/operators/:operatorId/test', testSmsRateLimiter, requireAuth('super_admin'), handleSendTestSms);
 router.get('/sms/logs', requireAuth('super_admin'), handleListSmsLogs);
 
 // Audit Logs, System Logs & Platform Settings (Phase 4)

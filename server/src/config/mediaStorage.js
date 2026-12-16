@@ -82,6 +82,65 @@ const rawUpload = multer({
   },
 }).single('file');
 
+export function verifyUploadedFileMagicBytes(filePath, declaredMime) {
+  const info = getMediaTypeInfo(declaredMime);
+  if (!info) return false;
+
+  let fd;
+  try {
+    fd = fs.openSync(filePath, 'r');
+    const header = Buffer.alloc(16);
+    const bytesRead = fs.readSync(fd, header, 0, 16, 0);
+    if (bytesRead < 4) return false;
+
+    if (info.ext === '.jpg') {
+      return header[0] === 0xff && header[1] === 0xd8 && header[2] === 0xff;
+    }
+    if (info.ext === '.png') {
+      return (
+        bytesRead >= 8 &&
+        header[0] === 0x89 &&
+        header[1] === 0x50 &&
+        header[2] === 0x4e &&
+        header[3] === 0x47 &&
+        header[4] === 0x0d &&
+        header[5] === 0x0a &&
+        header[6] === 0x1a &&
+        header[7] === 0x0a
+      );
+    }
+    if (info.ext === '.webp') {
+      return (
+        bytesRead >= 12 &&
+        header.slice(0, 4).toString('ascii') === 'RIFF' &&
+        header.slice(8, 12).toString('ascii') === 'WEBP'
+      );
+    }
+    if (info.ext === '.mp4') {
+      return bytesRead >= 8 && header.slice(4, 8).toString('ascii') === 'ftyp';
+    }
+    if (info.ext === '.webm') {
+      return (
+        header[0] === 0x1a &&
+        header[1] === 0x45 &&
+        header[2] === 0xdf &&
+        header[3] === 0xa3
+      );
+    }
+    return false;
+  } catch {
+    return false;
+  } finally {
+    if (fd !== undefined) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // Ignore descriptor close error
+      }
+    }
+  }
+}
+
 export function handleSingleMediaUpload(req, res, next) {
   rawUpload(req, res, (err) => {
     if (err) {
@@ -108,6 +167,15 @@ export function handleSingleMediaUpload(req, res, next) {
         return res.status(400).json({
           success: false,
           message: 'Images must be 5 MB or smaller.',
+        });
+      }
+
+      const filePath = req.file.path || path.join(MEDIA_UPLOAD_ROOT, req.file.filename);
+      if (!verifyUploadedFileMagicBytes(filePath, req.file.mimetype)) {
+        safeDeleteUploadedFile(req.file.filename);
+        return res.status(400).json({
+          success: false,
+          message: 'File contents do not match a valid JPG, PNG, WebP, MP4, or WebM signature.',
         });
       }
     }

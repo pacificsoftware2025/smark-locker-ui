@@ -229,7 +229,16 @@ export async function createOperatorPaymentAccount({
     ]
   );
 
-  return formatOperatorPaymentAccount(insertRes.rows[0]);
+  const created = formatOperatorPaymentAccount(insertRes.rows[0]);
+  await recordSystemLog({
+    category: 'system',
+    sourceId: `Op #${opId}`,
+    tag: 'Merchant Account Created',
+    severity: 'info',
+    message: `Operator #${opId} created ${created.provider} merchant account "${created.merchantName}" (${created.mode}).`,
+    details: { operatorId: opId, accountId: created.id, merchantNo: created.merchantNo, mode: created.mode },
+  });
+  return created;
 }
 
 /**
@@ -314,7 +323,16 @@ export async function updateOperatorPaymentAccount({
     ]
   );
 
-  return formatOperatorPaymentAccount(updateRes.rows[0]);
+  const updated = formatOperatorPaymentAccount(updateRes.rows[0]);
+  await recordSystemLog({
+    category: 'system',
+    sourceId: `Op #${opId}`,
+    tag: 'Merchant Account Updated',
+    severity: 'info',
+    message: `Operator #${opId} updated ${updated.provider} merchant account #${updated.id} (${updated.mode}, enabled=${updated.isEnabled}).`,
+    details: { operatorId: opId, accountId: updated.id, merchantNo: updated.merchantNo, isEnabled: updated.isEnabled },
+  });
+  return updated;
 }
 
 /**
@@ -357,6 +375,15 @@ export async function deleteOperatorPaymentAccount({ accountId, operatorId }) {
     );
 
     await client.query('COMMIT');
+
+    await recordSystemLog({
+      category: 'system',
+      sourceId: `Op #${opId}`,
+      tag: 'Merchant Account Deleted',
+      severity: 'warning',
+      message: `Operator #${opId} deleted V5Pay merchant account #${accId} (detached ${Number(detachRes.rowCount || 0)} stations).`,
+      details: { operatorId: opId, accountId: accId, detachedStations: Number(detachRes.rowCount || 0) },
+    });
 
     return {
       deleted: true,
@@ -638,9 +665,21 @@ export async function initV5PayDirectQrForOrder(
   let cleanRedirectUrl = '';
   if (cleanProductType === 'GCASH_ONLINE') {
     const rawRedirect = String(redirectUrl || '').trim();
-    const isHttpUrl = rawRedirect.startsWith('http://') || rawRedirect.startsWith('https://');
-    if (isHttpUrl && rawRedirect.length <= 1000) {
-      cleanRedirectUrl = rawRedirect;
+    if (rawRedirect) {
+      if (rawRedirect.length > 1000) {
+        throw makeHttpError('redirectUrl exceeds maximum length.', 400);
+      }
+      let parsedUrl = null;
+      try {
+        parsedUrl = new URL(rawRedirect);
+      } catch {
+        throw makeHttpError('Invalid redirectUrl format.', 400);
+      }
+      const isHttpProtocol = parsedUrl.protocol === 'http:' || parsedUrl.protocol === 'https:';
+      if (!isHttpProtocol || !ENV.allowedTrackerOrigins.includes(parsedUrl.origin)) {
+        throw makeHttpError('Forbidden redirectUrl origin. Only trusted tracker origins are allowed.', 400);
+      }
+      cleanRedirectUrl = parsedUrl.toString();
     }
   }
   const cleanOrderId = String(orderId || '').trim();
@@ -681,15 +720,22 @@ export async function initV5PayDirectQrForOrder(
     };
   }
 
+  const orderStatus = String(order.status || '').toLowerCase();
+  if (orderStatus === 'cancelled' || orderStatus === 'completed') {
+    throw makeHttpError(`Cannot initiate payment for order in status '${order.status}'.`, 409);
+  }
+
   if (cleanChannel === 'online_tracker') {
     const allowedOnlineStatuses = ['in_wash', 'ready_for_delivery', 'ready_for_pickup'];
-    if (!allowedOnlineStatuses.includes(String(order.status || '').toLowerCase())) {
+    if (!allowedOnlineStatuses.includes(orderStatus)) {
       return {
         epaymentEnabled: true,
         isPaid: false,
         error: 'Online payment is available once your laundry has been weighed and billed.',
       };
     }
+  } else if (orderStatus !== 'ready_for_pickup') {
+    throw makeHttpError(`Kiosk payment is only allowed when order is ready for pickup (current: '${order.status}').`, 409);
   }
 
   const { stationId: canonicalStationId, epaymentEnabled, account } =
@@ -1229,6 +1275,8 @@ export async function finalizeV5PayOrderPayment({
       throw makeHttpError(`Order ${attempt.order_id} not found.`, 404);
     }
     const order = orderRes.rows[0];
+    const orderStatus = String(order.status || '').toLowerCase();
+    const allowedSettleStatuses = ['in_wash', 'ready_for_delivery', 'ready_for_pickup'];
 
     const numericPaid = Number(paidAmount);
     if (
@@ -1269,8 +1317,22 @@ export async function finalizeV5PayOrderPayment({
       };
     }
 
+    if (!allowedSettleStatuses.includes(orderStatus)) {
+      await client.query('ROLLBACK');
+      await recordStationPaymentLog({
+        stationId: attempt.station_id,
+        orderId: attempt.order_id,
+        provider: 'v5pay',
+        mode: modeForLog,
+        eventType: 'payment_confirmed',
+        status: 'failed',
+        referenceId: cleanOrderNo,
+        responseSummary: `Blocked settlement for order in invalid status '${order.status}'.`,
+      });
+      throw makeHttpError(`Cannot settle payment for order in status '${order.status}'.`, 409);
+    }
+
     finalPayRef = cleanTransId || attempt.provider_trans_id || cleanOrderNo;
-    pickupBoxToRelease = isOnlinePrepay ? null : (order.pickup_box_number || null);
 
     await client.query(
       `UPDATE payment_attempts
@@ -1283,27 +1345,16 @@ export async function finalizeV5PayOrderPayment({
       [cleanTransId, cleanSummary, attempt.id]
     );
 
-    if (isOnlinePrepay) {
-      await client.query(
-        `UPDATE orders
-         SET is_paid = TRUE,
-             payment_reference = $1,
-             updated_at = CURRENT_TIMESTAMP
-         WHERE id = $2;`,
-        [finalPayRef, order.id]
-      );
-    } else {
-      await client.query(
-        `UPDATE orders
-         SET is_paid = TRUE,
-             payment_reference = $1,
-             status = 'completed',
-             completed_at = COALESCE(completed_at, CURRENT_TIMESTAMP),
-             updated_at = CURRENT_TIMESTAMP
-         WHERE id = $2;`,
-        [finalPayRef, order.id]
-      );
-    }
+    // Settle payment ONLY (is_paid = TRUE, payment_reference) while leaving status='ready_for_pickup'
+    // and compartment 'occupied' until the kiosk confirms physical door unlock via POST /api/orders/:id/pickup-unlocked.
+    await client.query(
+      `UPDATE orders
+       SET is_paid = TRUE,
+           payment_reference = $1,
+           updated_at = CURRENT_TIMESTAMP
+       WHERE id = $2;`,
+      [finalPayRef, order.id]
+    );
 
     const ledgerMethod = attempt.product_type === 'GCASH_ONLINE' ? 'gcash' : 'qrph';
     await client.query(
@@ -1328,14 +1379,6 @@ export async function finalizeV5PayOrderPayment({
     throw err;
   } finally {
     client.release();
-  }
-
-  if (!wasAlreadyPaid && pickupBoxToRelease) {
-    try {
-      await markCompartmentAvailable(stationIdForLog, pickupBoxToRelease);
-    } catch (boxErr) {
-      console.warn('[PaymentGatewayService] Failed releasing pickup compartment after V5Pay settlement:', boxErr.message);
-    }
   }
 
   await recordStationPaymentLog({

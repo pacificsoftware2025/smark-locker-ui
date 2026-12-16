@@ -3,6 +3,7 @@ import { ensureAdminTables } from './adminAuthService.js';
 import { recordAdminAuditLog } from './adminService.js';
 import { recordSystemLog } from './systemLogService.js';
 import { encryptSecret, decryptSecret, maskSecret } from '../utils/secretCrypto.js';
+import { syncExpiredOperators } from './authService.js';
 
 // ==============================================================================
 // SMS GATEWAY SERVICE: smsService.js
@@ -10,6 +11,13 @@ import { encryptSecret, decryptSecret, maskSecret } from '../utils/secretCrypto.
 // ==============================================================================
 
 const ALLOWED_PROVIDERS = ['semaphore', 'twilio', 'custom_webhook'];
+
+function isValidRecipientPhone(rawPhone) {
+  const normalized = String(rawPhone || '').replace(/[\s\-().]/g, '');
+  if (!normalized) return false;
+  // Accepts PH local (09XXXXXXXXX), PH country code (639XXXXXXXXX), or E.164 (+<country><number>)
+  return /^(?:09\d{9}|639\d{9}|\+[1-9]\d{7,14})$/.test(normalized);
+}
 
 function normalizeProvider(provider) {
   const clean = String(provider || '').trim().toLowerCase();
@@ -467,6 +475,8 @@ export async function sendSmsForOperator({
 
   const configRes = await query(
     `SELECT
+       op.status AS operator_status,
+       op.valid_until AS operator_valid_until,
        COALESCE(ofs.sms_enabled, FALSE) AS sms_enabled,
        gw.provider,
        gw.sender_name,
@@ -485,6 +495,17 @@ export async function sendSmsForOperator({
   }
 
   const cfg = configRes.rows[0];
+  if (
+    cfg.operator_status === 'active' &&
+    cfg.operator_valid_until &&
+    new Date(cfg.operator_valid_until).getTime() <= Date.now()
+  ) {
+    await syncExpiredOperators(numericOpId);
+    return { skipped: true, reason: 'Operator subscription expired' };
+  }
+  if (cfg.operator_status !== 'active') {
+    return { skipped: true, reason: `Operator account is ${cfg.operator_status}` };
+  }
   if (!cfg.sms_enabled || !cfg.gateway_enabled) {
     return { skipped: true, reason: 'SMS disabled for operator' };
   }
@@ -574,8 +595,8 @@ export async function sendTestSms({
   }
 
   const cleanPhone = String(recipientPhone || '').trim();
-  if (cleanPhone.length < 7) {
-    const err = new Error('Please enter a valid recipient mobile number.');
+  if (!isValidRecipientPhone(cleanPhone)) {
+    const err = new Error('Please enter a valid PH or E.164 recipient mobile number (e.g. 09171234567 or +639171234567).');
     err.statusCode = 400;
     throw err;
   }
@@ -584,6 +605,8 @@ export async function sendTestSms({
     `SELECT
        op.id,
        op.name AS operator_name,
+       op.status AS operator_status,
+       op.valid_until AS operator_valid_until,
        gw.provider,
        gw.sender_name,
        gw.api_key_encrypted
@@ -601,6 +624,21 @@ export async function sendTestSms({
   }
 
   const row = opGwRes.rows[0];
+  if (
+    row.operator_status === 'active' &&
+    row.operator_valid_until &&
+    new Date(row.operator_valid_until).getTime() <= Date.now()
+  ) {
+    await syncExpiredOperators(numericOpId);
+    const err = new Error('Operator subscription has expired. Billable SMS dispatch is blocked.');
+    err.statusCode = 403;
+    throw err;
+  }
+  if (row.operator_status !== 'active') {
+    const err = new Error(`Operator account is ${row.operator_status}. Billable SMS dispatch is blocked.`);
+    err.statusCode = 403;
+    throw err;
+  }
   const decryptedKey = decryptSecret(row.api_key_encrypted);
   if (!decryptedKey) {
     const err = new Error('No saved SMS API key found for this operator. Configure and save the gateway first.');

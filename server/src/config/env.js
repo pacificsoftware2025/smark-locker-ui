@@ -29,6 +29,42 @@ if (!isProd && (!jwtSecret || !kioskApiKey)) {
   );
 }
 
+function parseOriginUrl(rawValue) {
+  const trimmed = String(rawValue || '').trim();
+  if (!trimmed) return null;
+  try {
+    return new URL(trimmed).origin;
+  } catch {
+    return null;
+  }
+}
+
+function buildAllowedTrackerOrigins() {
+  const configured = [
+    process.env.TRACKER_ORIGIN,
+    process.env.SMART_LOCKER_WEB_URL,
+    ...(process.env.ALLOWED_TRACKER_ORIGINS || '').split(','),
+  ];
+  const defaults = ['https://smart-locker-test.netlify.app'];
+  if (!isProd) {
+    defaults.push(
+      'http://localhost:5173',
+      'http://localhost:5174',
+      'http://localhost:3000',
+      'http://localhost:5000',
+      'http://127.0.0.1:5173'
+    );
+  }
+  const uniqueOrigins = new Set();
+  for (const candidate of [...configured, ...defaults]) {
+    const parsed = parseOriginUrl(candidate);
+    if (parsed) {
+      uniqueOrigins.add(parsed);
+    }
+  }
+  return Array.from(uniqueOrigins);
+}
+
 export const ENV = {
   port: process.env.PORT || 5000,
   nodeEnv,
@@ -40,4 +76,5 @@ export const ENV = {
   superAdminBootstrapKey,
   credentialsEncryptionKey,
   publicApiBaseUrl: (process.env.PUBLIC_API_BASE_URL || '').replace(/\/+$/, ''),
+  allowedTrackerOrigins: buildAllowedTrackerOrigins(),
 };

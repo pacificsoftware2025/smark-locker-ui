@@ -1,4 +1,5 @@
 import * as adminAuthService from '../services/adminAuthService.js';
+import * as authService from '../services/authService.js';
 import * as adminService from '../services/adminService.js';
 import * as smsService from '../services/smsService.js';
 import * as systemLogService from '../services/systemLogService.js';
@@ -122,6 +123,7 @@ export async function handleAdminGetMe(req, res, next) {
     if (admin.status !== 'active') {
       return res.status(403).json({
         success: false,
+        code: 'ACCOUNT_DISABLED',
         message: `Super admin account is ${admin.status}. Access denied.`,
       });
     }
@@ -129,6 +131,32 @@ export async function handleAdminGetMe(req, res, next) {
     return res.status(200).json({
       success: true,
       admin,
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
+/**
+ * POST /api/admin/logout
+ * Revokes existing Super Admin JWTs by incrementing token_version.
+ */
+export async function handleAdminLogout(req, res, next) {
+  try {
+    if (req.user && req.user.role === 'super_admin') {
+      await authService.invalidateAccountSessionToken('super_admin', req.user.id);
+      await adminService.recordAdminAuditLog({
+        superAdminId: req.user.id,
+        action: 'SUPER_ADMIN_LOGOUT',
+        targetType: 'super_admin',
+        targetId: String(req.user.id),
+        details: {},
+        ipAddress: getClientIp(req),
+      });
+    }
+    return res.status(200).json({
+      success: true,
+      message: 'Super Admin session revoked successfully.',
     });
   } catch (err) {
     next(err);

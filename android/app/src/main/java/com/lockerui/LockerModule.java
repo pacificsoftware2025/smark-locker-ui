@@ -190,11 +190,7 @@ public class LockerModule extends ReactContextBaseJavaModule {
         try {
             ensureInitialized();
             if (!isInitialized) {
-                if (!BuildConfig.DEBUG) {
-                    promise.reject("HARDWARE_NOT_CONNECTED", "RS485 lock controller is not connected.");
-                    return;
-                }
-                promise.resolve(false);
+                promise.reject("HARDWARE_NOT_CONNECTED", "RS485 lock controller is not connected.");
                 return;
             }
 
@@ -203,10 +199,14 @@ public class LockerModule extends ReactContextBaseJavaModule {
                 boolean isOpen = result.getValue() == SerialControl.LockStatus.Open;
                 promise.resolve(isOpen);
             } else {
-                promise.resolve(false);
+                String errName = result != null && result.getErrType() != null
+                        ? result.getErrType().name()
+                        : "NO_RESPONSE";
+                promise.reject("DOOR_STATUS_READ_FAILED", "Serial sensor read failed for Door #" + doorNumber + ": " + errName);
             }
         } catch (Throwable e) {
-            promise.resolve(false);
+            String errMsg = e.getMessage() != null ? e.getMessage() : "Door status sensor read error.";
+            promise.reject("DOOR_STATUS_READ_FAILED", errMsg);
         }
     }
 

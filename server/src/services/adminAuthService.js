@@ -21,6 +21,9 @@ async function createAdminTablesInternal() {
     ALTER TABLE operators ADD COLUMN IF NOT EXISTS username VARCHAR(50);
   `);
   await query(`
+    ALTER TABLE operators ADD COLUMN IF NOT EXISTS token_version INT NOT NULL DEFAULT 1;
+  `);
+  await query(`
     CREATE UNIQUE INDEX IF NOT EXISTS idx_operators_username_lower
       ON operators(LOWER(username))
       WHERE username IS NOT NULL;
@@ -33,11 +36,13 @@ async function createAdminTablesInternal() {
       email VARCHAR(150) UNIQUE NOT NULL,
       password_hash VARCHAR(255) NOT NULL,
       status VARCHAR(20) NOT NULL DEFAULT 'active',
+      token_version INT NOT NULL DEFAULT 1,
       last_login_at TIMESTAMP WITH TIME ZONE,
       created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
       updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
     );
   `);
+  await query(`ALTER TABLE super_admins ADD COLUMN IF NOT EXISTS token_version INT NOT NULL DEFAULT 1;`);
   await query(`CREATE INDEX IF NOT EXISTS idx_super_admins_email ON super_admins(email);`);
 
   await query(`
@@ -280,11 +285,20 @@ export async function ensureAdminTables() {
   return adminTablesPromise;
 }
 
+const SUPER_ADMIN_JWT_TTL_SECONDS = 6 * 60 * 60; // 6 hours for privileged Super Admin sessions
+
 /**
  * Generates a signed HS256 JWT session token for a Super Admin.
  */
-export function generateAdminSessionToken(adminId) {
-  return signJwt({ id: Number(adminId), role: 'super_admin' });
+export function generateAdminSessionToken(adminId, tokenVersion = 1) {
+  return signJwt(
+    {
+      id: Number(adminId),
+      role: 'super_admin',
+      tokenVersion: Number(tokenVersion || 1),
+    },
+    SUPER_ADMIN_JWT_TTL_SECONDS
+  );
 }
 
 /**
@@ -320,12 +334,12 @@ export async function registerSuperAdmin({ name, email, password }) {
   const insertResult = await query(
     `INSERT INTO super_admins (name, email, password_hash, status)
      VALUES ($1, $2, $3, 'active')
-     RETURNING id, name, email, status, created_at, updated_at`,
+     RETURNING id, name, email, status, token_version, created_at, updated_at`,
     [cleanName, normalizedEmail, passwordHash]
   );
 
   const newAdmin = insertResult.rows[0];
-  const token = generateAdminSessionToken(newAdmin.id);
+  const token = generateAdminSessionToken(newAdmin.id, newAdmin.token_version);
 
   return {
     admin: {
@@ -349,7 +363,7 @@ export async function authenticateSuperAdmin(email, password) {
   const normalizedEmail = email.trim().toLowerCase();
 
   const adminResult = await query(
-    `SELECT id, name, email, password_hash, status, last_login_at
+    `SELECT id, name, email, password_hash, status, token_version, last_login_at
      FROM super_admins
      WHERE LOWER(email) = $1
      LIMIT 1`,
@@ -383,7 +397,7 @@ export async function authenticateSuperAdmin(email, password) {
     [now, admin.id]
   );
 
-  const token = generateAdminSessionToken(admin.id);
+  const token = generateAdminSessionToken(admin.id, admin.token_version);
 
   return {
     admin: {

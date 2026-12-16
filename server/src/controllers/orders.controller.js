@@ -36,6 +36,21 @@ export function isValidTrackingToken(storedToken, providedToken) {
   return crypto.timingSafeEqual(bufStored, bufProvided);
 }
 
+// Reads tracking token from X-Tracking-Token header first, falling back to body/query during transition
+function extractTrackingToken(req) {
+  const headerToken = req.headers && req.headers['x-tracking-token'];
+  if (typeof headerToken === 'string' && headerToken.trim() !== '') {
+    return headerToken.trim();
+  }
+  if (req.body && typeof req.body.trackingToken === 'string' && req.body.trackingToken.trim() !== '') {
+    return req.body.trackingToken.trim();
+  }
+  if (req.query && typeof req.query.t === 'string' && req.query.t.trim() !== '') {
+    return req.query.t.trim();
+  }
+  return '';
+}
+
 // ==============================================================================
 // CONTROLLER: Orders
 // ==============================================================================
@@ -154,7 +169,6 @@ export async function handleVerifyPickupFace(req, res, next) {
       return res.status(404).json({
         success: false,
         message: 'Face did not match any order ready for pickup at this locker. Please try again or use your Claim PIN.',
-        similarity: matchResult ? matchResult.similarity : 0,
       });
     }
 
@@ -329,9 +343,16 @@ export async function handleGetOrder(req, res, next) {
       });
     }
 
-    // Public QR order tracking view: strictly gate claim_pin and online prepay behind tracking_token
-    const providedToken = String((req.query && req.query.t) || '').trim();
+    // Public QR order tracking view: strictly require a valid tracking_token (or active portal JWT above)
+    const providedToken = extractTrackingToken(req);
     const tokenValid = isValidTrackingToken(order.tracking_token, providedToken);
+    if (!tokenValid) {
+      return res.status(404).json({
+        success: false,
+        message: 'Order not found.',
+      });
+    }
+
     const gwState = await getActiveStationV5PayAccount(order.station_id);
     const epaymentReady = Boolean(gwState && gwState.epaymentEnabled && gwState.account);
     const prepayStatuses = ['in_wash', 'ready_for_delivery', 'ready_for_pickup'];
@@ -388,8 +409,7 @@ export async function handleGetOrder(req, res, next) {
 export async function handlePublicInitOrderPayment(req, res, next) {
   try {
     const { id } = req.params;
-    const trackingToken =
-      (req.body && req.body.trackingToken) || (req.query && req.query.t) || '';
+    const trackingToken = extractTrackingToken(req);
 
     const order = await orderService.getOrderById(id);
     if (!order) {
@@ -432,7 +452,7 @@ export async function handlePublicInitOrderPayment(req, res, next) {
 export async function handlePublicGetOrderPaymentStatus(req, res, next) {
   try {
     const { id } = req.params;
-    const trackingToken = (req.query && req.query.t) || '';
+    const trackingToken = extractTrackingToken(req);
 
     const order = await orderService.getOrderById(id);
     if (!order) {
@@ -642,6 +662,60 @@ export async function handleHardwareFailedRollback(req, res, next) {
     return res.status(200).json({
       success: true,
       message: `Order ${id} cancelled due to locker door error. Box #${result.boxNumber} marked ${result.compartmentStatus}.`,
+      data: result,
+    });
+  } catch (err) {
+    if (err.statusCode) {
+      return res.status(err.statusCode).json({ success: false, message: err.message });
+    }
+    next(err);
+  }
+}
+
+// POST /api/orders/:id/pickup-unlocked (Kiosk confirms physical door opened after payment)
+export async function handlePickupUnlocked(req, res, next) {
+  try {
+    const { id } = req.params;
+    await assertBoundStationOwnsOrder(req, id);
+    const stationId = (req.station && req.station.id) || (req.body && req.body.stationId) || null;
+    const result = await orderService.completePickupUnlocked(id, stationId);
+
+    return res.status(200).json({
+      success: true,
+      message: `Pickup finalized for order ${id}. Compartment released.`,
+      data: {
+        orderId: id,
+        alreadyCompleted: Boolean(result.alreadyCompleted),
+        status: result.order ? result.order.status : 'completed',
+        boxNumber: result.boxNumber || null,
+      },
+    });
+  } catch (err) {
+    if (err.statusCode) {
+      return res.status(err.statusCode).json({ success: false, message: err.message });
+    }
+    next(err);
+  }
+}
+
+// POST /api/orders/:id/pickup-hardware-failed (Kiosk reports paid pickup door failed to open; preserves payment)
+export async function handlePickupHardwareFailed(req, res, next) {
+  try {
+    const { id } = req.params;
+    await assertBoundStationOwnsOrder(req, id);
+    const stationId = (req.station && req.station.id) || (req.body && req.body.stationId) || null;
+    const boxNumber = (req.body && req.body.boxNumber) || null;
+    const reason = (req.body && req.body.reason) || '';
+
+    const result = await orderService.logPickupHardwareFailure(id, {
+      stationId,
+      boxNumber,
+      reason,
+    });
+
+    return res.status(200).json({
+      success: true,
+      message: 'Pickup hardware fault recorded. Payment status remains preserved for manual recovery.',
       data: result,
     });
   } catch (err) {

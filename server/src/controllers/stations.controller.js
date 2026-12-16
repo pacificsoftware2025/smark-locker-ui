@@ -1,6 +1,7 @@
 import * as lockerService from '../services/lockerService.js';
 import * as mediaAdService from '../services/mediaAdService.js';
 import * as adminService from '../services/adminService.js';
+import { recordSystemLog } from '../services/systemLogService.js';
 
 // ==============================================================================
 // CONTROLLER: Stations & Locker Compartments
@@ -446,6 +447,21 @@ export async function handleRemoteOpenDoor(req, res, next) {
     }
 
     const command = await lockerService.enqueueRemoteOpenDoor(stationId, boxNumber, orderId);
+    await recordSystemLog({
+      category: 'system',
+      sourceId: command.station_id || String(stationId).trim().toUpperCase(),
+      tag: 'Remote Door Open',
+      severity: 'info',
+      message: `${req.user ? req.user.role : 'user'} #${req.user ? req.user.id : '?'} queued remote unlock for Box #${command.box_number}${orderId ? ` (Order ${orderId})` : ''}.`,
+      details: {
+        actorRole: req.user ? req.user.role : null,
+        actorId: req.user ? req.user.id : null,
+        stationId: command.station_id,
+        boxNumber: command.box_number,
+        orderId: orderId || null,
+        commandId: command.id,
+      },
+    });
     return res.status(201).json({
       success: true,
       message: `Unlock command queued for Box #${command.box_number}.`,
