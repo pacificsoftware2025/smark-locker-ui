@@ -202,6 +202,7 @@ async function createAdminTablesInternal() {
       qr_code TEXT,
       qr_code_url TEXT,
       deep_link TEXT,
+      payment_link TEXT,
       expires_at TIMESTAMP WITH TIME ZONE,
       paid_at TIMESTAMP WITH TIME ZONE,
       raw_response_summary TEXT,
@@ -219,6 +220,9 @@ async function createAdminTablesInternal() {
   );
   await query(`
     ALTER TABLE payment_attempts ADD COLUMN IF NOT EXISTS channel VARCHAR(20) NOT NULL DEFAULT 'kiosk';
+  `);
+  await query(`
+    ALTER TABLE payment_attempts ADD COLUMN IF NOT EXISTS payment_link TEXT;
   `);
 
   await query(`

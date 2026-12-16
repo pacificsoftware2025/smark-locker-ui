@@ -386,9 +386,13 @@ export async function handlePublicInitOrderPayment(req, res, next) {
     }
 
     const forceRefresh = Boolean(req.body && req.body.forceRefresh);
+    const productType = (req.body && req.body.productType) || 'QRPH_GCASH';
+    const redirectUrl = (req.body && req.body.redirectUrl) || '';
     const data = await initV5PayDirectQrForOrder(id, {
       forceRefresh,
       channel: 'online_tracker',
+      productType,
+      redirectUrl,
     });
 
     return res.status(200).json({

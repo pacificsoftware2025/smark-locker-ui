@@ -435,6 +435,7 @@ CREATE TABLE IF NOT EXISTS payment_attempts (
   qr_code TEXT,
   qr_code_url TEXT,
   deep_link TEXT,
+  payment_link TEXT,
   expires_at TIMESTAMP WITH TIME ZONE,
   paid_at TIMESTAMP WITH TIME ZONE,
   raw_response_summary TEXT,
@@ -447,6 +448,7 @@ CREATE INDEX IF NOT EXISTS idx_payment_attempts_order
 CREATE INDEX IF NOT EXISTS idx_payment_attempts_merchant_order
   ON payment_attempts(merchant_order_no);
 ALTER TABLE payment_attempts ADD COLUMN IF NOT EXISTS channel VARCHAR(20) NOT NULL DEFAULT 'kiosk';
+ALTER TABLE payment_attempts ADD COLUMN IF NOT EXISTS payment_link TEXT;
 
 -- 13. Station Idle Media & Advertisements (Stores metadata + local file path; binary stays on disk)
 CREATE TABLE IF NOT EXISTS station_media_ads (

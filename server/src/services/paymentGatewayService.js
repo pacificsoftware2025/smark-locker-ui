@@ -619,11 +619,30 @@ function parseReferenceInfo(rawReferenceInfo) {
  */
 export async function initV5PayDirectQrForOrder(
   orderId,
-  { forceRefresh = false, channel = 'kiosk' } = {}
+  {
+    forceRefresh = false,
+    channel = 'kiosk',
+    productType = 'QRPH_GCASH',
+    redirectUrl = '',
+  } = {}
 ) {
   await ensureAdminTables();
 
   const cleanChannel = channel === 'online_tracker' ? 'online_tracker' : 'kiosk';
+  const requestedProductType = String(productType || '').trim().toUpperCase();
+  let cleanProductType = 'QRPH_GCASH';
+  if (cleanChannel === 'online_tracker' && requestedProductType === 'GCASH_ONLINE') {
+    cleanProductType = 'GCASH_ONLINE';
+  }
+
+  let cleanRedirectUrl = '';
+  if (cleanProductType === 'GCASH_ONLINE') {
+    const rawRedirect = String(redirectUrl || '').trim();
+    const isHttpUrl = rawRedirect.startsWith('http://') || rawRedirect.startsWith('https://');
+    if (isHttpUrl && rawRedirect.length <= 1000) {
+      cleanRedirectUrl = rawRedirect;
+    }
+  }
   const cleanOrderId = String(orderId || '').trim();
   if (!cleanOrderId) {
     throw makeHttpError('Order ID is required.', 400);
@@ -729,28 +748,38 @@ export async function initV5PayDirectQrForOrder(
        FROM payment_attempts
        WHERE order_id = $1
          AND COALESCE(channel, 'kiosk') = $3
+         AND product_type = $4
          AND status IN ('waiting', 'processing')
          AND amount = $2
          AND (expires_at IS NULL OR expires_at > NOW() + INTERVAL '30 seconds')
        ORDER BY created_at DESC, id DESC
        LIMIT 1;`,
-      [order.id, amountStr, cleanChannel]
+      [order.id, amountStr, cleanChannel, cleanProductType]
     );
 
     if (existingAttemptRes.rows.length > 0) {
       const existing = existingAttemptRes.rows[0];
-      if (existing.qr_code || existing.qr_code_url) {
+      let hasReusableCredentials = false;
+      if (cleanProductType === 'GCASH_ONLINE') {
+        hasReusableCredentials = Boolean(existing.payment_link);
+      } else {
+        hasReusableCredentials = Boolean(existing.qr_code || existing.qr_code_url);
+      }
+
+      if (hasReusableCredentials) {
         return {
           epaymentEnabled: true,
           isPaid: false,
           paymentProvider: existing.provider || 'v5pay',
           gatewayMode: existing.mode || account.mode,
+          productType: existing.product_type || cleanProductType,
           merchantOrderNo: existing.merchant_order_no,
           transId: existing.provider_trans_id || null,
           amount: Number(existing.amount),
           qrCode: existing.qr_code || null,
           qrCodeUrl: existing.qr_code_url || null,
           deepLink: existing.deep_link || null,
+          paymentLink: existing.payment_link || null,
           expiresAt: existing.expires_at ? new Date(existing.expires_at).toISOString() : null,
         };
       }
@@ -758,7 +787,7 @@ export async function initV5PayDirectQrForOrder(
   }
 
   const normalizedMobile = normalizePhMobileForV5Pay(order.customer_phone);
-  if (!normalizedMobile) {
+  if (cleanProductType === 'QRPH_GCASH' && !normalizedMobile) {
     const errMsg = 'Valid 11-digit Philippine mobile number (09XXXXXXXXX) is required on the customer record for QRPH payment.';
     await recordStationPaymentLog({
       stationId: canonicalStationId,
@@ -803,11 +832,18 @@ export async function initV5PayDirectQrForOrder(
     currency: 'PHP',
     orderNo: merchantOrderNo,
     amount: amountStr,
-    productType: 'QRPH_GCASH',
-    mobile: normalizedMobile,
+    productType: cleanProductType,
     tradeSummary: `Smart Locker Order ${order.id}`.slice(0, 100),
     merchantParam: String(order.id),
   };
+
+  if (normalizedMobile) {
+    payload.mobile = normalizedMobile;
+  }
+
+  if (cleanProductType === 'GCASH_ONLINE' && cleanRedirectUrl) {
+    payload.redirectUrl = cleanRedirectUrl;
+  }
 
   if (ENV.publicApiBaseUrl) {
     payload.callbackUrl = `${ENV.publicApiBaseUrl}/api/webhooks/v5pay`;
@@ -853,7 +889,7 @@ export async function initV5PayDirectQrForOrder(
         };
       }
 
-      const rawCredentialField = json.referenceInfo || json.gcashQrInfo || null;
+      const rawCredentialField = json.referenceInfo || json.gcashQrInfo || json.gcashOnlineInfo || null;
       const refInfo = parseReferenceInfo(rawCredentialField);
       const rawQrCode =
         refInfo.qrCode ||
@@ -877,6 +913,8 @@ export async function initV5PayDirectQrForOrder(
       const rawPaymentLink =
         refInfo.paymentLink ||
         refInfo.payment_link ||
+        refInfo.redirectUrl ||
+        refInfo.payUrl ||
         json.paymentLink ||
         json.checkoutUrl ||
         null;
@@ -890,7 +928,10 @@ export async function initV5PayDirectQrForOrder(
       );
       const transId = json.transId ? String(json.transId) : null;
 
-      if (!qrCode && !qrCodeUrl) {
+      const missingGcashOnlineLink = cleanProductType === 'GCASH_ONLINE' && !paymentLink;
+      const missingQrphCreds = cleanProductType === 'QRPH_GCASH' && !qrCode && !qrCodeUrl;
+
+      if (missingGcashOnlineLink || missingQrphCreds) {
         const responseKeys = Object.keys(json).filter((k) => k !== 'sign');
         let rawRefText = '';
         if (typeof rawCredentialField === 'string') {
@@ -900,7 +941,7 @@ export async function initV5PayDirectQrForOrder(
         }
         const refSnippet = String(rawRefText).slice(0, 300);
         const linkPart = paymentLink ? ` paymentLink=${paymentLink}` : '';
-        const diagSummary = `code=1000 keys=[${responseKeys.join(',')}] qrInfo=${refSnippet}${linkPart}`.slice(
+        const diagSummary = `code=1000 keys=[${responseKeys.join(',')}] info=${refSnippet}${linkPart}`.slice(
           0,
           500
         );
@@ -909,20 +950,22 @@ export async function initV5PayDirectQrForOrder(
           `INSERT INTO payment_attempts (
              order_id, station_id, operator_id, payment_account_id, provider, mode,
              product_type, channel, merchant_order_no, provider_trans_id, amount, currency,
-             status, qr_code, qr_code_url, deep_link, expires_at, raw_response_summary
+             status, qr_code, qr_code_url, deep_link, payment_link, expires_at, raw_response_summary
            )
-           VALUES ($1, $2, $3, $4, 'v5pay', $5, 'QRPH_GCASH', $6, $7, $8, $9, 'PHP', 'failed', NULL, NULL, $10, $11, $12);`,
+           VALUES ($1, $2, $3, $4, 'v5pay', $5, $6, $7, $8, $9, $10, 'PHP', 'failed', NULL, NULL, $11, $12, $13, $14);`,
           [
             order.id,
             canonicalStationId,
             effectiveOperatorId,
             account.id,
             account.mode,
+            cleanProductType,
             cleanChannel,
             merchantOrderNo,
             transId,
             amountStr,
             deepLink,
+            paymentLink,
             expiresAtDate,
             diagSummary,
           ]
@@ -940,11 +983,19 @@ export async function initV5PayDirectQrForOrder(
           responseSummary: diagSummary,
         });
 
+        let missingErrorMsg =
+          'V5Pay returned code 1000 without qrCode/qrCodeUrl. Check Recent Payment Logs for raw referenceInfo.';
+        if (cleanProductType === 'GCASH_ONLINE') {
+          missingErrorMsg =
+            'V5Pay returned code 1000 without paymentLink. Check Recent Payment Logs for details.';
+        }
+
         return {
           epaymentEnabled: true,
           isPaid: false,
           paymentProvider: 'v5pay',
           gatewayMode: account.mode,
+          productType: cleanProductType,
           merchantOrderNo,
           transId,
           amount: Number(amountStr),
@@ -953,8 +1004,7 @@ export async function initV5PayDirectQrForOrder(
           deepLink,
           paymentLink,
           expiresAt: expiresAtDate ? expiresAtDate.toISOString() : null,
-          error:
-            'V5Pay returned code 1000 without qrCode/qrCodeUrl. Check Recent Payment Logs for raw referenceInfo.',
+          error: missingErrorMsg,
         };
       }
 
@@ -962,15 +1012,16 @@ export async function initV5PayDirectQrForOrder(
         `INSERT INTO payment_attempts (
            order_id, station_id, operator_id, payment_account_id, provider, mode,
            product_type, channel, merchant_order_no, provider_trans_id, amount, currency,
-           status, qr_code, qr_code_url, deep_link, expires_at, raw_response_summary
+           status, qr_code, qr_code_url, deep_link, payment_link, expires_at, raw_response_summary
          )
-         VALUES ($1, $2, $3, $4, 'v5pay', $5, 'QRPH_GCASH', $6, $7, $8, $9, 'PHP', 'waiting', $10, $11, $12, $13, $14);`,
+         VALUES ($1, $2, $3, $4, 'v5pay', $5, $6, $7, $8, $9, $10, 'PHP', 'waiting', $11, $12, $13, $14, $15, $16);`,
         [
           order.id,
           canonicalStationId,
           effectiveOperatorId,
           account.id,
           account.mode,
+          cleanProductType,
           cleanChannel,
           merchantOrderNo,
           transId,
@@ -978,6 +1029,7 @@ export async function initV5PayDirectQrForOrder(
           qrCode,
           qrCodeUrl,
           deepLink,
+          paymentLink,
           expiresAtDate,
           `code=1000 msg=${json.msg || 'success'}`.slice(0, 500),
         ]
@@ -992,7 +1044,7 @@ export async function initV5PayDirectQrForOrder(
         status: 'success',
         httpStatus: apiRes.status,
         referenceId: transId || merchantOrderNo,
-        responseSummary: `V5Pay QRPH created (PHP ${amountStr}, orderNo ${merchantOrderNo}).`,
+        responseSummary: `V5Pay ${cleanProductType} created (PHP ${amountStr}, orderNo ${merchantOrderNo}).`,
       });
 
       return {
@@ -1000,6 +1052,7 @@ export async function initV5PayDirectQrForOrder(
         isPaid: false,
         paymentProvider: 'v5pay',
         gatewayMode: account.mode,
+        productType: cleanProductType,
         merchantOrderNo,
         transId,
         amount: Number(amountStr),
@@ -1018,13 +1071,14 @@ export async function initV5PayDirectQrForOrder(
            order_id, station_id, operator_id, payment_account_id, provider, mode,
            product_type, channel, merchant_order_no, amount, currency, status, raw_response_summary
          )
-         VALUES ($1, $2, $3, $4, 'v5pay', $5, 'QRPH_GCASH', $6, $7, $8, 'PHP', 'processing', $9);`,
+         VALUES ($1, $2, $3, $4, 'v5pay', $5, $6, $7, $8, $9, 'PHP', 'processing', $10);`,
         [
           order.id,
           canonicalStationId,
           effectiveOperatorId,
           account.id,
           account.mode,
+          cleanProductType,
           cleanChannel,
           merchantOrderNo,
           amountStr,
@@ -1075,13 +1129,14 @@ export async function initV5PayDirectQrForOrder(
          order_id, station_id, operator_id, payment_account_id, provider, mode,
          product_type, channel, merchant_order_no, amount, currency, status, raw_response_summary
        )
-       VALUES ($1, $2, $3, $4, 'v5pay', $5, 'QRPH_GCASH', $6, $7, $8, 'PHP', 'processing', $9);`,
+       VALUES ($1, $2, $3, $4, 'v5pay', $5, $6, $7, $8, $9, 'PHP', 'processing', $10);`,
       [
         order.id,
         canonicalStationId,
         effectiveOperatorId,
         account.id,
         account.mode,
+        cleanProductType,
         cleanChannel,
         merchantOrderNo,
         amountStr,
@@ -1250,17 +1305,19 @@ export async function finalizeV5PayOrderPayment({
       );
     }
 
+    const ledgerMethod = attempt.product_type === 'GCASH_ONLINE' ? 'gcash' : 'qrph';
     await client.query(
       `INSERT INTO payments (
          order_id, station_id, operator_id, amount, payment_method, payment_provider,
          reference_number, status, paid_at
        )
-       VALUES ($1, $2, $3, $4, 'qrph', 'v5pay', $5, 'paid', CURRENT_TIMESTAMP);`,
+       VALUES ($1, $2, $3, $4, $5, 'v5pay', $6, 'paid', CURRENT_TIMESTAMP);`,
       [
         order.id,
         order.station_id,
         order.operator_id || attempt.operator_id || null,
         attempt.amount,
+        ledgerMethod,
         finalPayRef,
       ]
     );

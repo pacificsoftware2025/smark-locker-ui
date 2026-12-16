@@ -35,6 +35,9 @@ async function ensureOrderTimestampColumns() {
     await query(`
       ALTER TABLE payment_attempts ADD COLUMN IF NOT EXISTS channel VARCHAR(20) NOT NULL DEFAULT 'kiosk';
     `);
+    await query(`
+      ALTER TABLE payment_attempts ADD COLUMN IF NOT EXISTS payment_link TEXT;
+    `);
   } catch (chanErr) {
     // Non-blocking if payment_attempts is created later by ensureAdminTables()
   }
