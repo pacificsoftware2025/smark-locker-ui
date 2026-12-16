@@ -1,7 +1,41 @@
+import { ENV } from '../config/env.js';
 import { pool } from '../config/db.js';
 
+// Parses DATABASE_URL and verifies it points strictly to the local developer machine.
+// Using URL() instead of string .includes('localhost') avoids false positives like "localhost.example.com".
+function isLocalDatabaseUrl(rawUrl) {
+  if (!rawUrl || typeof rawUrl !== 'string') {
+    return false;
+  }
+  try {
+    const parsed = new URL(rawUrl.trim());
+    const host = String(parsed.hostname || '').toLowerCase();
+    return host === 'localhost' || host === '127.0.0.1';
+  } catch (err) {
+    return false;
+  }
+}
+
 async function resetDatabase() {
-  console.log('[Reset DB] Connecting to PostgreSQL on Render...');
+  // Safety Guard 1: Require explicit opt-in flag before running any destructive SQL.
+  if (process.env.ALLOW_DESTRUCTIVE_DB_RESET !== 'YES') {
+    console.error(
+      '[Reset DB ABORTED] Set ALLOW_DESTRUCTIVE_DB_RESET=YES explicitly to run this destructive reset script.'
+    );
+    await pool.end();
+    process.exit(1);
+  }
+
+  // Safety Guard 2: Never allow truncating orders against a non-local or production database.
+  if (!isLocalDatabaseUrl(ENV.databaseUrl)) {
+    console.error(
+      '[Reset DB ABORTED] DATABASE_URL must target localhost or 127.0.0.1. Refusing to reset a remote database.'
+    );
+    await pool.end();
+    process.exit(1);
+  }
+
+  console.log('[Reset DB] Connecting to local PostgreSQL...');
   try {
     // 1. Truncate orders
     console.log('[Reset DB] Truncating orders table...');

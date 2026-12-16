@@ -1,16 +1,32 @@
 import * as pricingService from '../services/pricingService.js';
+import * as lockerService from '../services/lockerService.js';
 
 // ==============================================================================
 // CONTROLLER: Operator Service & Pricing Settings
 // ==============================================================================
 
-// GET /api/pricing?operatorId=123
+// GET /api/pricing
 export async function handleGetOperatorPricing(req, res, next) {
   try {
-    let operatorId = req.query.operatorId;
+    let operatorId = null;
     if (req.user && req.user.role === 'operator') {
-      operatorId = req.user.id;
+      operatorId = Number(req.user.id);
+    } else if (req.user && req.user.role === 'rider') {
+      // Fail closed & ignore req.query.operatorId for riders: always force their bound operatorId.
+      if (!req.user.operatorId) {
+        return res.status(403).json({
+          success: false,
+          message: 'Forbidden: Rider is not assigned to an operator.',
+        });
+      }
+      operatorId = Number(req.user.operatorId);
+    } else {
+      return res.status(403).json({
+        success: false,
+        message: 'Forbidden: Operator scope is required.',
+      });
     }
+
     const pricing = await pricingService.getOperatorPricing(operatorId);
     return res.status(200).json({
       success: true,
@@ -62,6 +78,33 @@ export async function handleSaveOperatorPricing(req, res, next) {
 export async function handleGetStationPricing(req, res, next) {
   try {
     const { stationId } = req.params;
+
+    if (req.station) {
+      if (String(stationId || '').trim().toUpperCase() !== String(req.station.id || '').trim().toUpperCase()) {
+        return res.status(403).json({
+          success: false,
+          message: 'Forbidden: Station token does not match target stationId.',
+        });
+      }
+    } else if (req.user) {
+      if (req.user.role === 'operator') {
+        await lockerService.assertOperatorOwnsStation(stationId, req.user.id);
+      } else if (req.user.role === 'rider') {
+        if (!req.user.operatorId) {
+          return res.status(403).json({
+            success: false,
+            message: 'Forbidden: Rider is not assigned to an operator.',
+          });
+        }
+        await lockerService.assertOperatorOwnsStation(stationId, req.user.operatorId);
+      } else if (req.user.role !== 'super_admin') {
+        return res.status(403).json({
+          success: false,
+          message: 'Forbidden: Insufficient permissions for this station.',
+        });
+      }
+    }
+
     const pricing = await pricingService.getStationPricing(stationId);
     return res.status(200).json({
       success: true,

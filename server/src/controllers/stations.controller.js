@@ -6,18 +6,59 @@ import * as adminService from '../services/adminService.js';
 // CONTROLLER: Stations & Locker Compartments
 // ==============================================================================
 
+// Shared access guard for station endpoints reachable by operator JWT, rider JWT, super admin JWT, or bound station token.
+async function assertCanAccessStation(req, stationId) {
+  if (req.station) {
+    if (String(stationId || '').trim().toUpperCase() !== String(req.station.id || '').trim().toUpperCase()) {
+      const err = new Error('Forbidden: Station token does not match target station.');
+      err.statusCode = 403;
+      throw err;
+    }
+    return;
+  }
+
+  if (req.user) {
+    if (req.user.role === 'operator') {
+      await lockerService.assertOperatorOwnsStation(stationId, req.user.id);
+      return;
+    }
+    if (req.user.role === 'rider') {
+      if (!req.user.operatorId) {
+        const err = new Error('Forbidden: Rider is not assigned to an operator.');
+        err.statusCode = 403;
+        throw err;
+      }
+      await lockerService.assertOperatorOwnsStation(stationId, req.user.operatorId);
+      return;
+    }
+    if (req.user.role === 'super_admin') {
+      return;
+    }
+    const err = new Error('Forbidden: Insufficient permissions for this station.');
+    err.statusCode = 403;
+    throw err;
+  }
+}
+
 // GET /api/stations (Fleet stations list for dashboard)
 export async function handleGetAllStations(req, res, next) {
   try {
     let operatorId = null;
     if (req.user && req.user.role === 'operator') {
       operatorId = Number(req.user.id);
-    } else if (req.user && req.user.role === 'rider' && req.user.operatorId) {
+    } else if (req.user && req.user.role === 'rider') {
+      if (!req.user.operatorId) {
+        return res.status(403).json({
+          success: false,
+          message: 'Forbidden: Rider is not assigned to an operator.',
+        });
+      }
       operatorId = Number(req.user.operatorId);
-    } else if (req.query.operatorId) {
-      operatorId = req.query.operatorId;
-    } else if (req.query.operator_id) {
-      operatorId = req.query.operator_id;
+    } else {
+      return res.status(403).json({
+        success: false,
+        message: 'Forbidden: Operator scope is required.',
+      });
     }
     const stations = await lockerService.getAllLockerStations(operatorId);
     return res.status(200).json({
@@ -124,17 +165,24 @@ export async function handleGetPairingStatus(req, res, next) {
       });
     }
 
+    await assertCanAccessStation(req, stationId);
+
     const statusData = await lockerService.getStationPairingStatus(stationId);
     const comps = await lockerService.getStationCompartments(stationId);
     const realDoorCount = (Array.isArray(comps) && comps.length > 0)
       ? comps.length
       : (Number(statusData.total_compartments) || 16);
 
+    let visiblePairingCode = null;
+    if (req.user && req.user.role === 'super_admin') {
+      visiblePairingCode = statusData.pairing_code || null;
+    }
+
     return res.status(200).json({
       success: true,
       stationId: stationId,
       bindingStatus: statusData.binding_status || 'UNBOUND',
-      pairingCode: statusData.pairing_code || null,
+      pairingCode: visiblePairingCode,
       pairingRequestedAt: statusData.pairing_requested_at || null,
       stationName: statusData.name || null,
       address: statusData.address || null,
@@ -145,6 +193,9 @@ export async function handleGetPairingStatus(req, res, next) {
       operatorEmail: statusData.operator_email || statusData.operatorEmail || null,
     });
   } catch (err) {
+    if (err.statusCode) {
+      return res.status(err.statusCode).json({ success: false, message: err.message });
+    }
     next(err);
   }
 }
@@ -152,12 +203,12 @@ export async function handleGetPairingStatus(req, res, next) {
 // POST /api/stations/pair-confirm (Kiosk technician taps Approve)
 export async function handlePairConfirm(req, res, next) {
   try {
-    const { stationId, pairingCode } = req.body;
+    const { stationId, pairingCode } = req.body || {};
 
-    if (!stationId) {
+    if (!stationId || !pairingCode) {
       return res.status(400).json({
         success: false,
-        message: 'stationId is required to confirm pairing',
+        message: 'stationId and pairingCode are required to confirm pairing',
       });
     }
 
@@ -166,9 +217,13 @@ export async function handlePairConfirm(req, res, next) {
     return res.status(200).json({
       success: true,
       message: 'Hardware kiosk successfully paired and provisioned',
+      deviceToken: result.deviceToken,
       data: result,
     });
   } catch (err) {
+    if (err.statusCode) {
+      return res.status(err.statusCode).json({ success: false, message: err.message });
+    }
     next(err);
   }
 }
@@ -251,6 +306,7 @@ export async function handleUnbindStation(req, res, next) {
 export async function handleGetAvailability(req, res, next) {
   try {
     const { id } = req.params;
+    await assertCanAccessStation(req, id);
     const availability = await lockerService.getStationAvailability(id);
 
     return res.status(200).json({
@@ -259,6 +315,9 @@ export async function handleGetAvailability(req, res, next) {
       availability: availability,
     });
   } catch (err) {
+    if (err.statusCode) {
+      return res.status(err.statusCode).json({ success: false, message: err.message });
+    }
     next(err);
   }
 }
@@ -267,11 +326,7 @@ export async function handleGetAvailability(req, res, next) {
 export async function handleGetCompartments(req, res, next) {
   try {
     const { id } = req.params;
-    if (req.user && req.user.role === 'operator') {
-      await lockerService.assertOperatorOwnsStation(id, req.user.id);
-    } else if (req.user && req.user.role === 'rider' && req.user.operatorId) {
-      await lockerService.assertOperatorOwnsStation(id, req.user.operatorId);
-    }
+    await assertCanAccessStation(req, id);
     const compartments = await lockerService.getStationCompartments(id);
 
     return res.status(200).json({
@@ -380,9 +435,13 @@ export async function handleRemoteOpenDoor(req, res, next) {
     if (req.user && req.user.role === 'operator') {
       await lockerService.assertOperatorOwnsStation(stationId, req.user.id);
     } else if (req.user && req.user.role === 'rider') {
-      if (req.user.operatorId) {
-        await lockerService.assertOperatorOwnsStation(stationId, req.user.operatorId);
+      if (!req.user.operatorId) {
+        return res.status(403).json({
+          success: false,
+          message: 'Forbidden: Rider is not assigned to an operator.',
+        });
       }
+      await lockerService.assertOperatorOwnsStation(stationId, req.user.operatorId);
       await lockerService.assertRiderCanOpenDoor(stationId, boxNumber, orderId);
     }
 
@@ -438,6 +497,9 @@ export async function handleVerifyMasterPin(req, res, next) {
       message: 'Master PIN verified.',
     });
   } catch (err) {
+    if (err.statusCode) {
+      return res.status(err.statusCode).json({ success: false, message: err.message });
+    }
     next(err);
   }
 }
@@ -483,6 +545,7 @@ export async function handleUpdateStationPayment(req, res, next) {
 export async function handleGetStationMediaAds(req, res, next) {
   try {
     const { id } = req.params;
+    await assertCanAccessStation(req, id);
     const items = await mediaAdService.listKioskStationMediaAds(id);
     return res.status(200).json({
       success: true,

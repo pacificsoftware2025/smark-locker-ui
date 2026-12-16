@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import { query } from '../config/db.js';
 import { recordSystemLog, touchStationHeartbeat } from './systemLogService.js';
 import { ensureAdminTables } from './adminAuthService.js';
@@ -437,62 +438,103 @@ export async function getStationPairingStatus(stationId) {
 // 3. Kiosk technician approves pairing on touchscreen
 export async function confirmStationPairing(stationId, pairingCode) {
   if (!stationId) {
-    throw new Error('Station ID is required to confirm pairing.');
+    const err = new Error('Station ID is required to confirm pairing.');
+    err.statusCode = 400;
+    throw err;
   }
-  const normStationId = String(stationId).trim().toUpperCase();
-
-  try {
-    const sql = `
-      UPDATE locker_stations
-      SET 
-        binding_status = 'BOUND_ACTIVE',
-        pairing_code = NULL,
-        status = 'online',
-        updated_at = CURRENT_TIMESTAMP
-      WHERE id = $1
-      RETURNING *;
-    `;
-    const res = await query(sql, [normStationId]);
-
-    // Ensure compartments exist for the newly bound station according to its configured capacity
-    const totalComps = (res.rows && res.rows[0] && res.rows[0].total_compartments)
-      ? Number(res.rows[0].total_compartments)
-      : 16;
-
-    for (let i = 1; i <= totalComps; i++) {
-      const boxNum = i < 10 ? `0${i}` : `${i}`;
-      let size = 'medium';
-      if (i <= 4) size = 'small';
-      else if (i > 12) size = 'large';
-
-      const compSql = `
-        INSERT INTO locker_compartments (station_id, box_number, size, status, updated_at)
-        VALUES ($1, $2, $3, 'available', CURRENT_TIMESTAMP)
-        ON CONFLICT (station_id, box_number) DO NOTHING;
-      `;
-      await query(compSql, [normStationId, boxNum, size]);
-    }
-
-    if (res.rows && res.rows[0]) {
-      await recordSystemLog({
-        category: 'system',
-        sourceId: normStationId,
-        tag: 'Machine Bound',
-        severity: 'info',
-        message: `[${normStationId}] Locker station pairing confirmed and activated online.`,
-        details: { stationId: normStationId, operatorId: res.rows[0].operator_id || null },
-      });
-      return res.rows[0];
-    }
-  } catch (err) {
-    console.warn('[LockerService] confirmStationPairing DB error:', err.message);
+  const cleanPairingCode = String(pairingCode || '').trim();
+  if (!cleanPairingCode) {
+    const err = new Error('Pairing confirmation code is required.');
+    err.statusCode = 400;
     throw err;
   }
 
+  await ensureAdminTables();
+  const normStationId = String(stationId).trim().toUpperCase();
+
+  // Generate a random 32-byte per-station device token; store only its SHA-256 hash in PostgreSQL.
+  // The raw deviceToken is returned once in the pairing confirmation response (like an API key).
+  const rawDeviceToken = crypto.randomBytes(32).toString('hex');
+  const deviceTokenHash = crypto.createHash('sha256').update(rawDeviceToken).digest('hex');
+
+  const sql = `
+    UPDATE locker_stations
+    SET
+      binding_status = 'BOUND_ACTIVE',
+      pairing_code = NULL,
+      device_token_hash = $3,
+      status = 'online',
+      updated_at = CURRENT_TIMESTAMP
+    WHERE id = $1
+      AND binding_status = 'PENDING_CONFIRMATION'
+      AND pairing_code = $2
+      AND pairing_requested_at >= NOW() - INTERVAL '60 seconds'
+    RETURNING id, name, address, total_compartments, status, binding_status, operator_id, payment_account_id, epayment_enabled, created_at, updated_at;
+  `;
+  const res = await query(sql, [normStationId, cleanPairingCode, deviceTokenHash]);
+
+  if (!res.rows || res.rows.length === 0) {
+    const existingRes = await query(
+      'SELECT id, binding_status, pairing_requested_at FROM locker_stations WHERE id = $1 LIMIT 1;',
+      [normStationId]
+    );
+    if (!existingRes.rows || existingRes.rows.length === 0) {
+      const err = new Error(`Station ${normStationId} was not found for pairing confirmation.`);
+      err.statusCode = 409;
+      throw err;
+    }
+    const existing = existingRes.rows[0];
+    if (existing.binding_status !== 'PENDING_CONFIRMATION') {
+      const err = new Error('Station is not awaiting pairing confirmation.');
+      err.statusCode = 409;
+      throw err;
+    }
+    const requestedAtMs = existing.pairing_requested_at
+      ? new Date(existing.pairing_requested_at).getTime()
+      : 0;
+    if (!requestedAtMs || Date.now() - requestedAtMs > 60000) {
+      const err = new Error('Pairing request has expired. Please initiate a new pairing request.');
+      err.statusCode = 409;
+      throw err;
+    }
+    const err = new Error('Invalid pairing confirmation code.');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const boundStation = res.rows[0];
+
+  // Ensure compartments exist for the newly bound station according to its configured capacity
+  const totalComps = boundStation.total_compartments
+    ? Number(boundStation.total_compartments)
+    : 16;
+
+  for (let i = 1; i <= totalComps; i++) {
+    const boxNum = i < 10 ? `0${i}` : `${i}`;
+    let size = 'medium';
+    if (i <= 4) size = 'small';
+    else if (i > 12) size = 'large';
+
+    const compSql = `
+      INSERT INTO locker_compartments (station_id, box_number, size, status, updated_at)
+      VALUES ($1, $2, $3, 'available', CURRENT_TIMESTAMP)
+      ON CONFLICT (station_id, box_number) DO NOTHING;
+    `;
+    await query(compSql, [normStationId, boxNum, size]);
+  }
+
+  await recordSystemLog({
+    category: 'system',
+    sourceId: normStationId,
+    tag: 'Machine Bound',
+    severity: 'info',
+    message: `[${normStationId}] Locker station pairing confirmed and activated online.`,
+    details: { stationId: normStationId, operatorId: boundStation.operator_id || null },
+  });
+
   return {
-    id: normStationId,
-    binding_status: 'BOUND_ACTIVE',
-    status: 'online',
+    ...boundStation,
+    deviceToken: rawDeviceToken,
   };
 }
 
@@ -567,8 +609,10 @@ export async function unbindLockerStation(stationId, operatorId) {
     throw err;
   }
 
-  // Mark station as UNBOUND and detach operator_id & payment link while preserving permanent Locker ID & online status
-  // so it can be reassigned immediately from Super Admin without inheriting the prior operator's V5Pay account.
+  await ensureAdminTables();
+
+  // Mark station as UNBOUND, revoke its per-station device token, and detach operator_id & payment link
+  // while preserving permanent Locker ID & online status so it can be reassigned cleanly.
   const updateRes = await query(
     `UPDATE locker_stations
      SET
@@ -578,9 +622,10 @@ export async function unbindLockerStation(stationId, operatorId) {
        epayment_enabled = FALSE,
        pairing_code = NULL,
        pairing_requested_at = NULL,
+       device_token_hash = NULL,
        updated_at = CURRENT_TIMESTAMP
      WHERE id = $1
-     RETURNING *;`,
+     RETURNING id, name, address, total_compartments, status, binding_status, operator_id, payment_account_id, epayment_enabled, created_at, updated_at;`,
     [normStationId]
   );
 
@@ -682,7 +727,7 @@ export async function assertOperatorOwnsStation(stationId, operatorId) {
     throw err;
   }
   const station = res.rows[0];
-  if (Number(station.operator_id) !== Number(operatorId)) {
+  if (!station.operator_id || Number(station.operator_id) !== Number(operatorId)) {
     const err = new Error('Forbidden: You do not own this locker station.');
     err.statusCode = 403;
     throw err;

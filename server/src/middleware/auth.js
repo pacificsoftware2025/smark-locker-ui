@@ -28,6 +28,9 @@ function safeEqual(a, b) {
  * Signs an HS256 JWT token using Node's built-in crypto module.
  */
 export function signJwt(payload, expiresInSeconds = 7 * 24 * 60 * 60) {
+  if (!ENV.jwtSecret) {
+    throw new Error('JWT_SECRET is not configured. Cannot sign session token.');
+  }
   const now = Math.floor(Date.now() / 1000);
   const header = base64UrlEncode(JSON.stringify({ alg: 'HS256', typ: 'JWT' }));
   const body = base64UrlEncode(
@@ -53,7 +56,7 @@ export function signJwt(payload, expiresInSeconds = 7 * 24 * 60 * 60) {
  */
 export function verifyJwt(token) {
   try {
-    if (!token || typeof token !== 'string') return null;
+    if (!ENV.jwtSecret || !token || typeof token !== 'string') return null;
     const parts = token.split('.');
     if (parts.length !== 3) return null;
 
@@ -91,8 +94,9 @@ export function extractBearerToken(req) {
 
 /**
  * Verifies in PostgreSQL that the authenticated JWT account still exists and is 'active'.
+ * Exported so route handlers with optional JWT auth (like GET /api/orders/:id) can enforce live status checks.
  */
-async function verifyActiveAccountStatus(payload) {
+export async function verifyActiveAccountStatus(payload) {
   let tableSql = '';
   if (payload.role === 'operator') {
     tableSql = 'SELECT status, valid_until FROM operators WHERE id = $1 LIMIT 1';
@@ -151,33 +155,56 @@ async function verifyActiveAccountStatus(payload) {
   }
 
   let operatorId = null;
-  if (payload.role === 'rider' && row.operator_id !== null && row.operator_id !== undefined) {
+  if (payload.role === 'rider') {
+    // Fail closed: every rider must belong to an active operator account.
+    if (row.operator_id === null || row.operator_id === undefined) {
+      return {
+        ok: false,
+        statusCode: 403,
+        message: 'Forbidden: Rider account is not assigned to an operator.',
+      };
+    }
+
     operatorId = Number(row.operator_id);
+    if (!Number.isInteger(operatorId) || operatorId <= 0) {
+      return {
+        ok: false,
+        statusCode: 403,
+        message: 'Forbidden: Rider account has an invalid operator assignment.',
+      };
+    }
+
     const parentOpRes = await query(
       'SELECT status, valid_until FROM operators WHERE id = $1 LIMIT 1',
       [operatorId]
     );
-    if (parentOpRes.rows.length > 0) {
-      const parentOp = parentOpRes.rows[0];
-      if (
-        parentOp.status === 'active' &&
-        parentOp.valid_until &&
-        new Date(parentOp.valid_until).getTime() <= Date.now()
-      ) {
-        await syncExpiredOperators(operatorId);
-        return {
-          ok: false,
-          statusCode: 403,
-          message: 'Operator subscription has expired. Access denied.',
-        };
-      }
-      if (parentOp.status !== 'active') {
-        return {
-          ok: false,
-          statusCode: 403,
-          message: `Operator account is ${parentOp.status}. Access denied.`,
-        };
-      }
+    if (!parentOpRes.rows || parentOpRes.rows.length === 0) {
+      return {
+        ok: false,
+        statusCode: 403,
+        message: 'Forbidden: Assigned operator account not found.',
+      };
+    }
+
+    const parentOp = parentOpRes.rows[0];
+    if (
+      parentOp.status === 'active' &&
+      parentOp.valid_until &&
+      new Date(parentOp.valid_until).getTime() <= Date.now()
+    ) {
+      await syncExpiredOperators(operatorId);
+      return {
+        ok: false,
+        statusCode: 403,
+        message: 'Operator subscription has expired. Access denied.',
+      };
+    }
+    if (parentOp.status !== 'active') {
+      return {
+        ok: false,
+        statusCode: 403,
+        message: `Operator account is ${parentOp.status}. Access denied.`,
+      };
     }
   }
 
@@ -227,57 +254,264 @@ export function requireAuth(...allowedRoles) {
   };
 }
 
-/**
- * Middleware: Requires valid physical Kiosk device key (`x-kiosk-key`).
- */
-export function requireKioskAuth(req, res, next) {
-  const providedKey = req.get('x-kiosk-key') || '';
-  if (!providedKey || !safeEqual(providedKey, ENV.kioskApiKey)) {
-    return res.status(401).json({
-      success: false,
-      message: 'Unauthorized kiosk device request.',
+let stationDeviceTokenColumnPromise = null;
+
+async function ensureStationDeviceTokenColumn() {
+  if (!stationDeviceTokenColumnPromise) {
+    stationDeviceTokenColumnPromise = query(
+      'ALTER TABLE locker_stations ADD COLUMN IF NOT EXISTS device_token_hash VARCHAR(64);'
+    ).catch((err) => {
+      stationDeviceTokenColumnPromise = null;
+      throw err;
     });
   }
-  req.isKiosk = true;
-  next();
+  return stationDeviceTokenColumnPromise;
+}
+
+function extractTargetStationId(req, includeIdParam) {
+  if (req.params && req.params.stationId) {
+    return String(req.params.stationId).trim().toUpperCase();
+  }
+  if (includeIdParam && req.params && req.params.id) {
+    return String(req.params.id).trim().toUpperCase();
+  }
+  if (req.body && req.body.stationId) {
+    return String(req.body.stationId).trim().toUpperCase();
+  }
+  return null;
 }
 
 /**
- * Middleware: Accepts either a valid active Operator/Rider JWT OR a valid Kiosk key.
+ * Authenticates a bound kiosk station via its per-station `x-station-token` header.
+ * Works like Express session lookup: hashes the incoming secret with SHA-256,
+ * finds the matching BOUND_ACTIVE station row, and blocks cross-station requests (403).
  */
-export async function requireOperatorOrKiosk(req, res, next) {
-  const providedKey = req.get('x-kiosk-key') || '';
-  if (providedKey && safeEqual(providedKey, ENV.kioskApiKey)) {
-    req.isKiosk = true;
-    return next();
+async function authenticateStationToken(req, { includeIdParam = false } = {}) {
+  const stationToken = (req.get('x-station-token') || '').trim();
+  if (!stationToken) {
+    return null;
   }
 
-  const token = extractBearerToken(req);
-  const payload = verifyJwt(token);
-  if (!payload || !payload.id || !payload.role) {
-    return res.status(401).json({
-      success: false,
-      message: 'Unauthorized: Authentication required.',
-    });
+  await ensureStationDeviceTokenColumn();
+
+  const tokenHash = crypto.createHash('sha256').update(stationToken).digest('hex');
+  const result = await query(
+    `SELECT id, name, operator_id, binding_status, status
+     FROM locker_stations
+     WHERE device_token_hash = $1
+       AND binding_status = 'BOUND_ACTIVE'
+     LIMIT 1;`,
+    [tokenHash]
+  );
+
+  if (!result.rows || result.rows.length === 0) {
+    return {
+      ok: false,
+      statusCode: 401,
+      message: 'Unauthorized: Invalid or revoked station device token.',
+    };
   }
 
+  const station = result.rows[0];
+  const requestedStationId = extractTargetStationId(req, includeIdParam);
+  if (
+    requestedStationId &&
+    requestedStationId !== String(station.id || '').trim().toUpperCase()
+  ) {
+    return {
+      ok: false,
+      statusCode: 403,
+      message: 'Forbidden: Station token is not authorized for the target stationId.',
+    };
+  }
+
+  return { ok: true, station };
+}
+
+async function isStationAlreadyBound(stationId) {
+  if (!stationId) {
+    return false;
+  }
+  await ensureStationDeviceTokenColumn();
+  const res = await query(
+    `SELECT binding_status
+     FROM locker_stations
+     WHERE UPPER(id) = UPPER($1)
+     LIMIT 1;`,
+    [String(stationId).trim().toUpperCase()]
+  );
+  if (!res.rows || res.rows.length === 0) {
+    return false;
+  }
+  return res.rows[0].binding_status === 'BOUND_ACTIVE';
+}
+
+function hasValidStaticKioskKey(req) {
+  const providedKey = (req.get('x-kiosk-key') || '').trim();
+  return Boolean(ENV.kioskApiKey && providedKey && safeEqual(providedKey, ENV.kioskApiKey));
+}
+
+/**
+ * Middleware: Requires a bound station's per-station `x-station-token`.
+ * Rejects static `x-kiosk-key` on operational kiosk routes.
+ */
+export async function requireKioskAuth(req, res, next) {
   try {
-    const statusCheck = await verifyActiveAccountStatus(payload);
-    if (!statusCheck.ok) {
-      return res.status(statusCheck.statusCode).json({
+    const stationAuth = await authenticateStationToken(req, { includeIdParam: false });
+    if (!stationAuth) {
+      return res.status(401).json({
         success: false,
-        message: statusCheck.message,
+        message: 'Unauthorized kiosk device request. Station device token is required.',
+      });
+    }
+    if (!stationAuth.ok) {
+      return res.status(stationAuth.statusCode).json({
+        success: false,
+        message: stationAuth.message,
       });
     }
 
-    req.user = {
-      ...payload,
-      operatorId: statusCheck.operatorId,
-    };
+    req.station = stationAuth.station;
+    req.isKiosk = true;
     return next();
   } catch (err) {
     return next(err);
   }
+}
+
+/**
+ * Middleware: Allows `x-station-token` for bound kiosks, or static `x-kiosk-key`
+ * strictly for initial unbound registration/pairing (sync, pair-confirm, pair-decline, setup PIN).
+ */
+export async function requireKioskPairingAuth(req, res, next) {
+  try {
+    const stationAuth = await authenticateStationToken(req, { includeIdParam: false });
+    if (stationAuth) {
+      if (!stationAuth.ok) {
+        return res.status(stationAuth.statusCode).json({
+          success: false,
+          message: stationAuth.message,
+        });
+      }
+      req.station = stationAuth.station;
+      req.isKiosk = true;
+      return next();
+    }
+
+    if (!hasValidStaticKioskKey(req)) {
+      return res.status(401).json({
+        success: false,
+        message: 'Unauthorized kiosk device request.',
+      });
+    }
+
+    const targetStationId = extractTargetStationId(req, false);
+    if (targetStationId && (await isStationAlreadyBound(targetStationId))) {
+      return res.status(401).json({
+        success: false,
+        message: 'Unauthorized: Bound stations must authenticate with x-station-token.',
+      });
+    }
+
+    req.isKiosk = true;
+    return next();
+  } catch (err) {
+    return next(err);
+  }
+}
+
+function createOperatorOrKioskMiddleware({ allowUnboundPairingKey = false } = {}) {
+  return async function (req, res, next) {
+    try {
+      const stationAuth = await authenticateStationToken(req, { includeIdParam: true });
+      if (stationAuth) {
+        if (!stationAuth.ok) {
+          return res.status(stationAuth.statusCode).json({
+            success: false,
+            message: stationAuth.message,
+          });
+        }
+        req.station = stationAuth.station;
+        req.isKiosk = true;
+        return next();
+      }
+
+      if (allowUnboundPairingKey && hasValidStaticKioskKey(req)) {
+        const targetStationId = extractTargetStationId(req, true);
+        if (targetStationId && (await isStationAlreadyBound(targetStationId))) {
+          return res.status(401).json({
+            success: false,
+            message: 'Unauthorized: Bound stations must authenticate with x-station-token.',
+          });
+        }
+        req.isKiosk = true;
+        return next();
+      }
+
+      const token = extractBearerToken(req);
+      const payload = verifyJwt(token);
+      if (!payload || !payload.id || !payload.role) {
+        return res.status(401).json({
+          success: false,
+          message: 'Unauthorized: Authentication required.',
+        });
+      }
+
+      const statusCheck = await verifyActiveAccountStatus(payload);
+      if (!statusCheck.ok) {
+        return res.status(statusCheck.statusCode).json({
+          success: false,
+          message: statusCheck.message,
+        });
+      }
+
+      req.user = {
+        ...payload,
+        operatorId: statusCheck.operatorId,
+      };
+      return next();
+    } catch (err) {
+      return next(err);
+    }
+  };
+}
+
+/**
+ * Middleware: Accepts either a valid active Operator/Rider/Admin JWT OR a bound station `x-station-token`.
+ */
+export const requireOperatorOrKiosk = createOperatorOrKioskMiddleware({
+  allowUnboundPairingKey: false,
+});
+
+/**
+ * Middleware: Accepts active JWT, bound `x-station-token`, or `x-kiosk-key` while unbound during pairing.
+ */
+export const requireOperatorOrKioskPairing = createOperatorOrKioskMiddleware({
+  allowUnboundPairingKey: true,
+});
+
+/**
+ * Middleware: Protects initial Super Admin bootstrap behind a dedicated `SUPER_ADMIN_BOOTSTRAP_KEY`.
+ * Never shares the operator/rider `ADMIN_REGISTER_KEY`.
+ */
+export function requireSuperAdminBootstrapKey(req, res, next) {
+  const providedKey =
+    req.get('x-super-admin-bootstrap-key') ||
+    req.get('x-admin-register-key') ||
+    '';
+
+  if (
+    ENV.superAdminBootstrapKey &&
+    providedKey &&
+    safeEqual(providedKey, ENV.superAdminBootstrapKey)
+  ) {
+    return next();
+  }
+
+  return res.status(403).json({
+    success: false,
+    message: 'Super Admin registration requires a valid bootstrap key.',
+  });
 }
 
 /**

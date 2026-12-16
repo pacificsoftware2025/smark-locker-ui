@@ -25,9 +25,8 @@ router.delete('/:id/face-scan', requireKioskAuth, ordersController.handleDeleteO
 router.post('/:id/payment/init', requireKioskAuth, ordersController.handleInitOrderPayment);
 router.get('/:id/payment/status', requireKioskAuth, ordersController.handleGetOrderPaymentStatus);
 
-// DEPRECATED: removed from kiosk in Phase 5
-// Cashless payment confirmation (QRPH / GCash) on Kiosk to unlock compartment
-router.post('/:id/confirm-payment', requireKioskAuth, ordersController.handleConfirmPayment);
+// Removed deprecated payment bypass endpoint: always return 410 Gone
+router.post('/:id/confirm-payment', ordersController.handleConfirmPayment);
 
 // Financial analytics & KPIs for Operator Dashboard
 router.get('/analytics/payments', requireAuth('operator'), ordersController.handleGetPaymentAnalytics);

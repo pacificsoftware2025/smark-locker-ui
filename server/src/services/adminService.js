@@ -1007,8 +1007,8 @@ export async function updateKioskMasterPin({ pin, adminId, ipAddress }) {
 }
 
 /**
- * Verifies a 6-digit Kiosk Master Setup PIN against platform_settings (hashed)
- * or falls back to process.env.KIOSK_MASTER_PIN || '999999' when not yet configured in DB.
+ * Verifies a 6-digit Kiosk Master Setup PIN against platform_settings (hashed).
+ * Rejects verification clearly if no Master PIN has been configured in platform_settings yet.
  */
 export async function verifyKioskMasterPin(pin) {
   await ensureAdminTables();
@@ -1023,13 +1023,13 @@ export async function verifyKioskMasterPin(pin) {
     [MASTER_PIN_SETTING_KEY]
   );
 
-  if (res.rows.length > 0 && res.rows[0].value) {
-    return verifyPassword(cleanPin, res.rows[0].value);
+  if (res.rows.length === 0 || !res.rows[0].value) {
+    const err = new Error(
+      'Kiosk Master Setup PIN is not configured. A Super Admin must set it in Audit & Settings before use.'
+    );
+    err.statusCode = 403;
+    throw err;
   }
 
-  let fallbackPin = '999999';
-  if (process.env.KIOSK_MASTER_PIN && process.env.KIOSK_MASTER_PIN.trim() !== '') {
-    fallbackPin = process.env.KIOSK_MASTER_PIN.trim();
-  }
-  return cleanPin === fallbackPin;
+  return verifyPassword(cleanPin, res.rows[0].value);
 }

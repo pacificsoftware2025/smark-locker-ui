@@ -19,7 +19,7 @@ import {
   handleGetMasterPinStatus,
   handleUpdateMasterPin,
 } from '../controllers/admin.controller.js';
-import { requireAuth, requireOperatorRegisterKey } from '../middleware/auth.js';
+import { requireAuth, requireSuperAdminBootstrapKey } from '../middleware/auth.js';
 
 // ==============================================================================
 // SUPER ADMIN ROUTES: /api/admin
@@ -27,7 +27,7 @@ import { requireAuth, requireOperatorRegisterKey } from '../middleware/auth.js';
 const router = Router();
 
 // Super Admin Authentication
-router.post('/register', requireOperatorRegisterKey, handleAdminRegister);
+router.post('/register', requireSuperAdminBootstrapKey, handleAdminRegister);
 router.post('/login', handleAdminLogin);
 router.get('/me', requireAuth('super_admin'), handleAdminGetMe);
 

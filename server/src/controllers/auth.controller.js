@@ -159,6 +159,13 @@ export async function handleRegisterRider(req, res, next) {
       ownerOperatorId = Number(req.body.operatorId);
     }
 
+    if (!Number.isInteger(ownerOperatorId) || ownerOperatorId <= 0) {
+      return res.status(400).json({
+        success: false,
+        message: 'A valid operatorId is required to register a rider.',
+      });
+    }
+
     const result = await authService.registerRider({
       name,
       email,

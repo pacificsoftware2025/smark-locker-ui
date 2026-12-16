@@ -344,14 +344,19 @@ export async function ensureRidersTable() {
       password_hash VARCHAR(255) NOT NULL,
       vehicle_plate VARCHAR(100) DEFAULT 'Assigned Fleet Van',
       assigned_route VARCHAR(150) DEFAULT 'Metro Central Route',
-      operator_id INT REFERENCES operators(id) ON DELETE SET NULL,
+      operator_id INT NOT NULL REFERENCES operators(id) ON DELETE CASCADE,
       status VARCHAR(20) NOT NULL DEFAULT 'active',
       last_login_at TIMESTAMP WITH TIME ZONE,
       created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
       updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
     );
   `);
-  await query(`ALTER TABLE riders ADD COLUMN IF NOT EXISTS operator_id INT REFERENCES operators(id) ON DELETE SET NULL;`);
+  await query(`ALTER TABLE riders ADD COLUMN IF NOT EXISTS operator_id INT REFERENCES operators(id) ON DELETE CASCADE;`);
+  try {
+    await query(`ALTER TABLE riders ALTER COLUMN operator_id SET NOT NULL;`);
+  } catch (err) {
+    console.warn('[authService] Could not enforce NOT NULL on riders.operator_id (legacy null rows exist):', err.message);
+  }
   await query(`CREATE INDEX IF NOT EXISTS idx_riders_email ON riders(email);`);
   await query(`CREATE INDEX IF NOT EXISTS idx_riders_operator ON riders(operator_id);`);
   ridersTableEnsured = true;
@@ -390,6 +395,19 @@ export async function registerRider({ name, email, phone, password, vehiclePlate
     if (Number.isInteger(parsedOpId) && parsedOpId > 0) {
       validOperatorId = parsedOpId;
     }
+  }
+
+  if (!validOperatorId) {
+    const error = new Error('A valid operatorId is required to register a rider account.');
+    error.statusCode = 400;
+    throw error;
+  }
+
+  const operatorCheck = await query('SELECT id FROM operators WHERE id = $1 LIMIT 1', [validOperatorId]);
+  if (!operatorCheck.rows || operatorCheck.rows.length === 0) {
+    const error = new Error(`Assigned operator #${validOperatorId} was not found.`);
+    error.statusCode = 404;
+    throw error;
   }
 
   // 1. Check duplicate email
@@ -464,31 +482,39 @@ export async function authenticateRider(email, password) {
     throw error;
   }
 
-  // 2B. Block rider login if parent operator is suspended or expired
-  if (rider.operator_id) {
-    await ensureOperatorsSchemaClean();
-    const opCheck = await query(
-      'SELECT id, status, valid_until FROM operators WHERE id = $1 LIMIT 1',
-      [Number(rider.operator_id)]
-    );
-    if (opCheck.rows.length > 0) {
-      const parentOp = opCheck.rows[0];
-      if (
-        parentOp.status === 'active' &&
-        parentOp.valid_until &&
-        new Date(parentOp.valid_until).getTime() <= Date.now()
-      ) {
-        await syncExpiredOperators(parentOp.id);
-        const error = new Error('Operator subscription has expired. Please contact system administrator.');
-        error.statusCode = 403;
-        throw error;
-      }
-      if (parentOp.status !== 'active') {
-        const error = new Error(`Operator account is ${parentOp.status}. Please contact system administrator.`);
-        error.statusCode = 403;
-        throw error;
-      }
-    }
+  // 2B. Fail closed if rider is unassigned, or if parent operator is suspended or expired
+  if (!rider.operator_id) {
+    const error = new Error('Rider account is not assigned to an operator. Access denied.');
+    error.statusCode = 403;
+    throw error;
+  }
+
+  await ensureOperatorsSchemaClean();
+  const opCheck = await query(
+    'SELECT id, status, valid_until FROM operators WHERE id = $1 LIMIT 1',
+    [Number(rider.operator_id)]
+  );
+  if (opCheck.rows.length === 0) {
+    const error = new Error('Assigned operator account was not found. Access denied.');
+    error.statusCode = 403;
+    throw error;
+  }
+
+  const parentOp = opCheck.rows[0];
+  if (
+    parentOp.status === 'active' &&
+    parentOp.valid_until &&
+    new Date(parentOp.valid_until).getTime() <= Date.now()
+  ) {
+    await syncExpiredOperators(parentOp.id);
+    const error = new Error('Operator subscription has expired. Please contact system administrator.');
+    error.statusCode = 403;
+    throw error;
+  }
+  if (parentOp.status !== 'active') {
+    const error = new Error(`Operator account is ${parentOp.status}. Please contact system administrator.`);
+    error.statusCode = 403;
+    throw error;
   }
 
   // 3. Verify password

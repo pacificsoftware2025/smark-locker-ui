@@ -777,11 +777,38 @@ export async function getOperatorAnalyticsOverview(operatorId, options = {}) {
 
 // Ownership check: verifies that the given operator owns the station for this order
 export async function assertOperatorOwnsOrder(orderId, operatorId) {
-  const res = await query(
+  let cleanOrderId = '';
+  if (orderId) {
+    cleanOrderId = String(orderId).trim();
+  }
+  const orderRes = await query(
     `SELECT o.id, o.station_id, COALESCE(o.operator_id, s.operator_id) AS operator_id
      FROM orders o
      LEFT JOIN locker_stations s ON UPPER(s.id) = UPPER(o.station_id)
      WHERE o.id = $1
+     LIMIT 1;`,
+    [cleanOrderId]
+  );
+  if (!orderRes.rows || orderRes.rows.length === 0) {
+    const err = new Error('Order not found.');
+    err.statusCode = 404;
+    throw err;
+  }
+  const row = orderRes.rows[0];
+  if (!row.operator_id || Number(row.operator_id) !== Number(operatorId)) {
+    const err = new Error('Forbidden: You do not have access to this order.');
+    err.statusCode = 403;
+    throw err;
+  }
+  return row;
+}
+
+// Ownership check: verifies that a bound kiosk station owns the target order
+export async function assertStationOwnsOrder(orderId, stationId) {
+  const res = await query(
+    `SELECT id, station_id
+     FROM orders
+     WHERE id = $1
      LIMIT 1;`,
     [orderId]
   );
@@ -791,8 +818,8 @@ export async function assertOperatorOwnsOrder(orderId, operatorId) {
     throw err;
   }
   const row = res.rows[0];
-  if (Number(row.operator_id) !== Number(operatorId)) {
-    const err = new Error('Forbidden: You do not have access to this order.');
+  if (String(row.station_id || '').trim().toUpperCase() !== String(stationId || '').trim().toUpperCase()) {
+    const err = new Error('Forbidden: This station does not own the requested order.');
     err.statusCode = 403;
     throw err;
   }

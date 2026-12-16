@@ -3,7 +3,9 @@ import * as stationsController from '../controllers/stations.controller.js';
 import {
   requireAuth,
   requireKioskAuth,
+  requireKioskPairingAuth,
   requireOperatorOrKiosk,
+  requireOperatorOrKioskPairing,
 } from '../middleware/auth.js';
 
 const router = Router();
@@ -13,13 +15,13 @@ router.get('/', requireAuth('operator', 'rider'), stationsController.handleGetAl
 
 // Pairing & binding lifecycle routes (provisioned by Super Admin; confirmed/polled by physical kiosk)
 router.post('/pair-request', requireAuth('super_admin'), stationsController.handlePairRequest);
-router.get('/:stationId/pairing-status', requireOperatorOrKiosk, stationsController.handleGetPairingStatus);
-router.post('/pair-confirm', requireKioskAuth, stationsController.handlePairConfirm);
-router.post('/pair-decline', requireKioskAuth, stationsController.handlePairDecline);
+router.get('/:stationId/pairing-status', requireOperatorOrKioskPairing, stationsController.handleGetPairingStatus);
+router.post('/pair-confirm', requireKioskPairingAuth, stationsController.handlePairConfirm);
+router.post('/pair-decline', requireKioskPairingAuth, stationsController.handlePairDecline);
 router.post('/:stationId/unbind', requireAuth('super_admin'), stationsController.handleUnbindStation);
 
 // Save and synchronize locker station settings and door sizes to database
-router.post('/sync', requireKioskAuth, stationsController.handleSyncSettings);
+router.post('/sync', requireKioskPairingAuth, stationsController.handleSyncSettings);
 
 // Live compartment availability for kiosk display
 router.get('/:id/availability', requireOperatorOrKiosk, stationsController.handleGetAvailability);
@@ -42,6 +44,6 @@ router.post('/:stationId/remote-open', requireAuth('operator', 'rider'), station
 router.get('/:stationId/remote-commands', requireKioskAuth, stationsController.handlePollRemoteCommands);
 
 // Kiosk technician Master Setup PIN verification
-router.post('/verify-master-pin', requireKioskAuth, stationsController.handleVerifyMasterPin);
+router.post('/verify-master-pin', requireKioskPairingAuth, stationsController.handleVerifyMasterPin);
 
 export default router;

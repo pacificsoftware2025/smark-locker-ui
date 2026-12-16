@@ -8,11 +8,23 @@ import { ENV } from '../config/env.js';
 // ==============================================================================
 
 function getEncryptionKey() {
-  let rawSecret = process.env.CREDENTIALS_ENCRYPTION_KEY;
-  if (!rawSecret || rawSecret.trim() === '') {
-    rawSecret = ENV.jwtSecret;
+  // Always prefer CREDENTIALS_ENCRYPTION_KEY; in production it is mandatory (enforced in env.js).
+  const rawSecret = (
+    ENV.credentialsEncryptionKey ||
+    process.env.CREDENTIALS_ENCRYPTION_KEY ||
+    ''
+  ).trim();
+
+  if (ENV.nodeEnv === 'production' && !rawSecret) {
+    throw new Error('CREDENTIALS_ENCRYPTION_KEY must be configured in production.');
   }
-  return crypto.createHash('sha256').update(String(rawSecret)).digest();
+
+  const effectiveSecret = rawSecret || ENV.jwtSecret;
+  if (!effectiveSecret) {
+    throw new Error('CREDENTIALS_ENCRYPTION_KEY or JWT_SECRET must be configured.');
+  }
+
+  return crypto.createHash('sha256').update(String(effectiveSecret)).digest();
 }
 
 /**

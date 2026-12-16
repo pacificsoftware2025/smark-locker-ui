@@ -174,9 +174,17 @@ async function createAdminTablesInternal() {
     ALTER TABLE locker_stations
       ADD COLUMN IF NOT EXISTS epayment_enabled BOOLEAN NOT NULL DEFAULT FALSE;
   `);
+  await query(`
+    ALTER TABLE locker_stations
+      ADD COLUMN IF NOT EXISTS device_token_hash VARCHAR(64);
+  `);
   await query(
     `CREATE INDEX IF NOT EXISTS idx_locker_stations_payment_account
      ON locker_stations(payment_account_id);`
+  );
+  await query(
+    `CREATE INDEX IF NOT EXISTS idx_locker_stations_device_token
+     ON locker_stations(device_token_hash);`
   );
 
   await query(`
@@ -280,10 +288,19 @@ export function generateAdminSessionToken(adminId) {
 }
 
 /**
- * Registers a new Super Admin account (protected by x-admin-register-key at route level).
+ * Registers the initial Super Admin account (protected by SUPER_ADMIN_BOOTSTRAP_KEY).
+ * Permanently locks itself with 403 Forbidden once at least one Super Admin exists.
  */
 export async function registerSuperAdmin({ name, email, password }) {
   await ensureAdminTables();
+
+  const countRes = await query('SELECT COUNT(*) FROM super_admins');
+  const existingCount = Number((countRes.rows && countRes.rows[0] && countRes.rows[0].count) || 0);
+  if (existingCount > 0) {
+    const error = new Error('Forbidden: Super Admin registration is locked once an administrator exists.');
+    error.statusCode = 403;
+    throw error;
+  }
 
   const normalizedEmail = email.trim().toLowerCase();
   const cleanName = name.trim();

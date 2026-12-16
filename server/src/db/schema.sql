@@ -56,6 +56,7 @@ CREATE TABLE IF NOT EXISTS locker_stations (
   binding_status VARCHAR(30) DEFAULT 'UNBOUND', -- 'UNBOUND', 'PENDING_CONFIRMATION', 'BOUND_ACTIVE', 'UNREGISTERED'
   pairing_code VARCHAR(10),                      -- 6-digit verification key
   pairing_requested_at TIMESTAMP WITH TIME ZONE,
+  device_token_hash VARCHAR(64),                 -- SHA-256 hash of per-station device token issued on pair-confirm
   operator_id INT REFERENCES operators(id) ON DELETE SET NULL,
   payment_account_id INT REFERENCES operator_payment_accounts(id) ON DELETE SET NULL,
   epayment_enabled BOOLEAN NOT NULL DEFAULT FALSE,
@@ -67,11 +68,13 @@ CREATE TABLE IF NOT EXISTS locker_stations (
 ALTER TABLE locker_stations ADD COLUMN IF NOT EXISTS binding_status VARCHAR(30) DEFAULT 'UNBOUND';
 ALTER TABLE locker_stations ADD COLUMN IF NOT EXISTS pairing_code VARCHAR(10);
 ALTER TABLE locker_stations ADD COLUMN IF NOT EXISTS pairing_requested_at TIMESTAMP WITH TIME ZONE;
+ALTER TABLE locker_stations ADD COLUMN IF NOT EXISTS device_token_hash VARCHAR(64);
 ALTER TABLE locker_stations ADD COLUMN IF NOT EXISTS operator_id INT REFERENCES operators(id) ON DELETE SET NULL;
 ALTER TABLE locker_stations ADD COLUMN IF NOT EXISTS payment_account_id INT REFERENCES operator_payment_accounts(id) ON DELETE SET NULL;
 ALTER TABLE locker_stations ADD COLUMN IF NOT EXISTS epayment_enabled BOOLEAN NOT NULL DEFAULT FALSE;
 CREATE INDEX IF NOT EXISTS idx_locker_stations_operator ON locker_stations(operator_id);
 CREATE INDEX IF NOT EXISTS idx_locker_stations_payment_account ON locker_stations(payment_account_id);
+CREATE INDEX IF NOT EXISTS idx_locker_stations_device_token ON locker_stations(device_token_hash);
 
 -- 3. Locker Compartments (Physical Solenoid Door Slots)
 CREATE TABLE IF NOT EXISTS locker_compartments (
@@ -205,14 +208,20 @@ CREATE TABLE IF NOT EXISTS riders (
   password_hash VARCHAR(255) NOT NULL,
   vehicle_plate VARCHAR(100) DEFAULT 'Assigned Fleet Van',
   assigned_route VARCHAR(150) DEFAULT 'Metro Central Route',
-  operator_id INT REFERENCES operators(id) ON DELETE SET NULL,
+  operator_id INT NOT NULL REFERENCES operators(id) ON DELETE CASCADE,
   status VARCHAR(20) NOT NULL DEFAULT 'active',
   last_login_at TIMESTAMP WITH TIME ZONE,
   created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
   updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );
 
-ALTER TABLE riders ADD COLUMN IF NOT EXISTS operator_id INT REFERENCES operators(id) ON DELETE SET NULL;
+ALTER TABLE riders ADD COLUMN IF NOT EXISTS operator_id INT REFERENCES operators(id) ON DELETE CASCADE;
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM riders WHERE operator_id IS NULL) THEN
+    ALTER TABLE riders ALTER COLUMN operator_id SET NOT NULL;
+  END IF;
+END $$;
 CREATE INDEX IF NOT EXISTS idx_riders_email ON riders(email);
 CREATE INDEX IF NOT EXISTS idx_riders_operator ON riders(operator_id);
 

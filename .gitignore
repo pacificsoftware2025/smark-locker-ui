@@ -19,8 +19,13 @@ android/.cxx/
 android/local.properties
 android/app/*.keystore
 android/app/*.jks
+android/app/src/main/assets/index.android.bundle
 *.apk
 *.aab
+
+# Database dumps & backups
+*.dump
+*.bak
 
 # Metro Bundler Cache
 .metro/

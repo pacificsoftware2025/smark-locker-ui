@@ -36,7 +36,17 @@ INSERT INTO operators (name, email, phone, password_hash, status)
 VALUES ('Elena Rostova', 'elena@smartlocker.ph', '+639195553322', 'operator123', 'active')
 ON CONFLICT (email) DO NOTHING;
 
--- Insert Default Rider: Marco Valdes
-INSERT INTO riders (name, email, phone, password_hash, vehicle_plate, assigned_route, status)
-VALUES ('Marco Valdes', 'marco@smartlocker.ph', '+639185557788', 'rider123', 'Van #04 (Route Metro)', 'Metro Central Route', 'active')
+-- Insert Default Rider: Marco Valdes (assigned to Default Operator Elena Rostova)
+INSERT INTO riders (name, email, phone, password_hash, vehicle_plate, assigned_route, operator_id, status)
+SELECT
+  'Marco Valdes',
+  'marco@smartlocker.ph',
+  '+639185557788',
+  'rider123',
+  'Van #04 (Route Metro)',
+  'Metro Central Route',
+  o.id,
+  'active'
+FROM operators o
+WHERE o.email = 'elena@smartlocker.ph'
 ON CONFLICT (email) DO NOTHING;

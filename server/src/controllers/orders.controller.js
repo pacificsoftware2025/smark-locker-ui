@@ -1,14 +1,23 @@
 import crypto from 'crypto';
 import * as orderService from '../services/orderService.js';
 import * as lockerService from '../services/lockerService.js';
-import * as authService from '../services/authService.js';
 import { isOperatorSmsGatewayActive } from '../services/smsService.js';
 import {
   initV5PayDirectQrForOrder,
   getOrderPaymentStatus,
   getActiveStationV5PayAccount,
 } from '../services/paymentGatewayService.js';
-import { extractBearerToken, verifyJwt } from '../middleware/auth.js';
+import {
+  extractBearerToken,
+  verifyJwt,
+  verifyActiveAccountStatus,
+} from '../middleware/auth.js';
+
+async function assertBoundStationOwnsOrder(req, orderId) {
+  if (req.station && req.station.id) {
+    await orderService.assertStationOwnsOrder(orderId, req.station.id);
+  }
+}
 
 export function isValidTrackingToken(storedToken, providedToken) {
   if (typeof storedToken !== 'string' || typeof providedToken !== 'string') {
@@ -169,12 +178,16 @@ export async function handleVerifyPickupFace(req, res, next) {
 export async function handleDeleteOrderFaceScan(req, res, next) {
   try {
     const { id } = req.params;
+    await assertBoundStationOwnsOrder(req, id);
     const result = await orderService.deleteOrderFaceScan(id);
     return res.status(200).json({
       success: true,
       deleted: result.deleted,
     });
   } catch (err) {
+    if (err.statusCode) {
+      return res.status(err.statusCode).json({ success: false, message: err.message });
+    }
     next(err);
   }
 }
@@ -183,6 +196,7 @@ export async function handleDeleteOrderFaceScan(req, res, next) {
 export async function handleInitOrderPayment(req, res, next) {
   try {
     const { id } = req.params;
+    await assertBoundStationOwnsOrder(req, id);
     const forceRefresh = Boolean(req.body && req.body.forceRefresh);
     const data = await initV5PayDirectQrForOrder(id, { forceRefresh });
 
@@ -202,6 +216,7 @@ export async function handleInitOrderPayment(req, res, next) {
 export async function handleGetOrderPaymentStatus(req, res, next) {
   try {
     const { id } = req.params;
+    await assertBoundStationOwnsOrder(req, id);
     const data = await getOrderPaymentStatus(id);
 
     return res.status(200).json({
@@ -216,26 +231,13 @@ export async function handleGetOrderPaymentStatus(req, res, next) {
   }
 }
 
-// DEPRECATED: removed from kiosk in Phase 5
+// Removed deprecated payment bypass endpoint: always responds 410 Gone.
 // POST /api/orders/:id/confirm-payment
-export async function handleConfirmPayment(req, res, next) {
-  try {
-    const { id } = req.params;
-    const { paymentMethod, reference } = req.body;
-    const order = await orderService.confirmOrderPayment(id, paymentMethod, reference);
-
-    return res.status(200).json({
-      success: true,
-      message: 'Payment confirmed successfully. Locker unlocked.',
-      data: {
-        orderId: order.id,
-        assignedBox: order.pickup_box_number || order.compartment_number,
-        isPaid: true,
-      },
-    });
-  } catch (err) {
-    next(err);
-  }
+export async function handleConfirmPayment(req, res) {
+  return res.status(410).json({
+    success: false,
+    message: 'This deprecated payment confirmation endpoint has been removed. Use V5Pay QRPH verification.',
+  });
 }
 
 // GET /api/orders/analytics/payments (KPIs & Financial charts for Operator Dashboard)
@@ -291,69 +293,88 @@ export async function handleGetOrder(req, res, next) {
     const token = extractBearerToken(req);
     const authUser = verifyJwt(token);
 
-    if (!authUser) {
-      // Public QR order tracking view: strictly gate claim_pin and online prepay behind tracking_token
-      const providedToken = String((req.query && req.query.t) || '').trim();
-      const tokenValid = isValidTrackingToken(order.tracking_token, providedToken);
-      const gwState = await getActiveStationV5PayAccount(order.station_id);
-      const epaymentReady = Boolean(gwState && gwState.epaymentEnabled && gwState.account);
-      const prepayStatuses = ['in_wash', 'ready_for_delivery', 'ready_for_pickup'];
-      const canPrepay = Boolean(
-        tokenValid &&
-          !order.is_paid &&
-          Number(order.amount) > 0 &&
-          epaymentReady &&
-          prepayStatuses.includes(String(order.status || '').toLowerCase())
-      );
-      const revealedClaimPin =
-        tokenValid && Boolean(order.is_paid) && order.status === 'ready_for_pickup'
-          ? order.claim_pin || null
-          : null;
+    if (authUser) {
+      // Check live account status in PostgreSQL before trusting any operator/rider/admin JWT
+      // (so suspended or subscription-expired accounts are blocked immediately).
+      const statusCheck = await verifyActiveAccountStatus(authUser);
+      if (!statusCheck.ok) {
+        return res.status(statusCheck.statusCode).json({
+          success: false,
+          message: statusCheck.message,
+        });
+      }
+      authUser.operatorId = statusCheck.operatorId;
 
-      const publicOrder = {
-        id: order.id,
-        station_id: order.station_id,
-        station_name: order.station_name,
-        customer_name: order.customer_name,
-        compartment_number: order.compartment_number,
-        dropoff_box_number: order.dropoff_box_number,
-        pickup_box_number: order.pickup_box_number,
-        status: order.status,
-        service_tier: order.service_tier,
-        service_size: order.service_size,
-        temperature: order.temperature,
-        special_instructions: order.special_instructions,
-        weight_kg: order.weight_kg,
-        amount: order.amount,
-        is_paid: order.is_paid,
-        epayment_enabled: epaymentReady,
-        can_prepay: canPrepay,
-        has_face_scan: Boolean(order.has_face_scan),
-        has_valid_token: tokenValid,
-        claim_pin: revealedClaimPin,
-        selected_addons: order.selected_addons || [],
-        created_at: order.created_at,
-        updated_at: order.updated_at,
-      };
+      if (authUser.role === 'operator') {
+        await orderService.assertOperatorOwnsOrder(id, authUser.id);
+      } else if (authUser.role === 'rider') {
+        if (!authUser.operatorId) {
+          return res.status(403).json({
+            success: false,
+            message: 'Forbidden: Rider is not assigned to an operator.',
+          });
+        }
+        await orderService.assertOperatorOwnsOrder(id, authUser.operatorId);
+      } else if (authUser.role !== 'super_admin') {
+        return res.status(403).json({
+          success: false,
+          message: 'Forbidden: Insufficient permissions for this order.',
+        });
+      }
+
+      const { tracking_token, ...safeOrder } = order;
       return res.status(200).json({
         success: true,
-        data: publicOrder,
+        data: safeOrder,
       });
     }
 
-    if (authUser.role === 'operator') {
-      await orderService.assertOperatorOwnsOrder(id, authUser.id);
-    } else if (authUser.role === 'rider') {
-      const riderRecord = await authService.getRiderById(authUser.id);
-      if (riderRecord && riderRecord.operatorId) {
-        await orderService.assertOperatorOwnsOrder(id, riderRecord.operatorId);
-      }
-    }
+    // Public QR order tracking view: strictly gate claim_pin and online prepay behind tracking_token
+    const providedToken = String((req.query && req.query.t) || '').trim();
+    const tokenValid = isValidTrackingToken(order.tracking_token, providedToken);
+    const gwState = await getActiveStationV5PayAccount(order.station_id);
+    const epaymentReady = Boolean(gwState && gwState.epaymentEnabled && gwState.account);
+    const prepayStatuses = ['in_wash', 'ready_for_delivery', 'ready_for_pickup'];
+    const canPrepay = Boolean(
+      tokenValid &&
+        !order.is_paid &&
+        Number(order.amount) > 0 &&
+        epaymentReady &&
+        prepayStatuses.includes(String(order.status || '').toLowerCase())
+    );
+    const revealedClaimPin =
+      tokenValid && Boolean(order.is_paid) && order.status === 'ready_for_pickup'
+        ? order.claim_pin || null
+        : null;
 
-    const { tracking_token, ...safeOrder } = order;
+    const publicOrder = {
+      id: order.id,
+      station_id: order.station_id,
+      station_name: order.station_name,
+      customer_name: order.customer_name,
+      compartment_number: order.compartment_number,
+      dropoff_box_number: order.dropoff_box_number,
+      pickup_box_number: order.pickup_box_number,
+      status: order.status,
+      service_tier: order.service_tier,
+      service_size: order.service_size,
+      temperature: order.temperature,
+      special_instructions: order.special_instructions,
+      weight_kg: order.weight_kg,
+      amount: order.amount,
+      is_paid: order.is_paid,
+      epayment_enabled: epaymentReady,
+      can_prepay: canPrepay,
+      has_face_scan: Boolean(order.has_face_scan),
+      has_valid_token: tokenValid,
+      claim_pin: revealedClaimPin,
+      selected_addons: order.selected_addons || [],
+      created_at: order.created_at,
+      updated_at: order.updated_at,
+    };
     return res.status(200).json({
       success: true,
-      data: safeOrder,
+      data: publicOrder,
     });
   } catch (err) {
     if (err.statusCode) {
@@ -458,16 +479,23 @@ export async function handlePublicGetOrderPaymentStatus(req, res, next) {
 // GET /api/orders
 export async function handleListOrders(req, res, next) {
   try {
-    const { status, operatorId, operator_id } = req.query;
+    const { status } = req.query;
     let opId = null;
     if (req.user && req.user.role === 'operator') {
       opId = Number(req.user.id);
-    } else if (req.user && req.user.role === 'rider' && req.user.operatorId) {
+    } else if (req.user && req.user.role === 'rider') {
+      if (!req.user.operatorId) {
+        return res.status(403).json({
+          success: false,
+          message: 'Forbidden: Rider is not assigned to an operator.',
+        });
+      }
       opId = Number(req.user.operatorId);
-    } else if (operatorId) {
-      opId = operatorId;
-    } else if (operator_id) {
-      opId = operator_id;
+    } else {
+      return res.status(403).json({
+        success: false,
+        message: 'Forbidden: Operator scope is required.',
+      });
     }
     const isOperator = Boolean(req.user && req.user.role === 'operator');
     const orders = await orderService.listOrders(status, opId, {
@@ -498,9 +526,13 @@ export async function handleListOrders(req, res, next) {
 export async function handleDriverCollect(req, res, next) {
   try {
     const { id } = req.params;
-    if (req.user && req.user.role === 'rider' && req.user.operatorId) {
-      await orderService.assertOperatorOwnsOrder(id, req.user.operatorId);
+    if (!req.user || req.user.role !== 'rider' || !req.user.operatorId) {
+      return res.status(403).json({
+        success: false,
+        message: 'Forbidden: Rider must be assigned to an operator.',
+      });
     }
+    await orderService.assertOperatorOwnsOrder(id, req.user.operatorId);
     const order = await orderService.collectOrderByDriver(id);
 
     return res.status(200).json({
@@ -561,12 +593,22 @@ export async function handleMarkReadyForDelivery(req, res, next) {
 export async function handleDriverDeliver(req, res, next) {
   try {
     const { id } = req.params;
-    const { stationId, boxNumber } = req.body;
-    const targetStationId = stationId || 'CMH-01';
-    if (req.user && req.user.role === 'rider' && req.user.operatorId) {
-      await orderService.assertOperatorOwnsOrder(id, req.user.operatorId);
-      await lockerService.assertOperatorOwnsStation(targetStationId, req.user.operatorId);
+    const { stationId, boxNumber } = req.body || {};
+    if (!req.user || req.user.role !== 'rider' || !req.user.operatorId) {
+      return res.status(403).json({
+        success: false,
+        message: 'Forbidden: Rider must be assigned to an operator.',
+      });
     }
+    const targetStationId = typeof stationId === 'string' ? stationId.trim() : '';
+    if (!targetStationId) {
+      return res.status(400).json({
+        success: false,
+        message: 'stationId is required to deliver an order.',
+      });
+    }
+    await orderService.assertOperatorOwnsOrder(id, req.user.operatorId);
+    await lockerService.assertOperatorOwnsStation(targetStationId, req.user.operatorId);
     const order = await orderService.deliverCleanOrder(id, targetStationId, boxNumber);
 
     return res.status(200).json({
@@ -590,6 +632,7 @@ export async function handleDriverDeliver(req, res, next) {
 export async function handleHardwareFailedRollback(req, res, next) {
   try {
     const { id } = req.params;
+    await assertBoundStationOwnsOrder(req, id);
     const deactivateDoor = req.body && req.body.deactivateDoor !== undefined
       ? Boolean(req.body.deactivateDoor)
       : true;
