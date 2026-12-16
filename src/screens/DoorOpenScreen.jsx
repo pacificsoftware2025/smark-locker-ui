@@ -22,6 +22,7 @@ import grabNGoLogo from '../assets/images/grabngo_logo.png';
 export function DoorOpenScreen(props) {
   const assignedBox = String(props.assignedBox || '03').padStart(2, '0');
   const orderId = props.orderId || '';
+  const trackingToken = props.trackingToken || '';
   const flowType = props.flowType || 'dropoff';
   const onFinish = props.onFinish;
 
@@ -37,6 +38,9 @@ export function DoorOpenScreen(props) {
   let trackingUrl = ENV.smartLockerWebUrl;
   if (orderId) {
     trackingUrl = `${ENV.smartLockerWebUrl}/?track=${encodeURIComponent(orderId)}`;
+    if (trackingToken) {
+      trackingUrl = `${trackingUrl}&t=${encodeURIComponent(trackingToken)}`;
+    }
   }
 
   let heroTitle = 'Deposit Your Laundry';

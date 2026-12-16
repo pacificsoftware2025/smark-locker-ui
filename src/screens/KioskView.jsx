@@ -249,6 +249,7 @@ export function KioskView() {
     contactNumber: '',
     email: '',
     customerEmail: '',
+    trackingToken: '',
     assignedBox: '03',
     compartmentNumber: '03',
   });
@@ -423,6 +424,7 @@ export function KioskView() {
       contactNumber: '',
       email: '',
       customerEmail: '',
+      trackingToken: '',
       faceEmbedding: null,
       assignedBox: '03',
       compartmentNumber: '03',
@@ -597,6 +599,7 @@ export function KioskView() {
         return {
           ...prev,
           orderId: apiResponse?.orderId || 'ORD-NEW',
+          trackingToken: apiResponse?.trackingToken || '',
           assignedBox: assignedCompartment,
           compartmentNumber: assignedCompartment,
           flowType: 'dropoff',
@@ -747,6 +750,7 @@ export function KioskView() {
             stationId={stationId}
             assignedBox={sessionOrder.assignedBox}
             orderId={sessionOrder.orderId}
+            trackingToken={sessionOrder.trackingToken}
             customerName={sessionOrder.customerName}
             flowType={sessionOrder.flowType || 'dropoff'}
             onFinish={handleResetToHome}

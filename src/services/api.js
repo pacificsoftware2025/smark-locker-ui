@@ -40,10 +40,11 @@ export async function submitDropoffOrder(payload) {
 
     if (response.ok) {
       const result = await response.json();
-      console.log('[Kiosk API] Drop-off order saved to database:', result);
+      console.log('[Kiosk API] Drop-off order saved to database:', result?.data?.orderId);
       return {
         success: true,
         orderId: result.data?.orderId,
+        trackingToken: result.data?.trackingToken || '',
         compartmentNumber: result.data?.compartmentNumber || payload.compartmentNumber || '03',
         isOfflineMode: false,
       };
