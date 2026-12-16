@@ -4,7 +4,9 @@ import { allocateCompartment, markCompartmentOccupied, markCompartmentAvailable 
 import { sendSmsForOperator } from './smsService.js';
 import { recordStationPaymentLog } from './paymentGatewayService.js';
 import { cosineSimilarity } from './faceTestService.js';
-import { recordSystemLog } from './systemLogService.js';
+import { recordSystemLog, syncOfflineStations } from './systemLogService.js';
+import { ensureAdminTables } from './adminAuthService.js';
+import { syncExpiredOperators } from './authService.js';
 
 // In-memory fallback for local development when PostgreSQL is not yet connected
 const inMemoryOrders = [];
@@ -469,6 +471,291 @@ export async function getPaymentAnalytics(stationId, operatorId = null) {
     summary: summaryRes.rows[0] || { total_revenue: 0, total_transactions: 0, average_order_value: 0 },
     byMethod: methodsRes.rows,
     recentPayments: recentRes.rows,
+  };
+}
+
+/**
+ * Returns real-time 3-tier Analytics Overview strictly scoped to the logged-in operator
+ * (and optionally filtered to a single bound station owned by that operator).
+ */
+export async function getOperatorAnalyticsOverview(operatorId, options = {}) {
+  const opId = Number(operatorId);
+  if (!Number.isInteger(opId) || opId <= 0) {
+    const err = new Error('Valid operatorId is required.');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  await ensureAdminTables();
+  await syncExpiredOperators(opId);
+  await syncOfflineStations();
+
+  const rawDays = Number(options.days);
+  const days = rawDays === 30 ? 30 : 7;
+
+  let requestedMonth = null;
+  if (typeof options.month === 'string' && /^\d{4}-(0[1-9]|1[0-2])$/.test(options.month.trim())) {
+    requestedMonth = options.month.trim();
+  }
+
+  const rawStation = String(options.stationId || '').trim().toUpperCase();
+  let targetStationId = null;
+  if (rawStation && rawStation !== 'ALL') {
+    const ownerRes = await query(
+      `SELECT id, operator_id
+       FROM locker_stations
+       WHERE UPPER(id) = UPPER($1)
+       LIMIT 1;`,
+      [rawStation]
+    );
+    if (ownerRes.rows.length === 0) {
+      const err = new Error(`Station ${rawStation} not found.`);
+      err.statusCode = 404;
+      throw err;
+    }
+    if (Number(ownerRes.rows[0].operator_id) !== opId) {
+      const err = new Error('Forbidden: You can only view analytics for your own locker stations.');
+      err.statusCode = 403;
+      throw err;
+    }
+    targetStationId = ownerRes.rows[0].id;
+  }
+
+  const stFilterParams = targetStationId ? [opId, targetStationId] : [opId];
+  const stStationCond = targetStationId ? 'AND UPPER(id) = UPPER($2)' : '';
+  const lcStationCond = targetStationId ? 'AND UPPER(s.id) = UPPER($2)' : '';
+  const ordStationCond = targetStationId ? 'AND UPPER(o.station_id) = UPPER($2)' : '';
+  const payStationCond = targetStationId ? 'AND UPPER(p.station_id) = UPPER($2)' : '';
+
+  const monthOrderParams = targetStationId
+    ? [opId, targetStationId, requestedMonth]
+    : [opId, requestedMonth];
+  const monthOrderStationCond = targetStationId ? 'AND UPPER(o.station_id) = UPPER($2)' : '';
+  const monthOrderPlaceholder = targetStationId ? '$3' : '$2';
+
+  const monthPayParams = targetStationId
+    ? [opId, targetStationId, requestedMonth]
+    : [opId, requestedMonth];
+  const monthPayStationCond = targetStationId ? 'AND UPPER(p.station_id) = UPPER($2)' : '';
+  const monthPayPlaceholder = targetStationId ? '$3' : '$2';
+
+  const seriesParams = targetStationId ? [opId, targetStationId, days] : [opId, days];
+  const seriesOrdStationCond = targetStationId ? 'AND UPPER(o.station_id) = UPPER($2)' : '';
+  const seriesPayStationCond = targetStationId ? 'AND UPPER(p.station_id) = UPPER($2)' : '';
+  const seriesDaysPlaceholder = targetStationId ? '$3' : '$2';
+
+  const [
+    stationRes,
+    compRes,
+    todayOrderRes,
+    todayPayRes,
+    monthOrderRes,
+    monthPayRes,
+    availableMonthsRes,
+    dailySeriesRes,
+  ] = await Promise.all([
+    query(
+      `SELECT
+         COUNT(*)::INT AS total_stations,
+         COUNT(*) FILTER (WHERE status = 'online')::INT AS online_stations,
+         COUNT(*) FILTER (WHERE status = 'offline')::INT AS offline_stations,
+         COUNT(*) FILTER (WHERE status = 'maintenance')::INT AS maintenance_stations,
+         COUNT(*) FILTER (
+           WHERE status = 'maintenance'
+              OR EXISTS (
+                SELECT 1 FROM locker_compartments lc
+                WHERE UPPER(lc.station_id) = UPPER(locker_stations.id) AND lc.status = 'maintenance'
+              )
+         )::INT AS error_stations
+       FROM locker_stations
+       WHERE operator_id = $1
+         AND binding_status = 'BOUND_ACTIVE'
+         ${stStationCond};`,
+      stFilterParams
+    ),
+    query(
+      `SELECT
+         COUNT(*)::INT AS total_compartments,
+         COUNT(*) FILTER (WHERE lc.status = 'occupied')::INT AS occupied_compartments,
+         COUNT(*) FILTER (WHERE lc.status = 'available')::INT AS available_compartments,
+         COUNT(*) FILTER (WHERE lc.status = 'maintenance')::INT AS maintenance_compartments
+       FROM locker_compartments lc
+       INNER JOIN locker_stations s ON UPPER(s.id) = UPPER(lc.station_id)
+       WHERE s.operator_id = $1
+         AND s.binding_status = 'BOUND_ACTIVE'
+         ${lcStationCond};`,
+      stFilterParams
+    ),
+    query(
+      `SELECT
+         COUNT(*) FILTER (WHERE o.status != 'cancelled')::INT AS order_volume,
+         COUNT(*) FILTER (WHERE o.status = 'completed')::INT AS completed_orders,
+         COUNT(*) FILTER (WHERE o.status = 'cancelled')::INT AS cancelled_orders
+       FROM orders o
+       LEFT JOIN locker_stations s ON UPPER(s.id) = UPPER(o.station_id)
+       WHERE COALESCE(o.operator_id, s.operator_id) = $1
+         ${ordStationCond}
+         AND (o.created_at AT TIME ZONE 'Asia/Manila')::date = (NOW() AT TIME ZONE 'Asia/Manila')::date;`,
+      stFilterParams
+    ),
+    query(
+      `SELECT
+         COALESCE(SUM(p.amount) FILTER (WHERE p.status = 'paid'), 0) AS income,
+         COUNT(*) FILTER (WHERE p.status = 'paid')::INT AS paid_transactions,
+         COUNT(*) FILTER (WHERE p.status = 'refunded')::INT AS refunded_orders
+       FROM payments p
+       LEFT JOIN orders o ON o.id = p.order_id
+       LEFT JOIN locker_stations s ON UPPER(s.id) = UPPER(p.station_id)
+       WHERE COALESCE(p.operator_id, o.operator_id, s.operator_id) = $1
+         ${payStationCond}
+         AND (p.paid_at AT TIME ZONE 'Asia/Manila')::date = (NOW() AT TIME ZONE 'Asia/Manila')::date;`,
+      stFilterParams
+    ),
+    query(
+      `SELECT
+         COALESCE(${monthOrderPlaceholder}::text, to_char(NOW() AT TIME ZONE 'Asia/Manila', 'YYYY-MM')) AS selected_month,
+         COUNT(*) FILTER (WHERE o.status != 'cancelled')::INT AS order_volume,
+         COUNT(*) FILTER (WHERE o.status = 'completed')::INT AS completed_orders,
+         COUNT(*) FILTER (WHERE o.status = 'cancelled')::INT AS cancelled_orders
+       FROM orders o
+       LEFT JOIN locker_stations s ON UPPER(s.id) = UPPER(o.station_id)
+       WHERE COALESCE(o.operator_id, s.operator_id) = $1
+         ${monthOrderStationCond}
+         AND to_char(o.created_at AT TIME ZONE 'Asia/Manila', 'YYYY-MM') =
+           COALESCE(${monthOrderPlaceholder}::text, to_char(NOW() AT TIME ZONE 'Asia/Manila', 'YYYY-MM'));`,
+      monthOrderParams
+    ),
+    query(
+      `SELECT
+         COALESCE(SUM(p.amount) FILTER (WHERE p.status = 'paid'), 0) AS income,
+         COUNT(*) FILTER (WHERE p.status = 'paid')::INT AS paid_transactions,
+         COUNT(*) FILTER (WHERE p.status = 'refunded')::INT AS refunded_orders
+       FROM payments p
+       LEFT JOIN orders o ON o.id = p.order_id
+       LEFT JOIN locker_stations s ON UPPER(s.id) = UPPER(p.station_id)
+       WHERE COALESCE(p.operator_id, o.operator_id, s.operator_id) = $1
+         ${monthPayStationCond}
+         AND to_char(p.paid_at AT TIME ZONE 'Asia/Manila', 'YYYY-MM') =
+           COALESCE(${monthPayPlaceholder}::text, to_char(NOW() AT TIME ZONE 'Asia/Manila', 'YYYY-MM'));`,
+      monthPayParams
+    ),
+    query(
+      `SELECT DISTINCT month_key
+       FROM (
+         SELECT to_char(NOW() AT TIME ZONE 'Asia/Manila', 'YYYY-MM') AS month_key
+         UNION ALL
+         SELECT to_char(o.created_at AT TIME ZONE 'Asia/Manila', 'YYYY-MM') AS month_key
+         FROM orders o
+         LEFT JOIN locker_stations s ON UPPER(s.id) = UPPER(o.station_id)
+         WHERE COALESCE(o.operator_id, s.operator_id) = $1
+           ${ordStationCond}
+         UNION ALL
+         SELECT to_char(p.paid_at AT TIME ZONE 'Asia/Manila', 'YYYY-MM') AS month_key
+         FROM payments p
+         LEFT JOIN orders o ON o.id = p.order_id
+         LEFT JOIN locker_stations s ON UPPER(s.id) = UPPER(p.station_id)
+         WHERE COALESCE(p.operator_id, o.operator_id, s.operator_id) = $1
+           ${payStationCond}
+       ) m
+       WHERE month_key IS NOT NULL
+       ORDER BY month_key DESC;`,
+      stFilterParams
+    ),
+    query(
+      `WITH date_spine AS (
+         SELECT generate_series(
+           (NOW() AT TIME ZONE 'Asia/Manila')::date - (${seriesDaysPlaceholder}::int - 1),
+           (NOW() AT TIME ZONE 'Asia/Manila')::date,
+           INTERVAL '1 day'
+         )::date AS day
+       ),
+       daily_payments AS (
+         SELECT
+           (p.paid_at AT TIME ZONE 'Asia/Manila')::date AS day,
+           COALESCE(SUM(p.amount), 0) AS sales_amount,
+           COUNT(*)::INT AS paid_transactions
+         FROM payments p
+         LEFT JOIN orders o ON o.id = p.order_id
+         LEFT JOIN locker_stations s ON UPPER(s.id) = UPPER(p.station_id)
+         WHERE COALESCE(p.operator_id, o.operator_id, s.operator_id) = $1
+           ${seriesPayStationCond}
+           AND p.status = 'paid'
+           AND (p.paid_at AT TIME ZONE 'Asia/Manila')::date >= (NOW() AT TIME ZONE 'Asia/Manila')::date - (${seriesDaysPlaceholder}::int - 1)
+         GROUP BY 1
+       ),
+       daily_orders AS (
+         SELECT
+           (o.created_at AT TIME ZONE 'Asia/Manila')::date AS day,
+           COUNT(*) FILTER (WHERE o.status != 'cancelled')::INT AS order_volume,
+           COUNT(*) FILTER (WHERE o.status = 'completed')::INT AS completed_orders
+         FROM orders o
+         LEFT JOIN locker_stations s ON UPPER(s.id) = UPPER(o.station_id)
+         WHERE COALESCE(o.operator_id, s.operator_id) = $1
+           ${seriesOrdStationCond}
+           AND (o.created_at AT TIME ZONE 'Asia/Manila')::date >= (NOW() AT TIME ZONE 'Asia/Manila')::date - (${seriesDaysPlaceholder}::int - 1)
+         GROUP BY 1
+       )
+       SELECT
+         to_char(ds.day, 'YYYY-MM-DD') AS date,
+         COALESCE(dp.sales_amount, 0) AS sales_amount,
+         COALESCE(dp.paid_transactions, 0)::INT AS paid_transactions,
+         COALESCE(do_agg.order_volume, 0)::INT AS order_volume,
+         COALESCE(do_agg.completed_orders, 0)::INT AS completed_orders
+       FROM date_spine ds
+       LEFT JOIN daily_payments dp ON dp.day = ds.day
+       LEFT JOIN daily_orders do_agg ON do_agg.day = ds.day
+       ORDER BY ds.day ASC;`,
+      seriesParams
+    ),
+  ]);
+
+  const stRow = stationRes.rows[0] || {};
+  const compRow = compRes.rows[0] || {};
+  const todayOrd = todayOrderRes.rows[0] || {};
+  const todayPay = todayPayRes.rows[0] || {};
+  const monthOrd = monthOrderRes.rows[0] || {};
+  const monthPay = monthPayRes.rows[0] || {};
+
+  const availableMonths = (availableMonthsRes.rows || []).map((r) => r.month_key);
+  const dailyStats = (dailySeriesRes.rows || []).map((row) => ({
+    date: row.date,
+    salesAmount: parseFloat(row.sales_amount) || 0,
+    paidTransactions: Number(row.paid_transactions) || 0,
+    orderVolume: Number(row.order_volume) || 0,
+    completedOrders: Number(row.completed_orders) || 0,
+  }));
+
+  return {
+    stationId: targetStationId || 'ALL',
+    totalStations: Number(stRow.total_stations) || 0,
+    onlineStations: Number(stRow.online_stations) || 0,
+    offlineStations: Number(stRow.offline_stations) || 0,
+    maintenanceStations: Number(stRow.maintenance_stations) || 0,
+    errorStations: Number(stRow.error_stations) || 0,
+    totalCompartments: Number(compRow.total_compartments) || 0,
+    occupiedCompartments: Number(compRow.occupied_compartments) || 0,
+    availableCompartments: Number(compRow.available_compartments) || 0,
+    maintenanceCompartments: Number(compRow.maintenance_compartments) || 0,
+    days,
+    selectedMonth: monthOrd.selected_month || requestedMonth,
+    availableMonths,
+    todaySummary: {
+      income: parseFloat(todayPay.income) || 0,
+      paidTransactions: Number(todayPay.paid_transactions) || 0,
+      refundedOrders: Number(todayPay.refunded_orders) || 0,
+      orderVolume: Number(todayOrd.order_volume) || 0,
+      completedOrders: Number(todayOrd.completed_orders) || 0,
+      cancelledOrders: Number(todayOrd.cancelled_orders) || 0,
+    },
+    monthSummary: {
+      income: parseFloat(monthPay.income) || 0,
+      paidTransactions: Number(monthPay.paid_transactions) || 0,
+      refundedOrders: Number(monthPay.refunded_orders) || 0,
+      orderVolume: Number(monthOrd.order_volume) || 0,
+      completedOrders: Number(monthOrd.completed_orders) || 0,
+      cancelledOrders: Number(monthOrd.cancelled_orders) || 0,
+    },
+    dailyStats,
   };
 }
 

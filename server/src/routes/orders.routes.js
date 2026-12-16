@@ -31,6 +31,7 @@ router.post('/:id/confirm-payment', requireKioskAuth, ordersController.handleCon
 
 // Financial analytics & KPIs for Operator Dashboard
 router.get('/analytics/payments', requireAuth('operator'), ordersController.handleGetPaymentAnalytics);
+router.get('/analytics/overview', requireAuth('operator'), ordersController.handleGetOperatorAnalyticsOverview);
 
 // Check order status (public QR tracker returns sanitized status only; never exposes claim_pin)
 router.get('/:id', ordersController.handleGetOrder);

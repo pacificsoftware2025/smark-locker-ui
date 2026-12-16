@@ -233,6 +233,28 @@ export async function handleGetPaymentAnalytics(req, res, next) {
   }
 }
 
+// GET /api/orders/analytics/overview (Operator-scoped 3-Tier Analytics Overview)
+export async function handleGetOperatorAnalyticsOverview(req, res, next) {
+  try {
+    const q = req.query || {};
+    const data = await orderService.getOperatorAnalyticsOverview(req.user.id, {
+      days: q.days,
+      month: q.month,
+      stationId: q.stationId,
+    });
+
+    return res.status(200).json({
+      success: true,
+      data,
+    });
+  } catch (err) {
+    if (err.statusCode) {
+      return res.status(err.statusCode).json({ success: false, message: err.message });
+    }
+    next(err);
+  }
+}
+
 // GET /api/orders/:id
 export async function handleGetOrder(req, res, next) {
   try {
