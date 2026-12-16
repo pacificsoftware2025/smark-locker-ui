@@ -52,10 +52,40 @@ async function ensureOperatorsSchemaClean() {
     await query('DROP INDEX IF EXISTS idx_operators_station;');
     await query('ALTER TABLE operators DROP COLUMN IF EXISTS locker_station_id;');
     await query('ALTER TABLE operators ADD COLUMN IF NOT EXISTS valid_until TIMESTAMP WITH TIME ZONE;');
+    await query('ALTER TABLE operators ADD COLUMN IF NOT EXISTS username VARCHAR(50);');
+    await query(
+      `CREATE UNIQUE INDEX IF NOT EXISTS idx_operators_username_lower
+       ON operators(LOWER(username))
+       WHERE username IS NOT NULL;`
+    );
     operatorsSchemaCleaned = true;
   } catch (err) {
     console.warn('[authService] ensureOperatorsSchemaClean skipped:', err.message);
   }
+}
+
+/**
+ * Generates a unique operator login username prefixed with "ggb_" + 6 random digits (e.g. ggb_482910).
+ */
+export async function generateUniqueOperatorUsername(dbClient = null) {
+  const execQuery = dbClient
+    ? (sqlText, params) => dbClient.query(sqlText, params)
+    : (sqlText, params) => query(sqlText, params);
+
+  for (let attempt = 0; attempt < 25; attempt += 1) {
+    const digits = crypto.randomInt(100000, 1000000);
+    const candidate = `ggb_${digits}`;
+    const existing = await execQuery(
+      'SELECT id FROM operators WHERE LOWER(username) = $1 LIMIT 1',
+      [candidate]
+    );
+    if (existing.rows.length === 0) {
+      return candidate;
+    }
+  }
+  const fallbackError = new Error('Unable to generate a unique operator username. Please try again.');
+  fallbackError.statusCode = 500;
+  throw fallbackError;
 }
 
 /**
@@ -144,15 +174,16 @@ export async function registerOperator({ name, email, phone, password }) {
     throw error;
   }
 
-  // 2. Hash password securely
+  // 2. Hash password securely and generate unique ggb_XXXXXX username
   const passwordHash = hashPassword(password);
+  const generatedUsername = await generateUniqueOperatorUsername();
 
   // 3. Insert new operator (stations link to operators via locker_stations.operator_id)
   const insertResult = await query(
-    `INSERT INTO operators (name, email, phone, password_hash, status)
-     VALUES ($1, $2, $3, $4, 'active')
-     RETURNING id, name, email, phone, status, created_at, updated_at`,
-    [cleanName, normalizedEmail, cleanPhone, passwordHash]
+    `INSERT INTO operators (name, username, email, phone, password_hash, status)
+     VALUES ($1, $2, $3, $4, $5, 'active')
+     RETURNING id, name, username, email, phone, status, created_at, updated_at`,
+    [cleanName, generatedUsername, normalizedEmail, cleanPhone, passwordHash]
   );
 
   const newOperator = insertResult.rows[0];
@@ -162,6 +193,7 @@ export async function registerOperator({ name, email, phone, password }) {
     operator: {
       id: newOperator.id,
       name: newOperator.name,
+      username: newOperator.username,
       email: newOperator.email,
       phone: newOperator.phone,
       status: newOperator.status,
@@ -172,23 +204,23 @@ export async function registerOperator({ name, email, phone, password }) {
 }
 
 /**
- * Authenticates an operator by email and password.
+ * Authenticates an operator strictly by username and password.
  * Throws an Error with code 'UNAUTHORIZED' or 'FORBIDDEN' on failures.
  */
-export async function authenticateOperator(email, password) {
+export async function authenticateOperator(username, password) {
   await ensureOperatorsSchemaClean();
-  const normalizedEmail = email.trim().toLowerCase();
+  const normalizedUsername = String(username || '').trim().toLowerCase();
 
-  // 1. Query operator by email
+  // 1. Query operator by username
   const opResult = await query(
-    `SELECT id, name, email, phone, password_hash, status, valid_until, last_login_at
+    `SELECT id, name, username, email, phone, password_hash, status, valid_until, last_login_at
      FROM operators
-     WHERE LOWER(email) = $1`,
-    [normalizedEmail]
+     WHERE LOWER(username) = $1`,
+    [normalizedUsername]
   );
 
   if (opResult.rows.length === 0) {
-    const error = new Error('Invalid email or password');
+    const error = new Error('Invalid username or password');
     error.statusCode = 401;
     throw error;
   }
@@ -217,7 +249,7 @@ export async function authenticateOperator(email, password) {
   // 3. Verify password
   const isPasswordValid = verifyPassword(password, operator.password_hash);
   if (!isPasswordValid) {
-    const error = new Error('Invalid email or password');
+    const error = new Error('Invalid username or password');
     error.statusCode = 401;
     throw error;
   }
@@ -238,6 +270,7 @@ export async function authenticateOperator(email, password) {
     operator: {
       id: operator.id,
       name: operator.name,
+      username: operator.username,
       email: operator.email,
       phone: operator.phone,
       status: operator.status,
@@ -254,7 +287,7 @@ export async function authenticateOperator(email, password) {
 export async function getOperatorById(operatorId) {
   await ensureOperatorsSchemaClean();
   const opResult = await query(
-    `SELECT id, name, email, phone, status, valid_until, last_login_at, created_at
+    `SELECT id, name, username, email, phone, status, valid_until, last_login_at, created_at
      FROM operators WHERE id = $1`,
     [operatorId]
   );
@@ -267,6 +300,7 @@ export async function getOperatorById(operatorId) {
   return {
     id: op.id,
     name: op.name,
+    username: op.username || null,
     email: op.email,
     phone: op.phone,
     status: op.status,
@@ -280,8 +314,9 @@ export async function getOperatorById(operatorId) {
  * Lists all operators for fleet directory.
  */
 export async function getAllOperators() {
+  await ensureOperatorsSchemaClean();
   const result = await query(
-    `SELECT id, name, email, phone, status, last_login_at, created_at
+    `SELECT id, name, username, email, phone, status, last_login_at, created_at
      FROM operators
      ORDER BY id ASC`
   );
@@ -289,6 +324,7 @@ export async function getAllOperators() {
   return result.rows.map((row) => ({
     id: row.id,
     name: row.name,
+    username: row.username || null,
     email: row.email,
     phone: row.phone,
     status: row.status,

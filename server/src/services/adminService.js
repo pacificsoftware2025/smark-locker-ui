@@ -1,5 +1,10 @@
 import { pool, query } from '../config/db.js';
-import { hashPassword, verifyPassword, syncExpiredOperators } from './authService.js';
+import {
+  hashPassword,
+  verifyPassword,
+  syncExpiredOperators,
+  generateUniqueOperatorUsername,
+} from './authService.js';
 import { ensureAdminTables } from './adminAuthService.js';
 import { syncOfflineStations } from './systemLogService.js';
 
@@ -339,6 +344,7 @@ export async function listOperatorsWithMetrics() {
     SELECT
       op.id,
       op.name,
+      op.username,
       op.email,
       op.phone,
       op.status,
@@ -368,6 +374,7 @@ export async function listOperatorsWithMetrics() {
   return result.rows.map((row) => ({
     id: Number(row.id),
     name: row.name,
+    username: row.username || null,
     email: row.email,
     phone: row.phone,
     status: row.status,
@@ -425,18 +432,20 @@ export async function createOperatorAccount({
       throw error;
     }
 
+    const generatedUsername = await generateUniqueOperatorUsername(client);
+
     const opInsert = useDbDuration
       ? await client.query(
-          `INSERT INTO operators (name, email, phone, password_hash, status, valid_until)
-           VALUES ($1, $2, $3, $4, 'active', CURRENT_TIMESTAMP + ($5 * INTERVAL '1 second'))
-           RETURNING id, name, email, phone, status, valid_until, last_login_at, created_at, updated_at`,
-          [cleanName, normalizedEmail, cleanPhone, passwordHash, Math.round(parsedDurationSec)]
+          `INSERT INTO operators (name, username, email, phone, password_hash, status, valid_until)
+           VALUES ($1, $2, $3, $4, $5, 'active', CURRENT_TIMESTAMP + ($6 * INTERVAL '1 second'))
+           RETURNING id, name, username, email, phone, status, valid_until, last_login_at, created_at, updated_at`,
+          [cleanName, generatedUsername, normalizedEmail, cleanPhone, passwordHash, Math.round(parsedDurationSec)]
         )
       : await client.query(
-          `INSERT INTO operators (name, email, phone, password_hash, status, valid_until)
-           VALUES ($1, $2, $3, $4, 'active', $5)
-           RETURNING id, name, email, phone, status, valid_until, last_login_at, created_at, updated_at`,
-          [cleanName, normalizedEmail, cleanPhone, passwordHash, parsedValidUntil]
+          `INSERT INTO operators (name, username, email, phone, password_hash, status, valid_until)
+           VALUES ($1, $2, $3, $4, $5, 'active', $6)
+           RETURNING id, name, username, email, phone, status, valid_until, last_login_at, created_at, updated_at`,
+          [cleanName, generatedUsername, normalizedEmail, cleanPhone, passwordHash, parsedValidUntil]
         );
     const createdOp = opInsert.rows[0];
 
@@ -455,6 +464,7 @@ export async function createOperatorAccount({
         String(createdOp.id),
         JSON.stringify({
           name: createdOp.name,
+          username: createdOp.username,
           email: createdOp.email,
           phone: createdOp.phone,
           validUntil: createdOp.valid_until || null,
@@ -468,6 +478,7 @@ export async function createOperatorAccount({
     return {
       id: Number(createdOp.id),
       name: createdOp.name,
+      username: createdOp.username,
       email: createdOp.email,
       phone: createdOp.phone,
       status: createdOp.status,

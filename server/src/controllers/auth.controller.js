@@ -50,16 +50,18 @@ export async function handleRegister(req, res, next) {
  */
 export async function handleLogin(req, res, next) {
   try {
-    const { email, password } = req.body;
+    const body = req.body || {};
+    const usernameInput = String(body.username || '').trim();
+    const password = body.password;
 
-    if (!email || !password) {
+    if (!usernameInput || !password) {
       return res.status(400).json({
         success: false,
-        message: 'Email and password are required',
+        message: 'Username and password are required',
       });
     }
 
-    const result = await authService.authenticateOperator(email, password);
+    const result = await authService.authenticateOperator(usernameInput, password);
 
     return res.status(200).json({
       success: true,

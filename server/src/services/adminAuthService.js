@@ -17,6 +17,14 @@ async function createAdminTablesInternal() {
   await query(`
     ALTER TABLE operators ADD COLUMN IF NOT EXISTS valid_until TIMESTAMP WITH TIME ZONE;
   `);
+  await query(`
+    ALTER TABLE operators ADD COLUMN IF NOT EXISTS username VARCHAR(50);
+  `);
+  await query(`
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_operators_username_lower
+      ON operators(LOWER(username))
+      WHERE username IS NOT NULL;
+  `);
 
   await query(`
     CREATE TABLE IF NOT EXISTS super_admins (

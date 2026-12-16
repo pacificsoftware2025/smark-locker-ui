@@ -7,6 +7,7 @@
 CREATE TABLE IF NOT EXISTS operators (
   id SERIAL PRIMARY KEY,
   name VARCHAR(150) NOT NULL,
+  username VARCHAR(50) UNIQUE,
   email VARCHAR(150) UNIQUE NOT NULL,
   phone VARCHAR(20),
   password_hash VARCHAR(255) NOT NULL,
@@ -18,7 +19,11 @@ CREATE TABLE IF NOT EXISTS operators (
 );
 
 ALTER TABLE operators ADD COLUMN IF NOT EXISTS valid_until TIMESTAMP WITH TIME ZONE;
+ALTER TABLE operators ADD COLUMN IF NOT EXISTS username VARCHAR(50);
 CREATE INDEX IF NOT EXISTS idx_operators_email ON operators(email);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_operators_username_lower
+  ON operators(LOWER(username))
+  WHERE username IS NOT NULL;
 
 -- Cleanup legacy circular foreign key column on operators if present
 DROP INDEX IF EXISTS idx_operators_station;
