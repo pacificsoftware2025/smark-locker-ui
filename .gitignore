@@ -42,3 +42,4 @@ dist-ssr/
 Thumbs.db
 server/tests/workflow.test.js
 server/tests/helpers/mockPgPool.js
+server/uploads/

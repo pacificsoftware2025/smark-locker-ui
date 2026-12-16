@@ -24,6 +24,9 @@ router.post('/sync', requireKioskAuth, stationsController.handleSyncSettings);
 // Live compartment availability for kiosk display
 router.get('/:id/availability', requireOperatorOrKiosk, stationsController.handleGetAvailability);
 
+// Idle kiosk advertisement/media playlist for kiosk screen saver
+router.get('/:id/media', requireOperatorOrKiosk, stationsController.handleGetStationMediaAds);
+
 // Live full compartment telemetry for Operator Dashboard, Rider & Super Admin
 router.get('/:id/compartments', requireAuth('operator', 'rider', 'super_admin'), stationsController.handleGetCompartments);
 

@@ -208,6 +208,33 @@ async function createAdminTablesInternal() {
   await query(`
     ALTER TABLE payments ALTER COLUMN payment_provider SET DEFAULT 'v5pay';
   `);
+
+  await query(`
+    CREATE TABLE IF NOT EXISTS station_media_ads (
+      id SERIAL PRIMARY KEY,
+      operator_id INT NOT NULL REFERENCES operators(id) ON DELETE CASCADE,
+      station_id VARCHAR(50) REFERENCES locker_stations(id) ON DELETE CASCADE,
+      title VARCHAR(150) NOT NULL,
+      media_type VARCHAR(10) NOT NULL,
+      media_url TEXT NOT NULL,
+      file_name VARCHAR(255) NOT NULL,
+      mime_type VARCHAR(100) NOT NULL,
+      file_size_bytes BIGINT NOT NULL DEFAULT 0,
+      display_duration_sec INT NOT NULL DEFAULT 8,
+      sort_order INT NOT NULL DEFAULT 0,
+      is_active BOOLEAN NOT NULL DEFAULT TRUE,
+      created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+      updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+    );
+  `);
+  await query(
+    `CREATE INDEX IF NOT EXISTS idx_station_media_ads_op
+     ON station_media_ads(operator_id, sort_order ASC, created_at DESC);`
+  );
+  await query(
+    `CREATE INDEX IF NOT EXISTS idx_station_media_ads_station
+     ON station_media_ads(station_id, is_active);`
+  );
 }
 
 /**

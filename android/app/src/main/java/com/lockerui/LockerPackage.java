@@ -27,6 +27,7 @@ public class LockerPackage implements ReactPackage {
     public List<ViewManager> createViewManagers(ReactApplicationContext reactContext) {
         List<ViewManager> managers = new ArrayList<>();
         managers.add(new FaceScanViewManager(reactContext));
+        managers.add(new AdVideoViewManager(reactContext));
         return managers;
     }
 }

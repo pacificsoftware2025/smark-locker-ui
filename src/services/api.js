@@ -714,3 +714,59 @@ export async function verifyMasterSetupPin(pin) {
     return { reachable: false };
   }
 }
+
+/**
+ * Resolves a relative server media path (e.g. '/media/img-123.jpg') into a full URL.
+ */
+export function resolveKioskMediaUrl(mediaUrl) {
+  const raw = String(mediaUrl || '').trim();
+  if (!raw) return '';
+  if (raw.startsWith('http://') || raw.startsWith('https://')) {
+    return raw;
+  }
+  const serverOrigin = String(ENV.apiBaseUrl || '').replace(/\/api\/?$/, '');
+  if (raw.startsWith('/')) {
+    return `${serverOrigin}${raw}`;
+  }
+  return `${serverOrigin}/${raw}`;
+}
+
+/**
+ * Fetches active idle advertisement media items for a locker station.
+ * Route: GET /api/stations/:stationId/media
+ */
+export async function fetchStationMediaAds(stationId) {
+  const cleanId = String(stationId || '').trim().toUpperCase();
+  if (!cleanId || cleanId === 'SETUP REQUIRED') {
+    return { success: false, media: [] };
+  }
+
+  const url = `${ENV.apiBaseUrl}/stations/${encodeURIComponent(cleanId)}/media`;
+
+  try {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(function () {
+      controller.abort();
+    }, 10000);
+
+    const response = await kioskFetch(url, {
+      method: 'GET',
+      signal: controller.signal,
+    });
+
+    clearTimeout(timeoutId);
+
+    if (!response.ok) {
+      return { success: false, media: [] };
+    }
+
+    const json = await response.json();
+    const items = json && Array.isArray(json.media) ? json.media : [];
+    return {
+      success: true,
+      media: items,
+    };
+  } catch (err) {
+    return { success: false, media: [] };
+  }
+}

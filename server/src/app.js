@@ -1,6 +1,7 @@
 import express from 'express';
 import cors from 'cors';
 import { ENV } from './config/env.js';
+import { MEDIA_UPLOAD_ROOT, ensureMediaUploadDir } from './config/mediaStorage.js';
 import apiRouter from './routes/index.js';
 import { errorHandler } from './middleware/errorHandler.js';
 
@@ -34,6 +35,10 @@ app.get('/', (req, res) => {
     },
   });
 });
+
+// Serve uploaded idle media/ads statically with Range support for video streaming
+ensureMediaUploadDir();
+app.use('/media', express.static(MEDIA_UPLOAD_ROOT, { acceptRanges: true, maxAge: '1h' }));
 
 // API Routes
 app.use('/api', apiRouter);

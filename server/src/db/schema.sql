@@ -438,3 +438,26 @@ CREATE INDEX IF NOT EXISTS idx_payment_attempts_order
   ON payment_attempts(order_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_payment_attempts_merchant_order
   ON payment_attempts(merchant_order_no);
+
+-- 13. Station Idle Media & Advertisements (Stores metadata + local file path; binary stays on disk)
+CREATE TABLE IF NOT EXISTS station_media_ads (
+  id SERIAL PRIMARY KEY,
+  operator_id INT NOT NULL REFERENCES operators(id) ON DELETE CASCADE,
+  station_id VARCHAR(50) REFERENCES locker_stations(id) ON DELETE CASCADE,
+  title VARCHAR(150) NOT NULL,
+  media_type VARCHAR(10) NOT NULL,
+  media_url TEXT NOT NULL,
+  file_name VARCHAR(255) NOT NULL,
+  mime_type VARCHAR(100) NOT NULL,
+  file_size_bytes BIGINT NOT NULL DEFAULT 0,
+  display_duration_sec INT NOT NULL DEFAULT 8,
+  sort_order INT NOT NULL DEFAULT 0,
+  is_active BOOLEAN NOT NULL DEFAULT TRUE,
+  created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_station_media_ads_op
+  ON station_media_ads(operator_id, sort_order ASC, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_station_media_ads_station
+  ON station_media_ads(station_id, is_active);

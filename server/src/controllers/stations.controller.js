@@ -1,4 +1,5 @@
 import * as lockerService from '../services/lockerService.js';
+import * as mediaAdService from '../services/mediaAdService.js';
 import * as adminService from '../services/adminService.js';
 
 // ==============================================================================
@@ -469,6 +470,24 @@ export async function handleUpdateStationPayment(req, res, next) {
       success: true,
       message: 'Locker ePayment configuration updated.',
       station,
+    });
+  } catch (err) {
+    if (err.statusCode) {
+      return res.status(err.statusCode).json({ success: false, message: err.message });
+    }
+    next(err);
+  }
+}
+
+// GET /api/stations/:id/media (Kiosk polls active idle advertisements/media)
+export async function handleGetStationMediaAds(req, res, next) {
+  try {
+    const { id } = req.params;
+    const items = await mediaAdService.listKioskStationMediaAds(id);
+    return res.status(200).json({
+      success: true,
+      stationId: id,
+      media: items,
     });
   } catch (err) {
     if (err.statusCode) {

@@ -11,12 +11,14 @@ import { AdminSetupModal } from './AdminSetupModal';
 import { IncomingPairingModal } from './IncomingPairingModal';
 import { DropoffMethodModal } from './DropoffMethodModal';
 import { FaceScanModal } from './FaceScanModal';
+import { IdleAdOverlay } from './IdleAdOverlay';
 import { openLockerDoor } from '../native/LockerBridge';
 import {
   submitDropoffOrder,
   reportOrderDoorOpenFailure,
   deletePickupFaceScan,
   fetchStationAvailability,
+  fetchStationMediaAds,
   pollPairingStatus,
   confirmPairingHandshake,
   declinePairingHandshake,
@@ -255,6 +257,40 @@ export function KioskView() {
   // In Vanilla JS: let idleTimer = null;
   const idleTimerRef = useRef(null);
 
+  // Idle Advertisement / Screensaver state (starts after 30s inactivity on HOME screen)
+  const HOME_IDLE_AD_DELAY_SECONDS = 30;
+  const [idleAdsList, setIdleAdsList] = useState([]);
+  const [isIdleAdVisible, setIsIdleAdVisible] = useState(false);
+  const homeAdTimerRef = useRef(null);
+
+  // Fetch active idle ads for this bound station on load and every 2 minutes on HOME
+  useEffect(function () {
+    if (
+      !stationId ||
+      stationId === 'SETUP REQUIRED' ||
+      machineConfig.bindingStatus !== 'BOUND_ACTIVE'
+    ) {
+      setIdleAdsList([]);
+      setIsIdleAdVisible(false);
+      return;
+    }
+
+    function refreshAdsPlaylist() {
+      fetchStationMediaAds(stationId).then(function (res) {
+        if (res && res.success) {
+          setIdleAdsList(res.media || []);
+        }
+      });
+    }
+
+    refreshAdsPlaylist();
+    const pollAdsTimer = setInterval(refreshAdsPlaylist, 120000);
+
+    return function () {
+      clearInterval(pollAdsTimer);
+    };
+  }, [stationId, machineConfig.bindingStatus]);
+
   // Live locker station availability state (determines if station is FULL and per-size capacity)
   const [stationAvailability, setStationAvailability] = useState({
     totalAvailable: 16,
@@ -306,11 +342,78 @@ export function KioskView() {
     };
   }, [currentStep, isPaymentModalVisible]);
 
+  // Starts/resets the 30-second countdown to launch the Idle Advertisement screensaver
+  function resetHomeAdTimer() {
+    if (homeAdTimerRef.current) {
+      clearTimeout(homeAdTimerRef.current);
+    }
+
+    const isAnyModalOpen =
+      isAdminModalVisible ||
+      Boolean(incomingPairingRequest) ||
+      isDropoffMethodVisible ||
+      isFaceScanVisible ||
+      isPaymentModalVisible ||
+      Boolean(doorErrorModal);
+
+    if (
+      currentStep === 'HOME' &&
+      machineConfig.bindingStatus === 'BOUND_ACTIVE' &&
+      !isAnyModalOpen &&
+      !isIdleAdVisible &&
+      idleAdsList.length > 0
+    ) {
+      homeAdTimerRef.current = setTimeout(function () {
+        setIsIdleAdVisible(true);
+      }, HOME_IDLE_AD_DELAY_SECONDS * 1000);
+    }
+  }
+
+  // Watch Home state & modal flags so ads appear only when truly idle on HOME for 30s
+  useEffect(function () {
+    const isAnyModalOpen =
+      isAdminModalVisible ||
+      Boolean(incomingPairingRequest) ||
+      isDropoffMethodVisible ||
+      isFaceScanVisible ||
+      isPaymentModalVisible ||
+      Boolean(doorErrorModal);
+
+    if (currentStep !== 'HOME' || isAnyModalOpen || idleAdsList.length === 0) {
+      setIsIdleAdVisible(false);
+    }
+
+    resetHomeAdTimer();
+
+    return function () {
+      if (homeAdTimerRef.current) {
+        clearTimeout(homeAdTimerRef.current);
+      }
+    };
+  }, [
+    currentStep,
+    machineConfig.bindingStatus,
+    isAdminModalVisible,
+    incomingPairingRequest,
+    isDropoffMethodVisible,
+    isFaceScanVisible,
+    isPaymentModalVisible,
+    doorErrorModal,
+    isIdleAdVisible,
+    idleAdsList.length,
+  ]);
+
+  function handleUserScreenInteraction() {
+    resetIdleTimer();
+    resetHomeAdTimer();
+  }
+
   // Handler to clear state and return to Home Screen
   function handleResetToHome() {
     setIsDropoffMethodVisible(false);
     setIsFaceScanVisible(false);
     setIsPaymentModalVisible(false);
+    setIsIdleAdVisible(false);
     setPendingPaymentOrder(null);
     setDoorErrorModal(null);
     setCurrentStep('HOME');
@@ -575,7 +678,11 @@ export function KioskView() {
 
   return (
     <SafeAreaView style={styles.safeArea}>
-      <View style={styles.container}>
+      <View
+        style={styles.container}
+        onTouchStart={handleUserScreenInteraction}
+        onMouseDown={handleUserScreenInteraction}
+      >
         
         {/* STEP 1: HOME SCREEN */}
         {currentStep === 'HOME' && (
@@ -747,6 +854,16 @@ export function KioskView() {
             </View>
           </View>
         </Modal>
+
+        {/* IDLE ADVERTISEMENT SCREENSAVER (30s HOME INACTIVITY) */}
+        <IdleAdOverlay
+          visible={isIdleAdVisible}
+          ads={idleAdsList}
+          onDismiss={function () {
+            setIsIdleAdVisible(false);
+            resetHomeAdTimer();
+          }}
+        />
 
       </View>
     </SafeAreaView>

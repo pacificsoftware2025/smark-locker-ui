@@ -7,6 +7,7 @@ import faceTestRouter from './faceTest.routes.js';
 import adminRouter from './admin.routes.js';
 import paymentsRouter from './payments.routes.js';
 import webhooksRouter from './webhooks.routes.js';
+import mediaRouter from './media.routes.js';
 
 const apiRouter = Router();
 
@@ -24,5 +25,6 @@ apiRouter.use('/face-test', faceTestRouter);
 apiRouter.use('/admin', adminRouter);
 apiRouter.use('/payments', paymentsRouter);
 apiRouter.use('/webhooks', webhooksRouter);
+apiRouter.use('/media', mediaRouter);
 
 export default apiRouter;
