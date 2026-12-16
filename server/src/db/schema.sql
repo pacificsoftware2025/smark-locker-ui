@@ -117,6 +117,7 @@ CREATE TABLE IF NOT EXISTS orders (
   pickup_box_number VARCHAR(10),
   status VARCHAR(30) DEFAULT 'dropped_off',     -- 'dropped_off', 'in_transit', 'in_wash', 'ready_for_delivery', 'ready_for_pickup', 'completed', 'cancelled'
   claim_pin VARCHAR(10),                        -- 6-digit PIN generated when placed in pickup locker
+  tracking_token VARCHAR(64),                   -- Secret per-order token embedded in QR link (?track=ORD&t=...)
   weight_kg NUMERIC(5,2),                       -- Measured weight at laundry facility
   amount NUMERIC(10,2),                         -- Billed price in PHP
   collected_at TIMESTAMP WITH TIME ZONE,        -- Rider collected from dropoff locker
@@ -141,6 +142,7 @@ ALTER TABLE orders ADD COLUMN IF NOT EXISTS ready_for_delivery_at TIMESTAMP WITH
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS delivered_at TIMESTAMP WITH TIME ZONE;
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS completed_at TIMESTAMP WITH TIME ZONE;
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS operator_id INT REFERENCES operators(id) ON DELETE SET NULL;
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS tracking_token VARCHAR(64);
 CREATE INDEX IF NOT EXISTS idx_orders_operator_id ON orders(operator_id);
 ALTER TABLE orders DROP COLUMN IF EXISTS fabric_softener;
 ALTER TABLE orders DROP COLUMN IF EXISTS customer_name;
@@ -424,6 +426,7 @@ CREATE TABLE IF NOT EXISTS payment_attempts (
   provider VARCHAR(50) NOT NULL DEFAULT 'v5pay',
   mode VARCHAR(20) NOT NULL DEFAULT 'sandbox',
   product_type VARCHAR(50) NOT NULL DEFAULT 'QRPH_GCASH',
+  channel VARCHAR(20) NOT NULL DEFAULT 'kiosk', -- 'kiosk' or 'online_tracker'
   merchant_order_no VARCHAR(45) UNIQUE NOT NULL,
   provider_trans_id VARCHAR(120),
   amount NUMERIC(10,2) NOT NULL,
@@ -443,6 +446,7 @@ CREATE INDEX IF NOT EXISTS idx_payment_attempts_order
   ON payment_attempts(order_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_payment_attempts_merchant_order
   ON payment_attempts(merchant_order_no);
+ALTER TABLE payment_attempts ADD COLUMN IF NOT EXISTS channel VARCHAR(20) NOT NULL DEFAULT 'kiosk';
 
 -- 13. Station Idle Media & Advertisements (Stores metadata + local file path; binary stays on disk)
 CREATE TABLE IF NOT EXISTS station_media_ads (

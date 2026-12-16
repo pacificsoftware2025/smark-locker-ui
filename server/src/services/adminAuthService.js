@@ -180,6 +180,10 @@ async function createAdminTablesInternal() {
   );
 
   await query(`
+    ALTER TABLE orders ADD COLUMN IF NOT EXISTS tracking_token VARCHAR(64);
+  `);
+
+  await query(`
     CREATE TABLE IF NOT EXISTS payment_attempts (
       id SERIAL PRIMARY KEY,
       order_id VARCHAR(50) NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
@@ -189,6 +193,7 @@ async function createAdminTablesInternal() {
       provider VARCHAR(50) NOT NULL DEFAULT 'v5pay',
       mode VARCHAR(20) NOT NULL DEFAULT 'sandbox',
       product_type VARCHAR(50) NOT NULL DEFAULT 'QRPH_GCASH',
+      channel VARCHAR(20) NOT NULL DEFAULT 'kiosk',
       merchant_order_no VARCHAR(45) UNIQUE NOT NULL,
       provider_trans_id VARCHAR(120),
       amount NUMERIC(10,2) NOT NULL,
@@ -212,6 +217,9 @@ async function createAdminTablesInternal() {
     `CREATE INDEX IF NOT EXISTS idx_payment_attempts_merchant_order
      ON payment_attempts(merchant_order_no);`
   );
+  await query(`
+    ALTER TABLE payment_attempts ADD COLUMN IF NOT EXISTS channel VARCHAR(20) NOT NULL DEFAULT 'kiosk';
+  `);
 
   await query(`
     ALTER TABLE payments ALTER COLUMN payment_provider SET DEFAULT 'v5pay';

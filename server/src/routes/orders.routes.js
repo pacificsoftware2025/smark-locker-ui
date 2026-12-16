@@ -33,7 +33,11 @@ router.post('/:id/confirm-payment', requireKioskAuth, ordersController.handleCon
 router.get('/analytics/payments', requireAuth('operator'), ordersController.handleGetPaymentAnalytics);
 router.get('/analytics/overview', requireAuth('operator'), ordersController.handleGetOperatorAnalyticsOverview);
 
-// Check order status (public QR tracker returns sanitized status only; never exposes claim_pin)
+// Public QR Tracker V5Pay online pre-payment initiation & status polling (gated by tracking_token)
+router.post('/:id/public-payment/init', ordersController.handlePublicInitOrderPayment);
+router.get('/:id/public-payment/status', ordersController.handlePublicGetOrderPaymentStatus);
+
+// Check order status (public QR tracker returns sanitized status only; never exposes tracking_token)
 router.get('/:id', ordersController.handleGetOrder);
 
 // Rider collects dirty laundry from locker compartment

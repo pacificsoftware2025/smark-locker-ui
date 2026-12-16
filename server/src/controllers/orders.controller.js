@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import * as orderService from '../services/orderService.js';
 import * as lockerService from '../services/lockerService.js';
 import * as authService from '../services/authService.js';
@@ -5,8 +6,26 @@ import { isOperatorSmsGatewayActive } from '../services/smsService.js';
 import {
   initV5PayDirectQrForOrder,
   getOrderPaymentStatus,
+  getActiveStationV5PayAccount,
 } from '../services/paymentGatewayService.js';
 import { extractBearerToken, verifyJwt } from '../middleware/auth.js';
+
+export function isValidTrackingToken(storedToken, providedToken) {
+  if (typeof storedToken !== 'string' || typeof providedToken !== 'string') {
+    return false;
+  }
+  const cleanStored = storedToken.trim();
+  const cleanProvided = providedToken.trim();
+  if (!cleanStored || !cleanProvided) {
+    return false;
+  }
+  const bufStored = Buffer.from(cleanStored, 'utf8');
+  const bufProvided = Buffer.from(cleanProvided, 'utf8');
+  if (bufStored.length !== bufProvided.length) {
+    return false;
+  }
+  return crypto.timingSafeEqual(bufStored, bufProvided);
+}
 
 // ==============================================================================
 // CONTROLLER: Orders
@@ -27,6 +46,7 @@ export async function handleDropoff(req, res, next) {
         stationId: order.station_id,
         customerName: order.customer_name,
         status: order.status,
+        trackingToken: order.tracking_token || null,
       },
     });
   } catch (err) {
@@ -272,7 +292,24 @@ export async function handleGetOrder(req, res, next) {
     const authUser = verifyJwt(token);
 
     if (!authUser) {
-      // Public QR order tracking view: strip sensitive contact PII and payment references
+      // Public QR order tracking view: strictly gate claim_pin and online prepay behind tracking_token
+      const providedToken = String((req.query && req.query.t) || '').trim();
+      const tokenValid = isValidTrackingToken(order.tracking_token, providedToken);
+      const gwState = await getActiveStationV5PayAccount(order.station_id);
+      const epaymentReady = Boolean(gwState && gwState.epaymentEnabled && gwState.account);
+      const prepayStatuses = ['in_wash', 'ready_for_delivery', 'ready_for_pickup'];
+      const canPrepay = Boolean(
+        tokenValid &&
+          !order.is_paid &&
+          Number(order.amount) > 0 &&
+          epaymentReady &&
+          prepayStatuses.includes(String(order.status || '').toLowerCase())
+      );
+      const revealedClaimPin =
+        tokenValid && Boolean(order.is_paid) && order.status === 'ready_for_pickup'
+          ? order.claim_pin || null
+          : null;
+
       const publicOrder = {
         id: order.id,
         station_id: order.station_id,
@@ -289,6 +326,11 @@ export async function handleGetOrder(req, res, next) {
         weight_kg: order.weight_kg,
         amount: order.amount,
         is_paid: order.is_paid,
+        epayment_enabled: epaymentReady,
+        can_prepay: canPrepay,
+        has_face_scan: Boolean(order.has_face_scan),
+        has_valid_token: tokenValid,
+        claim_pin: revealedClaimPin,
         selected_addons: order.selected_addons || [],
         created_at: order.created_at,
         updated_at: order.updated_at,
@@ -308,9 +350,98 @@ export async function handleGetOrder(req, res, next) {
       }
     }
 
+    const { tracking_token, ...safeOrder } = order;
     return res.status(200).json({
       success: true,
-      data: order,
+      data: safeOrder,
+    });
+  } catch (err) {
+    if (err.statusCode) {
+      return res.status(err.statusCode).json({ success: false, message: err.message });
+    }
+    next(err);
+  }
+}
+
+// POST /api/orders/:id/public-payment/init (Public QR Tracker V5Pay QRPH creation)
+export async function handlePublicInitOrderPayment(req, res, next) {
+  try {
+    const { id } = req.params;
+    const trackingToken =
+      (req.body && req.body.trackingToken) || (req.query && req.query.t) || '';
+
+    const order = await orderService.getOrderById(id);
+    if (!order) {
+      return res.status(404).json({
+        success: false,
+        message: 'Order not found.',
+      });
+    }
+
+    if (!isValidTrackingToken(order.tracking_token, trackingToken)) {
+      return res.status(403).json({
+        success: false,
+        message: 'Forbidden: Invalid or missing QR tracking token.',
+      });
+    }
+
+    const forceRefresh = Boolean(req.body && req.body.forceRefresh);
+    const data = await initV5PayDirectQrForOrder(id, {
+      forceRefresh,
+      channel: 'online_tracker',
+    });
+
+    return res.status(200).json({
+      success: true,
+      data,
+    });
+  } catch (err) {
+    if (err.statusCode) {
+      return res.status(err.statusCode).json({ success: false, message: err.message });
+    }
+    next(err);
+  }
+}
+
+// GET /api/orders/:id/public-payment/status (Public QR Tracker V5Pay status polling)
+export async function handlePublicGetOrderPaymentStatus(req, res, next) {
+  try {
+    const { id } = req.params;
+    const trackingToken = (req.query && req.query.t) || '';
+
+    const order = await orderService.getOrderById(id);
+    if (!order) {
+      return res.status(404).json({
+        success: false,
+        message: 'Order not found.',
+      });
+    }
+
+    if (!isValidTrackingToken(order.tracking_token, trackingToken)) {
+      return res.status(403).json({
+        success: false,
+        message: 'Forbidden: Invalid or missing QR tracking token.',
+      });
+    }
+
+    const statusData = await getOrderPaymentStatus(id);
+    let latestOrder = order;
+    let claimPin = null;
+
+    if (statusData && statusData.isPaid) {
+      latestOrder = (await orderService.getOrderById(id)) || order;
+      if (Boolean(latestOrder.is_paid) && latestOrder.status === 'ready_for_pickup') {
+        claimPin = latestOrder.claim_pin || null;
+      }
+    }
+
+    return res.status(200).json({
+      success: true,
+      data: {
+        ...statusData,
+        orderStatus: latestOrder.status,
+        claimPin,
+      },
     });
   } catch (err) {
     if (err.statusCode) {

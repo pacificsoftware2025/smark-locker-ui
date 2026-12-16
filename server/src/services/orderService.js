@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import { query } from '../config/db.js';
 import { ENV } from '../config/env.js';
 import { allocateCompartment, markCompartmentOccupied, markCompartmentAvailable } from './lockerService.js';
@@ -27,8 +28,16 @@ async function ensureOrderTimestampColumns() {
     ALTER TABLE orders ADD COLUMN IF NOT EXISTS delivered_at TIMESTAMP WITH TIME ZONE;
     ALTER TABLE orders ADD COLUMN IF NOT EXISTS completed_at TIMESTAMP WITH TIME ZONE;
     ALTER TABLE orders ADD COLUMN IF NOT EXISTS operator_id INT REFERENCES operators(id) ON DELETE SET NULL;
+    ALTER TABLE orders ADD COLUMN IF NOT EXISTS tracking_token VARCHAR(64);
     ALTER TABLE payments ADD COLUMN IF NOT EXISTS operator_id INT REFERENCES operators(id) ON DELETE SET NULL;
   `);
+  try {
+    await query(`
+      ALTER TABLE payment_attempts ADD COLUMN IF NOT EXISTS channel VARCHAR(20) NOT NULL DEFAULT 'kiosk';
+    `);
+  } catch (chanErr) {
+    // Non-blocking if payment_attempts is created later by ensureAdminTables()
+  }
   try {
     await query(`
       UPDATE orders o
@@ -92,6 +101,7 @@ export async function createDropoffOrder(data) {
   const assignedBox = allocated.box_number;
 
   const orderId = generateOrderId();
+  const trackingToken = crypto.randomBytes(16).toString('hex');
 
   // If no PostgreSQL database is connected, use in-memory store for local testing
   if (!ENV.databaseUrl) {
@@ -111,6 +121,7 @@ export async function createDropoffOrder(data) {
       selected_addons: rawAddons,
       status: 'dropped_off',
       claim_pin: '842019',
+      tracking_token: trackingToken,
     };
     inMemoryOrders.push(devOrder);
     return devOrder;
@@ -160,7 +171,7 @@ export async function createDropoffOrder(data) {
     // Non-blocking fallback
   }
 
-  // 4. Insert order junction record (linking customer_id, preference_id, station_id, operator_id)
+  // 4. Insert order junction record (linking customer_id, preference_id, station_id, operator_id, tracking_token)
   const insertSql = `
     INSERT INTO orders (
       id,
@@ -170,8 +181,9 @@ export async function createDropoffOrder(data) {
       operator_id,
       compartment_number,
       dropoff_box_number,
+      tracking_token,
       status
-    ) VALUES ($1, $2, $3, $4, $5, $6, $7, 'dropped_off')
+    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'dropped_off')
     RETURNING *;
   `;
 
@@ -183,6 +195,7 @@ export async function createDropoffOrder(data) {
     snapshotOperatorId,
     assignedBox,
     assignedBox,
+    trackingToken,
   ]);
 
   // 4. Insert selected add-ons & quantities into order_addons
@@ -796,6 +809,8 @@ export async function getOrderById(orderId) {
       o.dropoff_box_number,
       o.pickup_box_number,
       o.status,
+      o.claim_pin,
+      o.tracking_token,
       o.weight_kg,
       o.amount,
       o.is_paid,
@@ -807,6 +822,7 @@ export async function getOrderById(orderId) {
       o.completed_at,
       o.created_at,
       o.updated_at,
+      EXISTS (SELECT 1 FROM order_face_scans ofs WHERE ofs.order_id = o.id) AS has_face_scan,
       s.name AS station_name,
       c.name AS customer_name,
       c.phone AS customer_phone,

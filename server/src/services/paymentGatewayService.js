@@ -615,11 +615,15 @@ function parseReferenceInfo(rawReferenceInfo) {
 }
 
 /**
- * Initiates or reuses a live V5Pay Direct QRPH payment code for a customer's pickup order.
+ * Initiates or reuses a live V5Pay Direct QRPH payment code for a customer's pickup or online prepay order.
  */
-export async function initV5PayDirectQrForOrder(orderId, { forceRefresh = false } = {}) {
+export async function initV5PayDirectQrForOrder(
+  orderId,
+  { forceRefresh = false, channel = 'kiosk' } = {}
+) {
   await ensureAdminTables();
 
+  const cleanChannel = channel === 'online_tracker' ? 'online_tracker' : 'kiosk';
   const cleanOrderId = String(orderId || '').trim();
   if (!cleanOrderId) {
     throw makeHttpError('Order ID is required.', 400);
@@ -656,6 +660,17 @@ export async function initV5PayDirectQrForOrder(orderId, { forceRefresh = false 
       isPaid: true,
       epaymentEnabled: true,
     };
+  }
+
+  if (cleanChannel === 'online_tracker') {
+    const allowedOnlineStatuses = ['in_wash', 'ready_for_delivery', 'ready_for_pickup'];
+    if (!allowedOnlineStatuses.includes(String(order.status || '').toLowerCase())) {
+      return {
+        epaymentEnabled: true,
+        isPaid: false,
+        error: 'Online payment is available once your laundry has been weighed and billed.',
+      };
+    }
   }
 
   const { stationId: canonicalStationId, epaymentEnabled, account } =
@@ -713,12 +728,13 @@ export async function initV5PayDirectQrForOrder(orderId, { forceRefresh = false 
       `SELECT *
        FROM payment_attempts
        WHERE order_id = $1
+         AND COALESCE(channel, 'kiosk') = $3
          AND status IN ('waiting', 'processing')
          AND amount = $2
          AND (expires_at IS NULL OR expires_at > NOW() + INTERVAL '30 seconds')
        ORDER BY created_at DESC, id DESC
        LIMIT 1;`,
-      [order.id, amountStr]
+      [order.id, amountStr, cleanChannel]
     );
 
     if (existingAttemptRes.rows.length > 0) {
@@ -892,16 +908,17 @@ export async function initV5PayDirectQrForOrder(orderId, { forceRefresh = false 
         await query(
           `INSERT INTO payment_attempts (
              order_id, station_id, operator_id, payment_account_id, provider, mode,
-             product_type, merchant_order_no, provider_trans_id, amount, currency,
+             product_type, channel, merchant_order_no, provider_trans_id, amount, currency,
              status, qr_code, qr_code_url, deep_link, expires_at, raw_response_summary
            )
-           VALUES ($1, $2, $3, $4, 'v5pay', $5, 'QRPH_GCASH', $6, $7, $8, 'PHP', 'failed', NULL, NULL, $9, $10, $11);`,
+           VALUES ($1, $2, $3, $4, 'v5pay', $5, 'QRPH_GCASH', $6, $7, $8, $9, 'PHP', 'failed', NULL, NULL, $10, $11, $12);`,
           [
             order.id,
             canonicalStationId,
             effectiveOperatorId,
             account.id,
             account.mode,
+            cleanChannel,
             merchantOrderNo,
             transId,
             amountStr,
@@ -944,16 +961,17 @@ export async function initV5PayDirectQrForOrder(orderId, { forceRefresh = false 
       await query(
         `INSERT INTO payment_attempts (
            order_id, station_id, operator_id, payment_account_id, provider, mode,
-           product_type, merchant_order_no, provider_trans_id, amount, currency,
+           product_type, channel, merchant_order_no, provider_trans_id, amount, currency,
            status, qr_code, qr_code_url, deep_link, expires_at, raw_response_summary
          )
-         VALUES ($1, $2, $3, $4, 'v5pay', $5, 'QRPH_GCASH', $6, $7, $8, 'PHP', 'waiting', $9, $10, $11, $12, $13);`,
+         VALUES ($1, $2, $3, $4, 'v5pay', $5, 'QRPH_GCASH', $6, $7, $8, $9, 'PHP', 'waiting', $10, $11, $12, $13, $14);`,
         [
           order.id,
           canonicalStationId,
           effectiveOperatorId,
           account.id,
           account.mode,
+          cleanChannel,
           merchantOrderNo,
           transId,
           amountStr,
@@ -998,15 +1016,16 @@ export async function initV5PayDirectQrForOrder(orderId, { forceRefresh = false 
       await query(
         `INSERT INTO payment_attempts (
            order_id, station_id, operator_id, payment_account_id, provider, mode,
-           product_type, merchant_order_no, amount, currency, status, raw_response_summary
+           product_type, channel, merchant_order_no, amount, currency, status, raw_response_summary
          )
-         VALUES ($1, $2, $3, $4, 'v5pay', $5, 'QRPH_GCASH', $6, $7, 'PHP', 'processing', $8);`,
+         VALUES ($1, $2, $3, $4, 'v5pay', $5, 'QRPH_GCASH', $6, $7, $8, 'PHP', 'processing', $9);`,
         [
           order.id,
           canonicalStationId,
           effectiveOperatorId,
           account.id,
           account.mode,
+          cleanChannel,
           merchantOrderNo,
           amountStr,
           pendingSummary.slice(0, 500),
@@ -1054,15 +1073,16 @@ export async function initV5PayDirectQrForOrder(orderId, { forceRefresh = false 
     await query(
       `INSERT INTO payment_attempts (
          order_id, station_id, operator_id, payment_account_id, provider, mode,
-         product_type, merchant_order_no, amount, currency, status, raw_response_summary
+         product_type, channel, merchant_order_no, amount, currency, status, raw_response_summary
        )
-       VALUES ($1, $2, $3, $4, 'v5pay', $5, 'QRPH_GCASH', $6, $7, 'PHP', 'processing', $8);`,
+       VALUES ($1, $2, $3, $4, 'v5pay', $5, 'QRPH_GCASH', $6, $7, $8, 'PHP', 'processing', $9);`,
       [
         order.id,
         canonicalStationId,
         effectiveOperatorId,
         account.id,
         account.mode,
+        cleanChannel,
         merchantOrderNo,
         amountStr,
         timeoutSummary.slice(0, 500),
@@ -1121,6 +1141,7 @@ export async function finalizeV5PayOrderPayment({
   let pickupBoxToRelease = null;
   let finalPayRef = cleanTransId || cleanOrderNo;
   let settledAmount = 0;
+  let attemptChannelForLog = 'kiosk';
   let wasAlreadyPaid = false;
 
   const client = await pool.connect();
@@ -1136,10 +1157,13 @@ export async function finalizeV5PayOrderPayment({
       throw makeHttpError(`Payment attempt ${cleanOrderNo} not found.`, 404);
     }
     const attempt = attemptRes.rows[0];
+    const attemptChannel = attempt.channel || 'kiosk';
+    const isOnlinePrepay = attemptChannel === 'online_tracker';
     stationIdForLog = attempt.station_id;
     orderIdForLog = attempt.order_id;
     modeForLog = attempt.mode || 'sandbox';
     settledAmount = Number(attempt.amount);
+    attemptChannelForLog = attemptChannel;
 
     const orderRes = await client.query(
       'SELECT * FROM orders WHERE id = $1 FOR UPDATE;',
@@ -1191,7 +1215,7 @@ export async function finalizeV5PayOrderPayment({
     }
 
     finalPayRef = cleanTransId || attempt.provider_trans_id || cleanOrderNo;
-    pickupBoxToRelease = order.pickup_box_number || null;
+    pickupBoxToRelease = isOnlinePrepay ? null : (order.pickup_box_number || null);
 
     await client.query(
       `UPDATE payment_attempts
@@ -1204,16 +1228,27 @@ export async function finalizeV5PayOrderPayment({
       [cleanTransId, cleanSummary, attempt.id]
     );
 
-    await client.query(
-      `UPDATE orders
-       SET is_paid = TRUE,
-           payment_reference = $1,
-           status = 'completed',
-           completed_at = COALESCE(completed_at, CURRENT_TIMESTAMP),
-           updated_at = CURRENT_TIMESTAMP
-       WHERE id = $2;`,
-      [finalPayRef, order.id]
-    );
+    if (isOnlinePrepay) {
+      await client.query(
+        `UPDATE orders
+         SET is_paid = TRUE,
+             payment_reference = $1,
+             updated_at = CURRENT_TIMESTAMP
+         WHERE id = $2;`,
+        [finalPayRef, order.id]
+      );
+    } else {
+      await client.query(
+        `UPDATE orders
+         SET is_paid = TRUE,
+             payment_reference = $1,
+             status = 'completed',
+             completed_at = COALESCE(completed_at, CURRENT_TIMESTAMP),
+             updated_at = CURRENT_TIMESTAMP
+         WHERE id = $2;`,
+        [finalPayRef, order.id]
+      );
+    }
 
     await client.query(
       `INSERT INTO payments (
@@ -1255,7 +1290,7 @@ export async function finalizeV5PayOrderPayment({
     status: 'success',
     httpStatus: 200,
     referenceId: finalPayRef,
-    responseSummary: `V5Pay QRPH settled (PHP ${settledAmount.toFixed(2)}, orderNo ${cleanOrderNo}).`,
+    responseSummary: `V5Pay QRPH settled (${attemptChannelForLog}, PHP ${settledAmount.toFixed(2)}, orderNo ${cleanOrderNo}).`,
   });
 
   return {
