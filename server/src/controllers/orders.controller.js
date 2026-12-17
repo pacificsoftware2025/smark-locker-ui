@@ -1,7 +1,7 @@
-import crypto from 'crypto';
 import * as orderService from '../services/orderService.js';
 import * as lockerService from '../services/lockerService.js';
 import { isOperatorSmsGatewayActive } from '../services/smsService.js';
+import { safeEqual } from '../utils/safeEqual.js';
 import {
   initV5PayDirectQrForOrder,
   getOrderPaymentStatus,
@@ -23,17 +23,7 @@ export function isValidTrackingToken(storedToken, providedToken) {
   if (typeof storedToken !== 'string' || typeof providedToken !== 'string') {
     return false;
   }
-  const cleanStored = storedToken.trim();
-  const cleanProvided = providedToken.trim();
-  if (!cleanStored || !cleanProvided) {
-    return false;
-  }
-  const bufStored = Buffer.from(cleanStored, 'utf8');
-  const bufProvided = Buffer.from(cleanProvided, 'utf8');
-  if (bufStored.length !== bufProvided.length) {
-    return false;
-  }
-  return crypto.timingSafeEqual(bufStored, bufProvided);
+  return safeEqual(storedToken.trim(), providedToken.trim());
 }
 
 // Reads tracking token from X-Tracking-Token header first, falling back to body/query during transition
@@ -94,6 +84,7 @@ async function buildPickupVerifyPayload(order) {
     qrCodeUrl: null,
     deepLink: null,
     expiresAt: null,
+    expiresInSeconds: null,
     error: null,
   };
 
@@ -127,6 +118,7 @@ async function buildPickupVerifyPayload(order) {
     qrCodeUrl: paymentInit.qrCodeUrl || null,
     deepLink: paymentInit.deepLink || null,
     expiresAt: paymentInit.expiresAt || null,
+    expiresInSeconds: paymentInit.expiresInSeconds ?? null,
     paymentError: paymentInit.error || null,
   };
 }

@@ -49,6 +49,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 public class FaceScanPreviewView extends FrameLayout implements TextureView.SurfaceTextureListener {
     private static final String TAG = "FaceScanPreviewView";
@@ -102,9 +103,33 @@ public class FaceScanPreviewView extends FrameLayout implements TextureView.Surf
 
     private final Object frameLock = new Object();
     private FrameBitmapCallback pendingFrameCallback = null;
+    private final AtomicBoolean isCaptureInProgress = new AtomicBoolean(false);
+    private volatile LivenessScanSession activeSession = null;
 
     private interface FrameBitmapCallback {
         void onFrame(Bitmap bitmap);
+    }
+
+    private static void recycleBitmapSafely(Bitmap bitmap) {
+        if (bitmap != null && !bitmap.isRecycled()) {
+            bitmap.recycle();
+        }
+    }
+
+    private void releaseSessionLock(LivenessScanSession session) {
+        if (session != null) {
+            session.completed = true;
+        }
+        synchronized (frameLock) {
+            pendingFrameCallback = null;
+        }
+        if (activeSession == session) {
+            activeSession = null;
+            isCaptureInProgress.set(false);
+        } else if (session == null) {
+            activeSession = null;
+            isCaptureInProgress.set(false);
+        }
     }
 
     public FaceScanPreviewView(@NonNull ReactApplicationContext context) {
@@ -228,6 +253,7 @@ public class FaceScanPreviewView extends FrameLayout implements TextureView.Surf
     @Override
     protected void onDetachedFromWindow() {
         super.onDetachedFromWindow();
+        releaseSessionLock(activeSession);
         FaceScanModule.clearActivePreviewView(this);
         releaseAllCameras();
         stopCameraThread();
@@ -547,7 +573,12 @@ public class FaceScanPreviewView extends FrameLayout implements TextureView.Surf
             callback.onError("Camera is not ready yet. Please wait a moment.");
             return;
         }
+        if (!isCaptureInProgress.compareAndSet(false, true)) {
+            callback.onError("Face verification is already in progress. Please wait.");
+            return;
+        }
         LivenessScanSession session = new LivenessScanSession();
+        activeSession = session;
         captureNextFrame(0, session, callback);
     }
 
@@ -557,35 +588,46 @@ public class FaceScanPreviewView extends FrameLayout implements TextureView.Surf
         }
 
         if (!isCameraReady || faceEmbedder == null || faceDetector == null) {
-            session.completed = true;
+            releaseSessionLock(session);
             callback.onError("Camera stopped before face verification completed.");
             return;
         }
 
         if (session.sawEyesOpenBeforeBlink && session.sawBlinkClosed && session.sawBlinkReopen && session.collected.size() >= SCAN_FRAME_COUNT) {
-            session.completed = true;
-            float[] averaged = FaceEmbedder.averageEmbeddings(session.collected);
+            float[] averaged;
+            synchronized (session.collected) {
+                averaged = FaceEmbedder.averageEmbeddings(session.collected);
+            }
+            releaseSessionLock(session);
             callback.onSuccess(averaged, activeCameraLabel);
             return;
         }
 
         if (attempt >= MAX_LIVENESS_ATTEMPTS) {
-            session.completed = true;
             if (!session.sawEyesOpenBeforeBlink || !session.sawBlinkClosed || !session.sawBlinkReopen) {
+                releaseSessionLock(session);
                 callback.onError("Liveness check failed. Please look at the camera with eyes open, then blink once.");
                 return;
             }
-            if (session.collected.isEmpty()) {
-                callback.onError("No clear face detected. Please look straight at the camera and try again.");
-                return;
+            float[] averaged;
+            synchronized (session.collected) {
+                if (session.collected.isEmpty()) {
+                    releaseSessionLock(session);
+                    callback.onError("No clear face detected. Please look straight at the camera and try again.");
+                    return;
+                }
+                averaged = FaceEmbedder.averageEmbeddings(session.collected);
             }
-            float[] averaged = FaceEmbedder.averageEmbeddings(session.collected);
+            releaseSessionLock(session);
             callback.onSuccess(averaged, activeCameraLabel);
             return;
         }
 
         if (usingUvcMode || singleStreamMode || imageReader == null) {
             mainHandler.post(() -> {
+                if (session.completed) {
+                    return;
+                }
                 Bitmap bmp = textureView.getBitmap();
                 processCapturedBitmap(bmp, attempt, session, callback);
             });
@@ -599,9 +641,11 @@ public class FaceScanPreviewView extends FrameLayout implements TextureView.Surf
 
     private void processCapturedBitmap(Bitmap bitmap, int attempt, LivenessScanSession session, EmbeddingResultCallback callback) {
         if (session.completed) {
+            recycleBitmapSafely(bitmap);
             return;
         }
         if (bitmap == null || faceDetector == null || faceEmbedder == null) {
+            recycleBitmapSafely(bitmap);
             scheduleNextFrame(attempt + 1, session, callback);
             return;
         }
@@ -610,6 +654,7 @@ public class FaceScanPreviewView extends FrameLayout implements TextureView.Surf
         faceDetector.process(inputImage)
                 .addOnSuccessListener(faces -> {
                     if (session.completed) {
+                        recycleBitmapSafely(bitmap);
                         return;
                     }
                     if (faces != null && !faces.isEmpty()) {
@@ -618,6 +663,7 @@ public class FaceScanPreviewView extends FrameLayout implements TextureView.Surf
                         float yaw = Math.abs(primaryFace.getHeadEulerAngleY());
                         float pitch = Math.abs(primaryFace.getHeadEulerAngleX());
                         if (yaw > 25f || pitch > 25f) {
+                            recycleBitmapSafely(bitmap);
                             scheduleNextFrame(attempt + 1, session, callback);
                             return;
                         }
@@ -627,6 +673,7 @@ public class FaceScanPreviewView extends FrameLayout implements TextureView.Surf
                         Float leftOpen = primaryFace.getLeftEyeOpenProbability();
                         Float rightOpen = primaryFace.getRightEyeOpenProbability();
                         if (leftOpen == null || rightOpen == null) {
+                            recycleBitmapSafely(bitmap);
                             scheduleNextFrame(attempt + 1, session, callback);
                             return;
                         }
@@ -638,6 +685,7 @@ public class FaceScanPreviewView extends FrameLayout implements TextureView.Surf
                             if (eyesAreOpen) {
                                 session.sawEyesOpenBeforeBlink = true;
                             }
+                            recycleBitmapSafely(bitmap);
                             scheduleNextFrame(attempt + 1, session, callback);
                             return;
                         }
@@ -646,41 +694,53 @@ public class FaceScanPreviewView extends FrameLayout implements TextureView.Surf
                             if (eyesAreClosed) {
                                 session.sawBlinkClosed = true;
                             }
+                            recycleBitmapSafely(bitmap);
                             scheduleNextFrame(attempt + 1, session, callback);
                             return;
                         }
 
                         if (!eyesAreOpen) {
+                            recycleBitmapSafely(bitmap);
                             scheduleNextFrame(attempt + 1, session, callback);
                             return;
                         }
 
                         session.sawBlinkReopen = true;
 
-                        if (backgroundExecutor.isShutdown()) {
-                            session.completed = true;
+                        if (backgroundExecutor.isShutdown() || faceEmbedder == null) {
+                            recycleBitmapSafely(bitmap);
+                            releaseSessionLock(session);
                             callback.onError("Camera stopped before face verification completed.");
                             return;
                         }
 
                         backgroundExecutor.execute(() -> {
                             try {
-                                float[] emb = faceEmbedder.getAlignedEmbedding(bitmap, primaryFace);
-                                if (emb != null) {
-                                    synchronized (session.collected) {
-                                        session.collected.add(emb);
+                                FaceEmbedder embedder = faceEmbedder;
+                                if (!session.completed && embedder != null && !bitmap.isRecycled()) {
+                                    float[] emb = embedder.getAlignedEmbedding(bitmap, primaryFace);
+                                    if (emb != null) {
+                                        synchronized (session.collected) {
+                                            session.collected.add(emb);
+                                        }
                                     }
                                 }
                             } catch (Exception ex) {
                                 Log.w(TAG, "Frame embedding error", ex);
+                            } finally {
+                                recycleBitmapSafely(bitmap);
                             }
                             scheduleNextFrame(attempt + 1, session, callback);
                         });
                     } else {
+                        recycleBitmapSafely(bitmap);
                         scheduleNextFrame(attempt + 1, session, callback);
                     }
                 })
-                .addOnFailureListener(e -> scheduleNextFrame(attempt + 1, session, callback));
+                .addOnFailureListener(e -> {
+                    recycleBitmapSafely(bitmap);
+                    scheduleNextFrame(attempt + 1, session, callback);
+                });
     }
 
     private void scheduleNextFrame(int nextAttempt, LivenessScanSession session, EmbeddingResultCallback callback) {
@@ -691,6 +751,7 @@ public class FaceScanPreviewView extends FrameLayout implements TextureView.Surf
     }
 
     private Bitmap yuv420ImageToBitmap(Image image) {
+        Bitmap raw = null;
         try {
             Image.Plane[] planes = image.getPlanes();
             ByteBuffer yBuffer = planes[0].getBuffer();
@@ -707,14 +768,18 @@ public class FaceScanPreviewView extends FrameLayout implements TextureView.Surf
             uBuffer.get(nv21, ySize + vSize, uSize);
 
             YuvImage yuvImage = new YuvImage(nv21, ImageFormat.NV21, image.getWidth(), image.getHeight(), null);
-            ByteArrayOutputStream out = new ByteArrayOutputStream();
-            yuvImage.compressToJpeg(new Rect(0, 0, image.getWidth(), image.getHeight()), 90, out);
-            byte[] jpegBytes = out.toByteArray();
-            Bitmap raw = BitmapFactory.decodeByteArray(jpegBytes, 0, jpegBytes.length);
+            byte[] jpegBytes;
+            try (ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+                yuvImage.compressToJpeg(new Rect(0, 0, image.getWidth(), image.getHeight()), 90, out);
+                jpegBytes = out.toByteArray();
+            }
+            raw = BitmapFactory.decodeByteArray(jpegBytes, 0, jpegBytes.length);
             if (raw == null) return null;
 
             if (sensorOrientation == 0 && currentLensFacing != CameraCharacteristics.LENS_FACING_FRONT) {
-                return raw;
+                Bitmap result = raw;
+                raw = null;
+                return result;
             }
             Matrix matrix = new Matrix();
             if (sensorOrientation != 0 && currentLensFacing != CameraCharacteristics.LENS_FACING_EXTERNAL) {
@@ -723,9 +788,15 @@ public class FaceScanPreviewView extends FrameLayout implements TextureView.Surf
             if (currentLensFacing == CameraCharacteristics.LENS_FACING_FRONT) {
                 matrix.postScale(-1f, 1f);
             }
-            return Bitmap.createBitmap(raw, 0, 0, raw.getWidth(), raw.getHeight(), matrix, true);
+            Bitmap transformed = Bitmap.createBitmap(raw, 0, 0, raw.getWidth(), raw.getHeight(), matrix, true);
+            if (transformed == raw) {
+                raw = null;
+            }
+            return transformed;
         } catch (Exception e) {
             return null;
+        } finally {
+            recycleBitmapSafely(raw);
         }
     }
 }

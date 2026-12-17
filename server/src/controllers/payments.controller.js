@@ -36,7 +36,7 @@ export async function handleCreateOperatorMerchant(req, res, next) {
       merchantNo,
       appKey,
       secretKey,
-      signType = 'MD5',
+      signType = 'HMAC-SHA256',
       isEnabled = true,
     } = req.body || {};
 

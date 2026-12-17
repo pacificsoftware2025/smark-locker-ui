@@ -870,18 +870,24 @@ export async function listAllStationsFleet() {
 }
 
 /**
- * Lists recent Super Admin audit logs joined with super_admins name and email.
+ * Lists paginated Super Admin audit logs joined with super_admins name and email.
  */
-export async function listAdminAuditLogs({ action = '', limit = 100 } = {}) {
+export async function listAdminAuditLogs({ action = '', page = 1, limit = 25 } = {}) {
   await ensureAdminTables();
+
+  let safePage = Number(page);
+  if (!Number.isInteger(safePage) || safePage < 1) {
+    safePage = 1;
+  }
 
   let safeLimit = Number(limit);
   if (!Number.isInteger(safeLimit) || safeLimit <= 0) {
-    safeLimit = 100;
+    safeLimit = 25;
   }
   if (safeLimit > 200) {
     safeLimit = 200;
   }
+  const offset = (safePage - 1) * safeLimit;
 
   const params = [];
   const conditions = ["al.action <> 'AUTO_SUSPEND_EXPIRED_OPERATOR'"];
@@ -892,8 +898,19 @@ export async function listAdminAuditLogs({ action = '', limit = 100 } = {}) {
   }
   const whereClause = `WHERE ${conditions.join(' AND ')}`;
 
+  const countRes = await query(
+    `SELECT COUNT(*) AS total
+     FROM admin_audit_logs al
+     ${whereClause};`,
+    params
+  );
+  const total = Number(countRes.rows[0]?.total || 0);
+  const totalPages = Math.max(1, Math.ceil(total / safeLimit));
+
   params.push(safeLimit);
   const limitIdx = params.length;
+  params.push(offset);
+  const offsetIdx = params.length;
 
   const sql = `
     SELECT
@@ -911,11 +928,12 @@ export async function listAdminAuditLogs({ action = '', limit = 100 } = {}) {
     LEFT JOIN super_admins sa ON sa.id = al.super_admin_id
     ${whereClause}
     ORDER BY al.created_at DESC, al.id DESC
-    LIMIT $${limitIdx};
+    LIMIT $${limitIdx}
+    OFFSET $${offsetIdx};
   `;
 
   const result = await query(sql, params);
-  return result.rows.map((row) => ({
+  const logs = result.rows.map((row) => ({
     id: Number(row.id),
     superAdminId: row.super_admin_id ? Number(row.super_admin_id) : null,
     adminName: row.admin_name || null,
@@ -927,9 +945,33 @@ export async function listAdminAuditLogs({ action = '', limit = 100 } = {}) {
     ipAddress: row.ip_address || null,
     createdAt: row.created_at,
   }));
+
+  return {
+    logs,
+    pagination: {
+      page: safePage,
+      limit: safeLimit,
+      total,
+      totalPages,
+    },
+  };
 }
 
 const MASTER_PIN_SETTING_KEY = 'kiosk_master_pin';
+const WEAK_MASTER_PINS = new Set([
+  '000000',
+  '111111',
+  '222222',
+  '333333',
+  '444444',
+  '555555',
+  '666666',
+  '777777',
+  '888888',
+  '999999',
+  '123456',
+  '654321',
+]);
 
 /**
  * Returns whether a custom Kiosk Master Setup PIN is set in platform_settings
@@ -970,15 +1012,47 @@ export async function getKioskMasterPinStatus() {
 }
 
 /**
- * Validates and updates the hashed 6-digit Kiosk Master Setup PIN in platform_settings.
+ * Validates current Super Admin password + non-trivial 6-digit PIN, then updates
+ * the hashed Kiosk Master Setup PIN in platform_settings.
  */
-export async function updateKioskMasterPin({ pin, adminId, ipAddress }) {
+export async function updateKioskMasterPin({ pin, currentPassword, adminId, ipAddress }) {
   await ensureAdminTables();
 
   const cleanPin = String(pin || '').trim();
   if (!/^\d{6}$/.test(cleanPin)) {
     const err = new Error('Kiosk Master Setup PIN must be exactly 6 numeric digits.');
     err.statusCode = 400;
+    throw err;
+  }
+
+  if (WEAK_MASTER_PINS.has(cleanPin)) {
+    const err = new Error(
+      'This PIN is too easy to guess (e.g., 000000, 123456, 999999). Please choose a stronger 6-digit PIN.'
+    );
+    err.statusCode = 400;
+    throw err;
+  }
+
+  if (!currentPassword || typeof currentPassword !== 'string') {
+    const err = new Error('Current Super Admin password is required to update the Kiosk Master Setup PIN.');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const numAdminId = Number(adminId);
+  if (!Number.isInteger(numAdminId) || numAdminId <= 0) {
+    const err = new Error('Authenticated Super Admin identity is required.');
+    err.statusCode = 401;
+    throw err;
+  }
+
+  const adminRes = await query(
+    'SELECT id, password_hash FROM super_admins WHERE id = $1 LIMIT 1',
+    [numAdminId]
+  );
+  if (!adminRes.rows || adminRes.rows.length === 0 || !verifyPassword(currentPassword, adminRes.rows[0].password_hash)) {
+    const err = new Error('Invalid current Super Admin password.');
+    err.statusCode = 403;
     throw err;
   }
 

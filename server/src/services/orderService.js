@@ -1297,8 +1297,8 @@ export async function deliverCleanOrder(orderId, stationId, boxNumber) {
     throw err;
   }
 
-  // Generate 6-digit claim PIN
-  const claimPin = Math.floor(100000 + Math.random() * 900000).toString();
+  // Generate 6-digit claim PIN using cryptographically strong CSPRNG
+  const claimPin = String(crypto.randomInt(100000, 1000000));
 
   let committedOrder = null;
   const client = await pool.connect();

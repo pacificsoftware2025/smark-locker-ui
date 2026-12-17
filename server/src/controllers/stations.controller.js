@@ -81,11 +81,8 @@ function isValidMachineId(id) {
 }
 
 function getClientIp(req) {
-  const forwarded = req.headers['x-forwarded-for'];
-  if (typeof forwarded === 'string' && forwarded.trim() !== '') {
-    return forwarded.split(',')[0].trim();
-  }
-  return req.ip || null;
+  // Rely on Express trust proxy (configured in app.js) so spoofed X-Forwarded-For prefixes are ignored.
+  return req.ip || (req.socket && req.socket.remoteAddress) || null;
 }
 
 // POST /api/stations/pair-request (Super Admin initiates remote pairing and assigns to an Operator)
@@ -272,7 +269,8 @@ export async function handleUnbindStation(req, res, next) {
       });
     }
 
-    const result = await lockerService.unbindLockerStation(stationId, null);
+    const force = Boolean(req.body && req.body.force === true);
+    const result = await lockerService.unbindLockerStation(stationId, null, { force });
 
     try {
       await adminService.recordAdminAuditLog({
@@ -282,7 +280,8 @@ export async function handleUnbindStation(req, res, next) {
         targetId: String(stationId).trim().toUpperCase(),
         details: {
           stationName: result.name || null,
-          bindingStatus: result.binding_status || 'UNREGISTERED',
+          bindingStatus: result.binding_status || 'UNBOUND',
+          forced: force,
         },
         ipAddress: getClientIp(req),
       });
@@ -292,12 +291,17 @@ export async function handleUnbindStation(req, res, next) {
 
     return res.status(200).json({
       success: true,
-      message: `Locker station ${stationId} has been unbound. The kiosk terminal will reset to Generate Locker ID mode.`,
+      message: `Locker station ${stationId} is now UNBOUND. The kiosk terminal will reset to Unassigned pairing mode.`,
       data: result,
     });
   } catch (err) {
     if (err.statusCode) {
-      return res.status(err.statusCode).json({ success: false, message: err.message });
+      return res.status(err.statusCode).json({
+        success: false,
+        message: err.message,
+        ...(err.code ? { code: err.code } : {}),
+        ...(typeof err.occupiedCount === 'number' ? { occupiedCount: err.occupiedCount } : {}),
+      });
     }
     next(err);
   }

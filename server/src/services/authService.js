@@ -1,7 +1,13 @@
 import crypto from 'crypto';
 import { query } from '../config/db.js';
 import { signJwt } from '../middleware/auth.js';
+import { safeEqual } from '../utils/safeEqual.js';
 import { recordSystemLog } from './systemLogService.js';
+
+export const PBKDF2_ITERATIONS = 210000;
+const LEGACY_PBKDF2_ITERATIONS = 10000;
+const PBKDF2_KEYLEN = 64;
+const PBKDF2_DIGEST = 'sha512';
 
 // ==============================================================================
 // AUTHENTICATION & OPERATOR SERVICE: authService.js
@@ -9,31 +15,63 @@ import { recordSystemLog } from './systemLogService.js';
 // ==============================================================================
 
 /**
- * Hashes a plaintext password using PBKDF2 with SHA-512 and a random salt.
+ * Hashes a plaintext password using PBKDF2-SHA512 at 210,000 iterations with a random salt.
+ * Encodes the algorithm and iteration count so future upgrades remain backward-compatible.
  */
 export function hashPassword(password) {
   const salt = crypto.randomBytes(16).toString('hex');
-  const hash = crypto.pbkdf2Sync(password, salt, 10000, 64, 'sha512').toString('hex');
-  return `${salt}:${hash}`;
+  const hash = crypto
+    .pbkdf2Sync(password, salt, PBKDF2_ITERATIONS, PBKDF2_KEYLEN, PBKDF2_DIGEST)
+    .toString('hex');
+  return `pbkdf2_sha512$${PBKDF2_ITERATIONS}$${salt}$${hash}`;
 }
 
 /**
- * Verifies a plaintext password against a stored salt:hash string.
- * Rejects legacy unhashed values without a PBKDF2 salt:hash pair.
+ * Verifies a plaintext password against either:
+ * - Current format: pbkdf2_sha512$<iterations>$<salt>$<hash>
+ * - Legacy format: <salt>:<hash> (10,000 iterations)
+ * Rejects unhashed strings and mismatched hex lengths before timingSafeEqual.
  */
 export function verifyPassword(password, storedPasswordHash) {
-  if (!storedPasswordHash || typeof storedPasswordHash !== 'string') return false;
-  if (!storedPasswordHash.includes(':')) {
+  if (typeof password !== 'string' || !storedPasswordHash || typeof storedPasswordHash !== 'string') {
     return false;
   }
-  const [salt, originalHash] = storedPasswordHash.split(':');
-  if (!salt || !originalHash) return false;
 
-  const hashToVerify = crypto.pbkdf2Sync(password, salt, 10000, 64, 'sha512').toString('hex');
-  const storedBuf = Buffer.from(originalHash, 'hex');
-  const verifyBuf = Buffer.from(hashToVerify, 'hex');
-  if (storedBuf.length !== verifyBuf.length) return false;
-  return crypto.timingSafeEqual(storedBuf, verifyBuf);
+  let iterations = LEGACY_PBKDF2_ITERATIONS;
+  let salt = '';
+  let originalHash = '';
+
+  if (storedPasswordHash.startsWith('pbkdf2_sha512$')) {
+    const parts = storedPasswordHash.split('$');
+    if (parts.length !== 4) {
+      return false;
+    }
+    iterations = Number.parseInt(parts[1], 10);
+    salt = parts[2];
+    originalHash = parts[3];
+    if (!Number.isInteger(iterations) || iterations < LEGACY_PBKDF2_ITERATIONS) {
+      return false;
+    }
+  } else if (storedPasswordHash.includes(':')) {
+    const parts = storedPasswordHash.split(':');
+    if (parts.length !== 2) {
+      return false;
+    }
+    salt = parts[0];
+    originalHash = parts[1];
+  } else {
+    return false;
+  }
+
+  if (!salt || !originalHash || !/^[0-9a-f]+$/i.test(originalHash)) {
+    return false;
+  }
+
+  const hashToVerify = crypto
+    .pbkdf2Sync(password, salt, iterations, PBKDF2_KEYLEN, PBKDF2_DIGEST)
+    .toString('hex');
+
+  return safeEqual(originalHash.toLowerCase(), hashToVerify.toLowerCase(), 'hex');
 }
 
 /**
@@ -635,8 +673,8 @@ export async function updateRiderPasswordByOperator(riderId, operatorId, newPass
     throw err;
   }
 
-  if (!newPassword || typeof newPassword !== 'string' || newPassword.length < 6) {
-    const err = new Error('New password must be at least 6 characters long.');
+  if (!newPassword || typeof newPassword !== 'string' || newPassword.length < 10) {
+    const err = new Error('New password must be at least 10 characters long.');
     err.statusCode = 400;
     throw err;
   }

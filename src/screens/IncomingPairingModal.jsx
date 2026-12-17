@@ -24,14 +24,24 @@ export function IncomingPairingModal(props) {
   const [enteredCode, setEnteredCode] = useState('');
   const [validationError, setValidationError] = useState('');
 
+  // useRef acts like a persistent mutable box that keeps the latest callback without restarting the timer.
+  const onTimeoutRef = useRef(onTimeout);
+  const timeoutFiredRef = useRef(false);
+
+  useEffect(function () {
+    onTimeoutRef.current = onTimeout;
+  }, [onTimeout]);
+
   // useEffect runs like window.addEventListener('load') / setup cleanup whenever visibility changes.
   useEffect(function () {
     if (!visible) {
+      timeoutFiredRef.current = false;
       setEnteredCode('');
       setValidationError('');
       return undefined;
     }
 
+    timeoutFiredRef.current = false;
     setEnteredCode('');
     setValidationError('');
 
@@ -43,23 +53,26 @@ export function IncomingPairingModal(props) {
     setSecondsLeft(initialSeconds);
 
     if (initialSeconds <= 0) {
-      if (onTimeout) {
-        onTimeout();
+      if (!timeoutFiredRef.current && onTimeoutRef.current) {
+        timeoutFiredRef.current = true;
+        onTimeoutRef.current();
       }
       return undefined;
     }
 
+    // Track deadline via Date.now() outside setSecondsLeft so timer completion
+    // invokes parent callback only once rather than inside a React state updater.
+    const deadlineMs = Date.now() + initialSeconds * 1000;
     const timerId = setInterval(function () {
-      setSecondsLeft(function (prev) {
-        if (prev <= 1) {
-          clearInterval(timerId);
-          if (onTimeout) {
-            onTimeout();
-          }
-          return 0;
+      const remaining = Math.max(0, Math.ceil((deadlineMs - Date.now()) / 1000));
+      setSecondsLeft(remaining);
+      if (remaining <= 0) {
+        clearInterval(timerId);
+        if (!timeoutFiredRef.current && onTimeoutRef.current) {
+          timeoutFiredRef.current = true;
+          onTimeoutRef.current();
         }
-        return prev - 1;
-      });
+      }
     }, 1000);
 
     return function () {

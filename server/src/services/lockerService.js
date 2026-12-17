@@ -343,8 +343,8 @@ export async function requestStationPairing({ stationId, stationName, address, b
     // fallback
   }
 
-  // Generate 6-digit pairing verification code
-  const pairingCode = String(Math.floor(100000 + Math.random() * 900000));
+  // Generate 6-digit pairing verification code using cryptographically strong CSPRNG
+  const pairingCode = String(crypto.randomInt(100000, 1000000));
 
   const sql = `
     INSERT INTO locker_stations (
@@ -590,8 +590,8 @@ export async function declineStationPairing(stationId) {
   };
 }
 
-// 3B. Operator unbinds a locker station, detaching it from their account and triggering kiosk reset
-export async function unbindLockerStation(stationId, operatorId) {
+// 3B. Operator/Super Admin unbinds a locker station, detaching it and resetting kiosk to UNBOUND
+export async function unbindLockerStation(stationId, operatorId, { force = false } = {}) {
   if (!stationId) {
     const err = new Error('Station ID is required to unbind.');
     err.statusCode = 400;
@@ -623,6 +623,23 @@ export async function unbindLockerStation(stationId, operatorId) {
     throw err;
   }
 
+  const occupiedRes = await query(
+    `SELECT COUNT(*) AS occupied_count
+     FROM locker_compartments
+     WHERE station_id = $1 AND status = 'occupied'`,
+    [normStationId]
+  );
+  const occupiedCount = Number(occupiedRes.rows && occupiedRes.rows[0] ? occupiedRes.rows[0].occupied_count : 0);
+  if (occupiedCount > 0 && !force) {
+    const err = new Error(
+      `Cannot unbind station ${normStationId}: ${occupiedCount} compartment(s) are still occupied. Confirm force unbind to override.`
+    );
+    err.statusCode = 409;
+    err.code = 'OCCUPIED_COMPARTMENTS';
+    err.occupiedCount = occupiedCount;
+    throw err;
+  }
+
   await ensureAdminTables();
 
   // Mark station as UNBOUND, revoke its per-station device token, and detach operator_id & payment link
@@ -647,9 +664,14 @@ export async function unbindLockerStation(stationId, operatorId) {
     category: 'system',
     sourceId: normStationId,
     tag: 'Machine Unbound',
-    severity: 'info',
-    message: `[${normStationId}] Locker station (${existing.name || normStationId}) was unbound from operator.`,
-    details: { stationId: normStationId, previousOperatorId: existing.operator_id || null },
+    severity: force && occupiedCount > 0 ? 'warn' : 'info',
+    message: `[${normStationId}] Locker station (${existing.name || normStationId}) was unbound from operator${force && occupiedCount > 0 ? ` (forced with ${occupiedCount} occupied box(es))` : ''}.`,
+    details: {
+      stationId: normStationId,
+      previousOperatorId: existing.operator_id || null,
+      forced: Boolean(force),
+      occupiedCount,
+    },
   });
 
   return updateRes.rows[0];

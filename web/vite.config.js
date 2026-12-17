@@ -1,9 +1,10 @@
+import fs from 'fs';
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import path from 'path';
 
-export default defineConfig({
-  root: path.resolve(__dirname),
+export default defineConfig(({ mode }) => ({
+  root: fs.realpathSync.native(path.resolve(__dirname)),
   plugins: [react()],
   resolve: {
     alias: {
@@ -21,10 +22,10 @@ export default defineConfig({
   },
   server: {
     port: 5173,
-    host: true,
+    host: 'localhost',
   },
   define: {
     global: 'window',
-    __DEV__: JSON.stringify(true),
+    __DEV__: JSON.stringify(mode !== 'production'),
   },
-});
+}));

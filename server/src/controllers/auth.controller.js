@@ -20,8 +20,8 @@ export async function handleRegister(req, res, next) {
     if (!email || typeof email !== 'string' || !email.includes('@')) {
       return res.status(400).json({ success: false, message: 'Valid email address is required' });
     }
-    if (!password || typeof password !== 'string' || password.length < 6) {
-      return res.status(400).json({ success: false, message: 'Password must be at least 6 characters long' });
+    if (!password || typeof password !== 'string' || password.length < 10) {
+      return res.status(400).json({ success: false, message: 'Password must be at least 10 characters long' });
     }
 
     const result = await authService.registerOperator({
@@ -149,8 +149,8 @@ export async function handleRegisterRider(req, res, next) {
     if (!email || typeof email !== 'string' || !email.includes('@')) {
       return res.status(400).json({ success: false, message: 'Valid email address is required' });
     }
-    if (!password || typeof password !== 'string' || password.length < 6) {
-      return res.status(400).json({ success: false, message: 'Password must be at least 6 characters long' });
+    if (!password || typeof password !== 'string' || password.length < 10) {
+      return res.status(400).json({ success: false, message: 'Password must be at least 10 characters long' });
     }
 
     let ownerOperatorId = null;
@@ -281,10 +281,10 @@ export async function handleUpdateRiderPassword(req, res, next) {
     const { password } = req.body;
     const operatorId = req.user ? req.user.id : null;
 
-    if (!password || typeof password !== 'string' || password.length < 6) {
+    if (!password || typeof password !== 'string' || password.length < 10) {
       return res.status(400).json({
         success: false,
-        message: 'New password must be at least 6 characters long',
+        message: 'New password must be at least 10 characters long',
       });
     }
 

@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import { ENV } from '../config/env.js';
 import { query } from '../config/db.js';
+import { safeEqual } from '../utils/safeEqual.js';
 import { syncExpiredOperators } from '../services/authService.js';
 
 function base64UrlEncode(input) {
@@ -15,13 +16,6 @@ function base64UrlDecode(input) {
   let str = String(input).replace(/-/g, '+').replace(/_/g, '/');
   while (str.length % 4) str += '=';
   return Buffer.from(str, 'base64').toString('utf8');
-}
-
-function safeEqual(a, b) {
-  const bufA = Buffer.from(String(a || ''), 'utf8');
-  const bufB = Buffer.from(String(b || ''), 'utf8');
-  if (bufA.length !== bufB.length) return false;
-  return crypto.timingSafeEqual(bufA, bufB);
 }
 
 /**

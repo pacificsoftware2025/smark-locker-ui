@@ -1,3 +1,4 @@
+import { ENV } from '../config/env.js';
 import { recordSystemLog } from '../services/systemLogService.js';
 
 // ==============================================================================
@@ -27,8 +28,13 @@ export function errorHandler(err, req, res, next) {
     }).catch(function () {});
   }
 
+  let clientMessage = err.message || 'Internal Server Error';
+  if (statusCode >= 500 && ENV.nodeEnv === 'production') {
+    clientMessage = 'Internal Server Error';
+  }
+
   res.status(statusCode).json({
     success: false,
-    message: err.message || 'Internal Server Error',
+    message: clientMessage,
   });
 }

@@ -75,8 +75,20 @@ public class AdVideoViewManager extends SimpleViewManager<FrameLayout> {
         AdVideoHolder holder = (AdVideoHolder) tag;
         VideoView videoView = holder.videoView;
 
-        if (uriString == null || uriString.trim().isEmpty()) {
+        String trimmedUri = uriString == null ? "" : uriString.trim();
+        if (trimmedUri.isEmpty()) {
             videoView.stopPlayback();
+            return;
+        }
+
+        Uri parsedUri = Uri.parse(trimmedUri);
+        String scheme = parsedUri.getScheme();
+        String host = parsedUri.getHost();
+        if (scheme == null || !"https".equalsIgnoreCase(scheme) || host == null || host.trim().isEmpty()) {
+            videoView.stopPlayback();
+            WritableMap payload = Arguments.createMap();
+            payload.putString("reason", "Only HTTPS video URIs are permitted.");
+            emitEvent(container, "topAdVideoError", payload);
             return;
         }
 
@@ -102,7 +114,7 @@ public class AdVideoViewManager extends SimpleViewManager<FrameLayout> {
             return true;
         });
 
-        videoView.setVideoURI(Uri.parse(uriString.trim()));
+        videoView.setVideoURI(parsedUri);
     }
 
     @ReactProp(name = "muted", defaultBoolean = true)

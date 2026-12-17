@@ -60,12 +60,27 @@ function normalizeMode(mode = 'sandbox') {
   return clean;
 }
 
-function normalizeSignType(signType = 'MD5') {
+function normalizeSignType(signType = 'HMAC-SHA256') {
   const clean = String(signType || '').trim().toUpperCase();
   if (!ALLOWED_SIGN_TYPES.includes(clean)) {
     throw makeHttpError("Invalid signType. Must be 'MD5' or 'HMAC-SHA256'.", 400);
   }
   return clean;
+}
+
+function computeExpiresInSeconds(expiresAtValue) {
+  if (!expiresAtValue) {
+    return null;
+  }
+  const expiresMs = new Date(expiresAtValue).getTime();
+  if (Number.isNaN(expiresMs)) {
+    return null;
+  }
+  const diffSeconds = Math.floor((expiresMs - Date.now()) / 1000);
+  if (diffSeconds < 0) {
+    return 0;
+  }
+  return diffSeconds;
 }
 
 function requireTrimmedField(value, fieldLabel) {
@@ -99,7 +114,7 @@ function formatOperatorPaymentAccount(row) {
     merchantName: row.merchant_name,
     merchantNo: row.merchant_no,
     appKey: row.app_key,
-    signType: row.sign_type || 'MD5',
+    signType: row.sign_type || 'HMAC-SHA256',
     isEnabled: Boolean(row.is_enabled),
     hasSecretKey: secretInfo.hasKey,
     secretKeyMasked: secretInfo.masked,
@@ -185,7 +200,7 @@ export async function createOperatorPaymentAccount({
   merchantNo,
   appKey,
   secretKey,
-  signType = 'MD5',
+  signType = 'HMAC-SHA256',
   isEnabled = true,
 }) {
   await ensureAdminTables();
@@ -426,7 +441,7 @@ export async function testOperatorPaymentAccountConnection({ accountId, operator
   }
 
   const mode = account.mode || 'sandbox';
-  const signType = account.sign_type || 'MD5';
+  const signType = account.sign_type || 'HMAC-SHA256';
   const nonce = String(Date.now());
   const params = {
     merchantNo: String(account.merchant_no).trim(),
@@ -593,7 +608,7 @@ export async function getActiveStationV5PayAccount(stationId) {
           merchantNo: row.merchant_no,
           appKey: row.app_key,
           secretKeyEncrypted: row.secret_key_encrypted,
-          signType: row.sign_type || 'MD5',
+          signType: row.sign_type || 'HMAC-SHA256',
         }
       : null;
 
@@ -827,6 +842,7 @@ export async function initV5PayDirectQrForOrder(
           deepLink: existing.deep_link || null,
           paymentLink: existing.payment_link || null,
           expiresAt: existing.expires_at ? new Date(existing.expires_at).toISOString() : null,
+          expiresInSeconds: computeExpiresInSeconds(existing.expires_at),
         };
       }
     }
@@ -1050,6 +1066,7 @@ export async function initV5PayDirectQrForOrder(
           deepLink,
           paymentLink,
           expiresAt: expiresAtDate ? expiresAtDate.toISOString() : null,
+          expiresInSeconds: computeExpiresInSeconds(expiresAtDate),
           error: missingErrorMsg,
         };
       }
@@ -1107,6 +1124,7 @@ export async function initV5PayDirectQrForOrder(
         deepLink,
         paymentLink,
         expiresAt: expiresAtDate ? expiresAtDate.toISOString() : null,
+        expiresInSeconds: computeExpiresInSeconds(expiresAtDate),
       };
     }
 
@@ -1440,7 +1458,7 @@ export async function handleV5PayWebhookNotification(payload) {
     throw makeHttpError('Merchant secret key unavailable for V5Pay webhook verification.', 500);
   }
 
-  const signType = attempt.sign_type || 'MD5';
+  const signType = attempt.sign_type || 'HMAC-SHA256';
   const sigValid = verifyV5PaySignature(payload, secretKey, signType);
   if (!sigValid) {
     await recordStationPaymentLog({
@@ -1576,7 +1594,7 @@ export async function getOrderPaymentStatus(orderId) {
         pruneLastPayinQueryCache(nowMs);
         lastPayinQueryByOrderNo.set(attempt.merchant_order_no, nowMs);
         const mode = attempt.account_mode || attempt.mode || 'sandbox';
-        const signType = attempt.sign_type || 'MD5';
+        const signType = attempt.sign_type || 'HMAC-SHA256';
 
         const queryPayload = {
           merchantNo: String(attempt.merchant_no).trim(),
@@ -1689,6 +1707,7 @@ export async function getOrderPaymentStatus(orderId) {
         status: 'expired',
         merchantOrderNo: attempt.merchant_order_no,
         expiresAt: attempt.expires_at,
+        expiresInSeconds: 0,
       };
     }
   }
@@ -1699,6 +1718,7 @@ export async function getOrderPaymentStatus(orderId) {
     status: currentStatus,
     merchantOrderNo: attempt.merchant_order_no,
     expiresAt: attempt.expires_at,
+    expiresInSeconds: computeExpiresInSeconds(attempt.expires_at),
   };
 }
 

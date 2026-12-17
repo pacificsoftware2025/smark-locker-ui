@@ -65,11 +65,48 @@ function buildAllowedTrackerOrigins() {
   return Array.from(uniqueOrigins);
 }
 
+function buildAllowedCorsOrigins() {
+  const rawCors = (process.env.CORS_ORIGIN || '').trim();
+  const hasExplicitCors = rawCors !== '' && rawCors !== '*';
+
+  if (!isProd && !hasExplicitCors) {
+    return '*';
+  }
+
+  if (isProd && !hasExplicitCors) {
+    console.warn(
+      '[ENV Warning] CORS_ORIGIN must be explicitly set to allowed origins in production. Wildcard "*" is disabled.'
+    );
+  }
+
+  const candidates = [];
+  if (hasExplicitCors) {
+    candidates.push(...rawCors.split(','));
+  } else {
+    candidates.push(
+      process.env.TRACKER_ORIGIN,
+      process.env.SMART_LOCKER_WEB_URL,
+      process.env.ADMIN_ORIGIN,
+      ...(process.env.ALLOWED_TRACKER_ORIGINS || '').split(','),
+      'https://smart-locker-test.netlify.app'
+    );
+  }
+
+  const uniqueOrigins = new Set();
+  for (const candidate of candidates) {
+    const parsed = parseOriginUrl(candidate);
+    if (parsed) {
+      uniqueOrigins.add(parsed);
+    }
+  }
+  return Array.from(uniqueOrigins);
+}
+
 export const ENV = {
   port: process.env.PORT || 5000,
   nodeEnv,
   databaseUrl: process.env.DATABASE_URL || '',
-  corsOrigin: process.env.CORS_ORIGIN || '*',
+  corsOrigin: buildAllowedCorsOrigins(),
   jwtSecret,
   kioskApiKey,
   adminRegisterKey,

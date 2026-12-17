@@ -10,10 +10,17 @@ import { LoggerService } from '../services/logger';
 
 const { LockerModule } = NativeModules;
 
+// Fault simulation is strictly restricted to development builds (__DEV__ === true)
+// so production tablets can never accidentally leave a simulated solenoid fault enabled.
+const isDevRuntime = typeof __DEV__ !== 'undefined' && __DEV__;
+
 const SIM_FAULT_STORAGE_KEY = 'SMART_LOCKER_SIM_FAULT_DOOR';
 let simulatedFaultDoorMem = null;
 
 export function getSimulatedFaultDoor() {
+  if (!isDevRuntime) {
+    return null;
+  }
   if (simulatedFaultDoorMem !== null) {
     return simulatedFaultDoorMem;
   }
@@ -37,6 +44,10 @@ export function getSimulatedFaultDoor() {
 }
 
 export function setSimulatedFaultDoor(doorTarget) {
+  if (!isDevRuntime) {
+    simulatedFaultDoorMem = null;
+    return null;
+  }
   let cleanVal = null;
   if (doorTarget === 'ALL') {
     cleanVal = 'ALL';
@@ -63,12 +74,14 @@ export function setSimulatedFaultDoor(doorTarget) {
 }
 
 export async function openLockerDoor(boardId, doorNumber, timeoutMs = ENV.serialTimeoutMs) {
-  const activeFault = getSimulatedFaultDoor();
-  if (activeFault === 'ALL' || (typeof activeFault === 'number' && activeFault === Number(doorNumber))) {
-    const boxTag = String(doorNumber).padStart(2, '0');
-    const simErr = new Error(`Simulated RS485 failure: Box #${boxTag} solenoid did not respond.`);
-    LoggerService.addLog('ERROR', 'SERIAL_RS485', simErr.message);
-    throw simErr;
+  if (isDevRuntime) {
+    const activeFault = getSimulatedFaultDoor();
+    if (activeFault === 'ALL' || (typeof activeFault === 'number' && activeFault === Number(doorNumber))) {
+      const boxTag = String(doorNumber).padStart(2, '0');
+      const simErr = new Error(`Simulated RS485 failure: Box #${boxTag} solenoid did not respond.`);
+      LoggerService.addLog('ERROR', 'SERIAL_RS485', simErr.message);
+      throw simErr;
+    }
   }
 
   // If running inside the compiled Android APK on the physical tablet:

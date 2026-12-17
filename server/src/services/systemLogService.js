@@ -197,11 +197,16 @@ export async function syncOfflineStations() {
 }
 
 /**
- * Lists real system or error logs for Super Admin System Logs views.
+ * Lists paginated system or error logs for Super Admin System Logs views,
+ * plus available distinct tags for the active category.
  */
-export async function listSystemLogs({ category = '', search = '', tag = '', limit = 100 } = {}) {
+export async function listSystemLogs({ category = '', search = '', tag = '', page = 1, limit = 25 } = {}) {
   if (!ENV.databaseUrl) {
-    return [];
+    return {
+      logs: [],
+      tags: [],
+      pagination: { page: 1, limit: 25, total: 0, totalPages: 1 },
+    };
   }
 
   await ensureSystemLogsTable();
@@ -217,7 +222,7 @@ export async function listSystemLogs({ category = '', search = '', tag = '', lim
     idx += 1;
   }
 
-  if (tag && String(tag).trim() !== '') {
+  if (tag && String(tag).trim() !== '' && String(tag).trim().toUpperCase() !== 'ALL') {
     conditions.push(`LOWER(tag) = LOWER($${idx})`);
     params.push(String(tag).trim());
     idx += 1;
@@ -229,21 +234,58 @@ export async function listSystemLogs({ category = '', search = '', tag = '', lim
     idx += 1;
   }
 
-  let parsedLimit = Number(limit);
-  if (!Number.isInteger(parsedLimit) || parsedLimit <= 0 || parsedLimit > 200) {
-    parsedLimit = 100;
+  let safePage = Number(page);
+  if (!Number.isInteger(safePage) || safePage < 1) {
+    safePage = 1;
   }
 
+  let parsedLimit = Number(limit);
+  if (!Number.isInteger(parsedLimit) || parsedLimit <= 0) {
+    parsedLimit = 25;
+  }
+  if (parsedLimit > 200) {
+    parsedLimit = 200;
+  }
+  const offset = (safePage - 1) * parsedLimit;
+
   const whereClause = conditions.length > 0 ? 'WHERE ' + conditions.join(' AND ') : '';
+
+  const countRes = await query(
+    `SELECT COUNT(*) AS total FROM system_logs ${whereClause};`,
+    params
+  );
+  const total = Number(countRes.rows[0]?.total || 0);
+  const totalPages = Math.max(1, Math.ceil(total / parsedLimit));
+
+  const tagParams = [];
+  const tagWhere = category === 'system' || category === 'error' ? 'WHERE category = $1' : '';
+  if (category === 'system' || category === 'error') {
+    tagParams.push(category);
+  }
+  const tagsRes = await query(
+    `SELECT DISTINCT tag FROM system_logs ${tagWhere} ORDER BY tag ASC;`,
+    tagParams
+  );
+  const availableTags = (tagsRes.rows || []).map((r) => r.tag).filter(Boolean);
 
   const res = await query(
     `SELECT id, category, source_id, tag, severity, message, details, created_at
      FROM system_logs
      ${whereClause}
      ORDER BY created_at DESC, id DESC
-     LIMIT $${idx};`,
-    [...params, parsedLimit]
+     LIMIT $${idx}
+     OFFSET $${idx + 1};`,
+    [...params, parsedLimit, offset]
   );
 
-  return res.rows || [];
+  return {
+    logs: res.rows || [],
+    tags: availableTags,
+    pagination: {
+      page: safePage,
+      limit: parsedLimit,
+      total,
+      totalPages,
+    },
+  };
 }

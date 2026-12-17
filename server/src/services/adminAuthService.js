@@ -160,7 +160,7 @@ async function createAdminTablesInternal() {
       merchant_no VARCHAR(100) NOT NULL,
       app_key VARCHAR(255) NOT NULL,
       secret_key_encrypted TEXT NOT NULL,
-      sign_type VARCHAR(20) NOT NULL DEFAULT 'MD5',
+      sign_type VARCHAR(20) NOT NULL DEFAULT 'HMAC-SHA256',
       is_enabled BOOLEAN NOT NULL DEFAULT TRUE,
       created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
       updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP

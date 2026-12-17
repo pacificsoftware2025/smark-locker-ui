@@ -10,11 +10,8 @@ import * as systemLogService from '../services/systemLogService.js';
 // ==============================================================================
 
 function getClientIp(req) {
-  const forwarded = req.headers['x-forwarded-for'];
-  if (typeof forwarded === 'string' && forwarded.trim() !== '') {
-    return forwarded.split(',')[0].trim();
-  }
-  return req.ip || null;
+  // Rely on Express trust proxy (configured in app.js) so spoofed X-Forwarded-For prefixes are ignored.
+  return req.ip || (req.socket && req.socket.remoteAddress) || null;
 }
 
 /**
@@ -31,10 +28,10 @@ export async function handleAdminRegister(req, res, next) {
     if (!email || typeof email !== 'string' || !email.includes('@')) {
       return res.status(400).json({ success: false, message: 'Valid email address is required' });
     }
-    if (!password || typeof password !== 'string' || password.length < 8) {
+    if (!password || typeof password !== 'string' || password.length < 10) {
       return res.status(400).json({
         success: false,
-        message: 'Password must be at least 8 characters long',
+        message: 'Password must be at least 10 characters long',
       });
     }
 
@@ -211,10 +208,10 @@ export async function handleCreateOperator(req, res, next) {
     if (!email || typeof email !== 'string' || !email.includes('@')) {
       return res.status(400).json({ success: false, message: 'Valid operator email is required' });
     }
-    if (!password || typeof password !== 'string' || password.length < 6) {
+    if (!password || typeof password !== 'string' || password.length < 10) {
       return res.status(400).json({
         success: false,
-        message: 'Password must be at least 6 characters long',
+        message: 'Password must be at least 10 characters long',
       });
     }
 
@@ -453,15 +450,16 @@ export async function handleListSmsLogs(req, res, next) {
 
 /**
  * GET /api/admin/audit-logs
- * Lists recent Super Admin audit log entries (optional ?action= and ?limit=).
+ * Lists paginated Super Admin audit log entries (optional ?action=, ?page=, ?limit=).
  */
 export async function handleListAuditLogs(req, res, next) {
   try {
-    const { action, limit } = req.query || {};
-    const logs = await adminService.listAdminAuditLogs({ action, limit });
+    const { action, page, limit } = req.query || {};
+    const result = await adminService.listAdminAuditLogs({ action, page, limit });
     return res.status(200).json({
       success: true,
-      logs,
+      logs: result.logs,
+      pagination: result.pagination,
     });
   } catch (err) {
     next(err);
@@ -470,15 +468,18 @@ export async function handleListAuditLogs(req, res, next) {
 
 /**
  * GET /api/admin/system-logs
- * Lists live operational System Messages (?category=system) or Error Messages (?category=error).
+ * Lists live operational System Messages (?category=system) or Error Messages (?category=error)
+ * with server-side search, tag filter, and pagination.
  */
 export async function handleListSystemLogs(req, res, next) {
   try {
-    const { category, search, tag, limit } = req.query || {};
-    const logs = await systemLogService.listSystemLogs({ category, search, tag, limit });
+    const { category, search, tag, page, limit } = req.query || {};
+    const result = await systemLogService.listSystemLogs({ category, search, tag, page, limit });
     return res.status(200).json({
       success: true,
-      logs,
+      logs: result.logs,
+      tags: result.tags,
+      pagination: result.pagination,
     });
   } catch (err) {
     next(err);
@@ -503,13 +504,14 @@ export async function handleGetMasterPinStatus(req, res, next) {
 
 /**
  * PUT /api/admin/settings/master-pin
- * Updates the hashed 6-digit Kiosk Master Setup PIN in platform_settings.
+ * Requires current Super Admin password + non-trivial 6-digit PIN before updating platform_settings.
  */
 export async function handleUpdateMasterPin(req, res, next) {
   try {
-    const { pin } = req.body || {};
+    const { pin, currentPassword } = req.body || {};
     const settings = await adminService.updateKioskMasterPin({
       pin,
+      currentPassword,
       adminId: req.user ? req.user.id : null,
       ipAddress: getClientIp(req),
     });

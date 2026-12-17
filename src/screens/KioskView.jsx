@@ -64,6 +64,8 @@ export function KioskView() {
   const [isApprovingPairing, setIsApprovingPairing] = useState(false);
   const [pairingError, setPairingError] = useState('');
   const declinedPairingRequestRef = useRef(null);
+  // Prevents overlapping 3-second polling requests if the network/Render cold-start takes > 3s.
+  const pairingPollInFlightRef = useRef(false);
 
   // Drop-off Method & Face Scan Modal states
   const [isDropoffMethodVisible, setIsDropoffMethodVisible] = useState(false);
@@ -93,6 +95,11 @@ export function KioskView() {
     let isMounted = true;
 
     async function checkIncomingPairing() {
+      // Skip this interval tick if a previous poll HTTP request is still waiting for a response.
+      if (pairingPollInFlightRef.current) {
+        return;
+      }
+      pairingPollInFlightRef.current = true;
       try {
         const res = await pollPairingStatus(activeTerminalId);
         if (isMounted && res && res.success) {
@@ -182,6 +189,8 @@ export function KioskView() {
         }
       } catch (err) {
         // Quiet fail on network hiccups
+      } finally {
+        pairingPollInFlightRef.current = false;
       }
     }
 
@@ -265,6 +274,11 @@ export function KioskView() {
   }
 
   function handlePairingTimeout() {
+    const timedOutRequest = incomingPairingRequest;
+    if (timedOutRequest) {
+      declinedPairingRequestRef.current =
+        timedOutRequest.pairingRequestedAt || `${timedOutRequest.stationId}:PENDING`;
+    }
     setIncomingPairingRequest(null);
     setPairingError('');
     Alert.alert(

@@ -1,4 +1,5 @@
 import crypto from 'crypto';
+import { safeEqual } from './safeEqual.js';
 
 // ==============================================================================
 // V5PAY CRYPTOGRAPHIC SIGNING UTILITY: v5paySign.js
@@ -52,16 +53,16 @@ export function buildV5PayPlainText(params, excludeKeys = []) {
 
 /**
  * Computes the V5Pay signature over params using secretKey.
- * - MD5 (default): lowercase hex of MD5(plainText + secretKey)
- * - HMAC-SHA256: lowercase hex of HMAC_SHA256(key=secretKey, message=plainText)
+ * - HMAC-SHA256 (default): lowercase hex of HMAC_SHA256(key=secretKey, message=plainText)
+ * - MD5 (legacy): lowercase hex of MD5(plainText + secretKey)
  */
-export function signV5PayParams(params, secretKey, signType = 'MD5', excludeKeys = []) {
+export function signV5PayParams(params, secretKey, signType = 'HMAC-SHA256', excludeKeys = []) {
   const secret = String(secretKey ?? '');
   if (!secret) {
     throw new Error('V5Pay secretKey is required for signing.');
   }
 
-  const cleanType = String(signType || 'MD5').trim().toUpperCase();
+  const cleanType = String(signType || 'HMAC-SHA256').trim().toUpperCase();
   const plainText = buildV5PayPlainText(params, excludeKeys);
 
   if (cleanType === 'HMAC-SHA256') {
@@ -87,7 +88,7 @@ export function signV5PayParams(params, secretKey, signType = 'MD5', excludeKeys
  * Verifies an incoming V5Pay payload's `sign` field using constant-time comparison.
  * Returns false safely when `sign` is missing, malformed, or mismatches.
  */
-export function verifyV5PaySignature(payload, secretKey, signType = 'MD5', excludeKeys = []) {
+export function verifyV5PaySignature(payload, secretKey, signType = 'HMAC-SHA256', excludeKeys = []) {
   if (!payload || typeof payload !== 'object') {
     return false;
   }
@@ -107,14 +108,7 @@ export function verifyV5PaySignature(payload, secretKey, signType = 'MD5', exclu
 
   try {
     const expectedHex = signV5PayParams(payload, secret, signType, excludeKeys);
-    const incomingBuf = Buffer.from(incomingHex, 'utf8');
-    const expectedBuf = Buffer.from(expectedHex, 'utf8');
-
-    if (incomingBuf.length !== expectedBuf.length) {
-      return false;
-    }
-
-    return crypto.timingSafeEqual(incomingBuf, expectedBuf);
+    return safeEqual(incomingHex, expectedHex, 'utf8');
   } catch {
     return false;
   }

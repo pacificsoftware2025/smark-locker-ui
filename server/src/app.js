@@ -1,16 +1,50 @@
 import express from 'express';
 import cors from 'cors';
+import helmet from 'helmet';
 import { ENV } from './config/env.js';
 import { MEDIA_UPLOAD_ROOT, ensureMediaUploadDir } from './config/mediaStorage.js';
 import apiRouter from './routes/index.js';
 import { errorHandler } from './middleware/errorHandler.js';
 
+export function buildCorsOriginHandler(allowedOriginSetting = ENV.corsOrigin) {
+  if (allowedOriginSetting === '*') {
+    return '*';
+  }
+  const allowList = Array.isArray(allowedOriginSetting)
+    ? allowedOriginSetting
+    : [String(allowedOriginSetting || '')].filter(Boolean);
+
+  return (requestOrigin, callback) => {
+    // Native apps, curl, and webhooks omit Origin; only browser cross-origin calls send it.
+    if (!requestOrigin) {
+      return callback(null, true);
+    }
+    if (allowList.includes(requestOrigin)) {
+      return callback(null, true);
+    }
+    return callback(null, false);
+  };
+}
+
 export const app = express();
 // Respect X-Forwarded-For behind Render/reverse proxies so IP rate limits track real client IPs
 app.set('trust proxy', 1);
 
+// HTTP Security Headers (API framing denied, HSTS enabled, cross-origin resource policy allows /media assets)
+app.use(
+  helmet({
+    frameguard: { action: 'deny' },
+    referrerPolicy: { policy: 'no-referrer' },
+    crossOriginResourcePolicy: { policy: 'cross-origin' },
+    hsts: {
+      maxAge: 31536000,
+      includeSubDomains: true,
+    },
+  })
+);
+
 // Standard Middlewares
-app.use(cors({ origin: ENV.corsOrigin }));
+app.use(cors({ origin: buildCorsOriginHandler() }));
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 

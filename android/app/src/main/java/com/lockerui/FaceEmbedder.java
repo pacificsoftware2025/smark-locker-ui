@@ -42,12 +42,13 @@ public class FaceEmbedder {
     }
 
     private MappedByteBuffer loadModelFile(Context context) throws IOException {
-        AssetFileDescriptor fileDescriptor = context.getAssets().openFd(MODEL_FILE);
-        FileInputStream inputStream = new FileInputStream(fileDescriptor.getFileDescriptor());
-        FileChannel fileChannel = inputStream.getChannel();
-        long startOffset = fileDescriptor.getStartOffset();
-        long declaredLength = fileDescriptor.getDeclaredLength();
-        return fileChannel.map(FileChannel.MapMode.READ_ONLY, startOffset, declaredLength);
+        try (AssetFileDescriptor fileDescriptor = context.getAssets().openFd(MODEL_FILE);
+             FileInputStream inputStream = new FileInputStream(fileDescriptor.getFileDescriptor());
+             FileChannel fileChannel = inputStream.getChannel()) {
+            long startOffset = fileDescriptor.getStartOffset();
+            long declaredLength = fileDescriptor.getDeclaredLength();
+            return fileChannel.map(FileChannel.MapMode.READ_ONLY, startOffset, declaredLength);
+        }
     }
 
     /**
@@ -56,74 +57,91 @@ public class FaceEmbedder {
      */
     public float[] getAlignedEmbedding(Bitmap sourceBitmap, Face face) {
         Bitmap workingBitmap = sourceBitmap;
-        Rect bounds = face.getBoundingBox();
+        Bitmap rotatedBitmap = null;
+        Bitmap cropped = null;
+        Bitmap resized = null;
 
-        FaceLandmark leftEye = face.getLandmark(FaceLandmark.LEFT_EYE);
-        FaceLandmark rightEye = face.getLandmark(FaceLandmark.RIGHT_EYE);
+        try {
+            Rect bounds = face.getBoundingBox();
 
-        if (leftEye != null && rightEye != null) {
-            PointF le = leftEye.getPosition();
-            PointF re = rightEye.getPosition();
+            FaceLandmark leftEye = face.getLandmark(FaceLandmark.LEFT_EYE);
+            FaceLandmark rightEye = face.getLandmark(FaceLandmark.RIGHT_EYE);
 
-            // In image coordinates, ensure we compute angle from left-most eye to right-most eye
-            float dx = re.x - le.x;
-            float dy = re.y - le.y;
-            if (dx < 0) {
-                dx = -dx;
-                dy = -dy;
+            if (leftEye != null && rightEye != null) {
+                PointF le = leftEye.getPosition();
+                PointF re = rightEye.getPosition();
+
+                // In image coordinates, ensure we compute angle from left-most eye to right-most eye
+                float dx = re.x - le.x;
+                float dy = re.y - le.y;
+                if (dx < 0) {
+                    dx = -dx;
+                    dy = -dy;
+                }
+                float angleDeg = (float) Math.toDegrees(Math.atan2(dy, dx));
+
+                if (Math.abs(angleDeg) > 1.5f) {
+                    float cx = bounds.exactCenterX();
+                    float cy = bounds.exactCenterY();
+                    Matrix rot = new Matrix();
+                    rot.postRotate(-angleDeg, cx, cy);
+                    rotatedBitmap = Bitmap.createBitmap(
+                            sourceBitmap, 0, 0, sourceBitmap.getWidth(), sourceBitmap.getHeight(), rot, true
+                    );
+                    workingBitmap = rotatedBitmap;
+                }
             }
-            float angleDeg = (float) Math.toDegrees(Math.atan2(dy, dx));
 
-            if (Math.abs(angleDeg) > 1.5f) {
-                float cx = bounds.exactCenterX();
-                float cy = bounds.exactCenterY();
-                Matrix rot = new Matrix();
-                rot.postRotate(-angleDeg, cx, cy);
-                workingBitmap = Bitmap.createBitmap(
-                        sourceBitmap, 0, 0, sourceBitmap.getWidth(), sourceBitmap.getHeight(), rot, true
-                );
+            // Square crop centered on face with 15% margin to preserve facial proportions
+            int side = Math.round(Math.max(bounds.width(), bounds.height()) * 1.15f);
+            side = Math.max(1, side);
+
+            int centerX = Math.round(bounds.exactCenterX());
+            int centerY = Math.round(bounds.exactCenterY());
+
+            int left = Math.max(0, centerX - side / 2);
+            int top = Math.max(0, centerY - side / 2);
+            int right = Math.min(workingBitmap.getWidth(), left + side);
+            int bottom = Math.min(workingBitmap.getHeight(), top + side);
+
+            // Adjust origin if clamped on right/bottom edge
+            int cropW = Math.max(1, right - left);
+            int cropH = Math.max(1, bottom - top);
+            int squareSize = Math.max(1, Math.min(cropW, cropH));
+
+            cropped = Bitmap.createBitmap(workingBitmap, left, top, squareSize, squareSize);
+            resized = Bitmap.createScaledBitmap(cropped, inputWidth, inputHeight, true);
+
+            ByteBuffer inputBuffer = ByteBuffer.allocateDirect(4 * inputWidth * inputHeight * 3);
+            inputBuffer.order(ByteOrder.nativeOrder());
+
+            int[] intValues = new int[inputWidth * inputHeight];
+            resized.getPixels(intValues, 0, inputWidth, 0, 0, inputWidth, inputHeight);
+
+            for (int pixel : intValues) {
+                float r = (((pixel >> 16) & 0xFF) - 127.5f) / 128.0f;
+                float g = (((pixel >> 8) & 0xFF) - 127.5f) / 128.0f;
+                float b = ((pixel & 0xFF) - 127.5f) / 128.0f;
+                inputBuffer.putFloat(r);
+                inputBuffer.putFloat(g);
+                inputBuffer.putFloat(b);
+            }
+
+            float[][] output = new float[1][embeddingSize];
+            interpreter.run(inputBuffer, output);
+
+            return l2Normalize(output[0]);
+        } finally {
+            if (resized != null && resized != cropped && !resized.isRecycled()) {
+                resized.recycle();
+            }
+            if (cropped != null && cropped != workingBitmap && !cropped.isRecycled()) {
+                cropped.recycle();
+            }
+            if (rotatedBitmap != null && rotatedBitmap != sourceBitmap && !rotatedBitmap.isRecycled()) {
+                rotatedBitmap.recycle();
             }
         }
-
-        // Square crop centered on face with 15% margin to preserve facial proportions
-        int side = Math.round(Math.max(bounds.width(), bounds.height()) * 1.15f);
-        side = Math.max(1, side);
-
-        int centerX = Math.round(bounds.exactCenterX());
-        int centerY = Math.round(bounds.exactCenterY());
-
-        int left = Math.max(0, centerX - side / 2);
-        int top = Math.max(0, centerY - side / 2);
-        int right = Math.min(workingBitmap.getWidth(), left + side);
-        int bottom = Math.min(workingBitmap.getHeight(), top + side);
-
-        // Adjust origin if clamped on right/bottom edge
-        int cropW = Math.max(1, right - left);
-        int cropH = Math.max(1, bottom - top);
-        int squareSize = Math.max(1, Math.min(cropW, cropH));
-
-        Bitmap cropped = Bitmap.createBitmap(workingBitmap, left, top, squareSize, squareSize);
-        Bitmap resized = Bitmap.createScaledBitmap(cropped, inputWidth, inputHeight, true);
-
-        ByteBuffer inputBuffer = ByteBuffer.allocateDirect(4 * inputWidth * inputHeight * 3);
-        inputBuffer.order(ByteOrder.nativeOrder());
-
-        int[] intValues = new int[inputWidth * inputHeight];
-        resized.getPixels(intValues, 0, inputWidth, 0, 0, inputWidth, inputHeight);
-
-        for (int pixel : intValues) {
-            float r = (((pixel >> 16) & 0xFF) - 127.5f) / 128.0f;
-            float g = (((pixel >> 8) & 0xFF) - 127.5f) / 128.0f;
-            float b = ((pixel & 0xFF) - 127.5f) / 128.0f;
-            inputBuffer.putFloat(r);
-            inputBuffer.putFloat(g);
-            inputBuffer.putFloat(b);
-        }
-
-        float[][] output = new float[1][embeddingSize];
-        interpreter.run(inputBuffer, output);
-
-        return l2Normalize(output[0]);
     }
 
     public static float[] averageEmbeddings(List<float[]> vectors) {

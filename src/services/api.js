@@ -248,6 +248,10 @@ function mapPickupVerificationData(raw = {}) {
     qrCodeUrl: raw.qrCodeUrl || '',
     deepLink: raw.deepLink || '',
     expiresAt: raw.expiresAt || null,
+    expiresInSeconds:
+      typeof raw.expiresInSeconds === 'number' && !Number.isNaN(raw.expiresInSeconds)
+        ? raw.expiresInSeconds
+        : null,
     paymentError: raw.paymentError || '',
   };
 }
@@ -455,6 +459,10 @@ export async function pollOrderPaymentStatus(orderId) {
         status: data.status || 'waiting',
         message: data.message || '',
         expiresAt: data.expiresAt || null,
+        expiresInSeconds:
+          typeof data.expiresInSeconds === 'number' && !Number.isNaN(data.expiresInSeconds)
+            ? data.expiresInSeconds
+            : null,
       };
     }
 

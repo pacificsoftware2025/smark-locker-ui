@@ -52,6 +52,21 @@ export function PickupPaymentModal(props) {
       ? Number(order.amount).toFixed(2)
       : '0.00';
 
+  // Converts backend relative `expiresInSeconds` delta into a local device timestamp
+  // (`Date.now() + delta * 1000`) so tablet clock skew never causes false expirations.
+  function computeClientExpiryMs(expiresInSeconds, expiresAtIso) {
+    if (typeof expiresInSeconds === 'number' && !Number.isNaN(expiresInSeconds)) {
+      return Date.now() + Math.max(0, expiresInSeconds) * 1000;
+    }
+    if (expiresAtIso) {
+      const parsedMs = Date.parse(expiresAtIso);
+      if (!Number.isNaN(parsedMs)) {
+        return parsedMs;
+      }
+    }
+    return null;
+  }
+
   // Explicit state machine: 'LOADING_QR' | 'WAITING' | 'EXPIRED' | 'FAILED' | 'PAID' | 'EPAYMENT_DISABLED'
   const [paymentState, setPaymentState] = useState('LOADING_QR');
   const [qrData, setQrData] = useState({
@@ -59,6 +74,7 @@ export function PickupPaymentModal(props) {
     qrCodeUrl: '',
     merchantOrderNo: '',
     expiresAt: null,
+    expiresAtLocalMs: null,
   });
   const [errorMessage, setErrorMessage] = useState('');
   const [remainingSeconds, setRemainingSeconds] = useState(null);
@@ -164,6 +180,7 @@ export function PickupPaymentModal(props) {
           qrCodeUrl: data.qrCodeUrl || '',
           merchantOrderNo: data.merchantOrderNo || '',
           expiresAt: data.expiresAt || null,
+          expiresAtLocalMs: computeClientExpiryMs(data.expiresInSeconds, data.expiresAt),
         });
         setPaymentState('WAITING');
         return;
@@ -217,6 +234,7 @@ export function PickupPaymentModal(props) {
         qrCodeUrl: order.qrCodeUrl || '',
         merchantOrderNo: order.merchantOrderNo || '',
         expiresAt: order.expiresAt || null,
+        expiresAtLocalMs: computeClientExpiryMs(order.expiresInSeconds, order.expiresAt),
       });
       setErrorMessage('');
       setPaymentState('WAITING');
@@ -229,6 +247,7 @@ export function PickupPaymentModal(props) {
         qrCodeUrl: '',
         merchantOrderNo: order.merchantOrderNo || '',
         expiresAt: null,
+        expiresAtLocalMs: null,
       });
       setErrorMessage(order.paymentError);
       setPaymentState('FAILED');
@@ -247,20 +266,15 @@ export function PickupPaymentModal(props) {
     }
   }
 
-  // 1-second live expiration countdown while waiting
+  // 1-second live expiration countdown while waiting (using server-relative delta)
   useEffect(function () {
-    if (!visible || paymentState !== 'WAITING' || !qrData.expiresAt) {
+    if (!visible || paymentState !== 'WAITING' || !qrData.expiresAtLocalMs) {
       setRemainingSeconds(null);
       return;
     }
 
     function updateRemaining() {
-      const expiresMs = Date.parse(qrData.expiresAt);
-      if (Number.isNaN(expiresMs)) {
-        setRemainingSeconds(null);
-        return;
-      }
-      const diffSec = Math.ceil((expiresMs - Date.now()) / 1000);
+      const diffSec = Math.ceil((qrData.expiresAtLocalMs - Date.now()) / 1000);
       if (diffSec <= 0) {
         setRemainingSeconds(0);
         setPaymentState('EXPIRED');
@@ -274,7 +288,7 @@ export function PickupPaymentModal(props) {
     return function () {
       clearInterval(timerId);
     };
-  }, [visible, paymentState, qrData.expiresAt]);
+  }, [visible, paymentState, qrData.expiresAtLocalMs]);
 
   // 3-second backend payment status polling while waiting (guarded against cancel races)
   useEffect(function () {

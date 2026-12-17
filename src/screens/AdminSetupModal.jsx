@@ -78,11 +78,20 @@ export function AdminSetupModal(props) {
     return currentConfig.bindingStatus === 'BOUND_ACTIVE';
   });
   const [boundOperatorName, setBoundOperatorName] = useState(currentConfig.operatorName || '');
+  // Fault simulation UI is gated behind __DEV__ (same pattern as global debug flags in web/Android).
+  const isDevMode = typeof __DEV__ !== 'undefined' && __DEV__;
+
   const [simFaultDoor, setSimFaultDoor] = useState(function () {
+    if (!isDevMode) {
+      return null;
+    }
     return getSimulatedFaultDoor();
   });
 
   function handleSelectSimFault(target) {
+    if (!isDevMode) {
+      return;
+    }
     const saved = setSimulatedFaultDoor(target);
     setSimFaultDoor(saved);
     if (saved === null) {
@@ -1214,8 +1223,9 @@ export function AdminSetupModal(props) {
                       })}
                     </View>
 
-                    {/* Door Open Failure Simulation Controls (For End-to-End Testing) */}
-                    <View style={styles.simFaultCard}>
+                    {/* Door Open Failure Simulation Controls (Strictly Dev-Only via __DEV__) */}
+                    {isDevMode && (
+                      <View style={styles.simFaultCard}>
                       <View style={styles.simFaultHead}>
                         <View style={styles.relayUtilityLeft}>
                           <Text style={styles.relaySectionTitle}>FAULT SIMULATION (TEST MODE)</Text>
@@ -1297,7 +1307,8 @@ export function AdminSetupModal(props) {
                           </Text>
                         </View>
                       )}
-                    </View>
+                      </View>
+                    )}
 
                   </View>
                 )}
