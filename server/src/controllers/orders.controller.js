@@ -109,6 +109,10 @@ async function buildPickupVerifyPayload(order) {
     serviceTier: order.service_tier,
     weightKg,
     amount: billedAmount,
+    serviceUnitPrice: order.service_unit_price !== null && order.service_unit_price !== undefined ? Number(order.service_unit_price) : null,
+    serviceMaxKg: order.service_max_kg !== null && order.service_max_kg !== undefined ? Number(order.service_max_kg) : null,
+    billableLoads: order.billable_loads !== null && order.billable_loads !== undefined ? Number(order.billable_loads) : null,
+    serviceCharge: order.service_charge !== null && order.service_charge !== undefined ? Number(order.service_charge) : null,
     isPaid: Boolean(isPaid || paymentInit.isPaid),
     epaymentEnabled: Boolean(paymentInit.epaymentEnabled),
     paymentProvider: paymentInit.paymentProvider || null,
@@ -375,6 +379,10 @@ export async function handleGetOrder(req, res, next) {
       special_instructions: order.special_instructions,
       weight_kg: order.weight_kg,
       amount: order.amount,
+      service_unit_price: order.service_unit_price !== undefined ? order.service_unit_price : null,
+      service_max_kg: order.service_max_kg !== undefined ? order.service_max_kg : null,
+      billable_loads: order.billable_loads !== undefined ? order.billable_loads : null,
+      service_charge: order.service_charge !== undefined ? order.service_charge : null,
       is_paid: order.is_paid,
       epayment_enabled: epaymentReady,
       can_prepay: canPrepay,
@@ -564,9 +572,9 @@ export async function handleDriverCollect(req, res, next) {
 export async function handleOrderIntake(req, res, next) {
   try {
     const { id } = req.params;
-    const { weightKg, amount, selectedAddons } = req.body;
+    const { weightKg, amount, selectedAddons, billableLoads } = req.body;
     await orderService.assertOperatorOwnsOrder(id, req.user.id);
-    const order = await orderService.updateOrderIntake(id, weightKg, amount, selectedAddons);
+    const order = await orderService.updateOrderIntake(id, weightKg, amount, selectedAddons, billableLoads);
 
     return res.status(200).json({
       success: true,

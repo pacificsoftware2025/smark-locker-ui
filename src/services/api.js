@@ -239,6 +239,14 @@ function mapPickupVerificationData(raw = {}) {
     serviceTier: raw.serviceTier || '',
     weightKg,
     amount,
+    serviceUnitPrice:
+      raw.serviceUnitPrice !== undefined && raw.serviceUnitPrice !== null ? Number(raw.serviceUnitPrice) : null,
+    serviceMaxKg:
+      raw.serviceMaxKg !== undefined && raw.serviceMaxKg !== null ? Number(raw.serviceMaxKg) : null,
+    billableLoads:
+      raw.billableLoads !== undefined && raw.billableLoads !== null ? Number(raw.billableLoads) : null,
+    serviceCharge:
+      raw.serviceCharge !== undefined && raw.serviceCharge !== null ? Number(raw.serviceCharge) : null,
     isPaid: Boolean(raw.isPaid),
     epaymentEnabled: Boolean(raw.epaymentEnabled),
     paymentProvider: raw.paymentProvider || null,

@@ -1535,4 +1535,141 @@ describe('6. Phase 3 Medium Hardening, Observability & Safeguards Tests', () => 
       ENV.nodeEnv = prevNodeEnv;
     }
   });
+
+  it('Saves per-service maxKg (per-load pricing), computes/overrides intake loads server-side, and freezes snapshots', async () => {
+    const { calculateServiceLoadCharge } = await import('../src/services/pricingService.js');
+
+    // Unit checks on per-load rounded-up formula
+    assert.deepEqual(calculateServiceLoadCharge(5, { price: 195, maxKg: 8 }), {
+      unitPrice: 195, maxKg: 8, autoLoads: 1, billableLoads: 1, serviceCharge: 195,
+    });
+    assert.equal(calculateServiceLoadCharge(8, { price: 195, maxKg: 8 }).billableLoads, 1);
+    assert.equal(calculateServiceLoadCharge(8.1, { price: 195, maxKg: 8 }).billableLoads, 2);
+    assert.equal(calculateServiceLoadCharge(8.1, { price: 195, maxKg: 8 }).serviceCharge, 390);
+    assert.equal(calculateServiceLoadCharge(16, { price: 195, maxKg: 8 }).billableLoads, 2);
+    // Different maxKg for bulky items (e.g. Comforter 5 kg)
+    assert.equal(calculateServiceLoadCharge(6, { price: 230, maxKg: 5 }).billableLoads, 2);
+    assert.equal(calculateServiceLoadCharge(6, { price: 230, maxKg: 5 }).serviceCharge, 460);
+    // Flat service (maxKg = 0) stays 1 load regardless of weight
+    assert.equal(calculateServiceLoadCharge(12, { price: 35, maxKg: 0 }).billableLoads, 1);
+    assert.equal(calculateServiceLoadCharge(12, { price: 35, maxKg: 0 }).serviceCharge, 35);
+    // Manual override (e.g. 6 kg split into whites & coloreds = 2 loads)
+    assert.equal(calculateServiceLoadCharge(6, { price: 195, maxKg: 8 }, 2).billableLoads, 2);
+    assert.equal(calculateServiceLoadCharge(6, { price: 195, maxKg: 8 }, 2).serviceCharge, 390);
+
+    // Save services with different maxKg limits + flat service + addon
+    const saveRes = await api('/api/pricing', {
+      method: 'PUT',
+      token: operatorAToken,
+      body: {
+        services: [
+          { id: 'full_svc', label: 'Full Service', price: 195, maxKg: 8, active: true },
+          { id: 'comforter', label: 'Comforter', price: 230, maxKg: 5, active: true },
+          { id: 'fold_only', label: 'Fold Only', price: 35, maxKg: 0, active: true },
+        ],
+        addons: [{ id: 'det_50', label: 'Detergent', price: 18, category: 'Soap', active: true }],
+      },
+    });
+    assert.equal(saveRes.status, 200);
+    assert.equal(saveRes.json.pricing.services[0].maxKg, 8);
+    assert.equal(saveRes.json.pricing.services[1].maxKg, 5);
+    assert.equal(saveRes.json.pricing.services[2].maxKg, 0);
+
+    const getRes = await api('/api/pricing', { token: operatorAToken });
+    assert.equal(getRes.status, 200);
+    assert.equal(getRes.json.pricing.services[0].maxKg, 8);
+    assert.equal(getRes.json.pricing.services[1].maxKg, 5);
+    assert.equal(getRes.json.pricing.weightPricing, undefined);
+
+    const custId = db.customers[0].id;
+    function seedInTransitOrder(orderId, trackingToken, serviceTier) {
+      const prefId = db.seq.order_preferences++;
+      db.order_preferences.push({
+        id: prefId,
+        service_tier: serviceTier,
+        service_size: 'Medium',
+        temperature: 'Cold',
+        special_instructions: '',
+      });
+      db.orders.push({
+        id: orderId,
+        customer_id: custId,
+        preference_id: prefId,
+        station_id: 'TEST-01',
+        operator_id: operatorAId,
+        compartment_number: '01',
+        dropoff_box_number: '01',
+        pickup_box_number: null,
+        status: 'in_transit',
+        claim_pin: null,
+        tracking_token: trackingToken,
+        weight_kg: null,
+        amount: null,
+        is_paid: false,
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+      });
+    }
+
+    // 1. Auto-calc: 9 kg on Full Service (₱195 / 8 kg) -> 2 loads = ₱390 + ₱18 detergent = ₱408 (tampered amount=1 ignored)
+    const autoOrderId = 'ORD-LP0000000001';
+    const autoToken = 'tok_load_pricing_test_0001';
+    seedInTransitOrder(autoOrderId, autoToken, 'Full Service');
+
+    const badLoads = await api(`/api/orders/${autoOrderId}/intake`, {
+      method: 'POST',
+      token: operatorAToken,
+      body: { weightKg: 9, amount: 390, billableLoads: 0 },
+    });
+    assert.equal(badLoads.status, 400);
+
+    const intakeRes = await api(`/api/orders/${autoOrderId}/intake`, {
+      method: 'POST',
+      token: operatorAToken,
+      body: {
+        weightKg: 9,
+        amount: 1,
+        selectedAddons: [{ id: 'det_50', label: 'Detergent', quantity: 1, unitPrice: 0.01 }],
+      },
+    });
+    assert.equal(intakeRes.status, 200);
+    assert.equal(Number(intakeRes.json.data.amount), 408);
+    assert.equal(Number(intakeRes.json.data.service_unit_price), 195);
+    assert.equal(Number(intakeRes.json.data.service_max_kg), 8);
+    assert.equal(Number(intakeRes.json.data.billable_loads), 2);
+    assert.equal(Number(intakeRes.json.data.service_charge), 390);
+
+    // 2. Manual load override: 6 kg split into 2 loads -> ₱390
+    const manualOrderId = 'ORD-LP0000000002';
+    seedInTransitOrder(manualOrderId, 'tok_load_pricing_test_0002', 'Full Service');
+    const manualRes = await api(`/api/orders/${manualOrderId}/intake`, {
+      method: 'POST',
+      token: operatorAToken,
+      body: { weightKg: 6, amount: 1, billableLoads: 2, selectedAddons: [] },
+    });
+    assert.equal(manualRes.status, 200);
+    assert.equal(Number(manualRes.json.data.billable_loads), 2);
+    assert.equal(Number(manualRes.json.data.service_charge), 390);
+    assert.equal(Number(manualRes.json.data.amount), 390);
+
+    // 3. Changing operator pricing later must NOT change already-weighed order's snapshot on public tracker
+    await api('/api/pricing', {
+      method: 'PUT',
+      token: operatorAToken,
+      body: {
+        services: [{ id: 'full_svc', label: 'Full Service', price: 250, maxKg: 6, active: true }],
+        addons: [],
+      },
+    });
+
+    const publicRes = await api(`/api/orders/${autoOrderId}`, {
+      headers: { 'x-tracking-token': autoToken },
+    });
+    assert.equal(publicRes.status, 200);
+    assert.equal(Number(publicRes.json.data.amount), 408);
+    assert.equal(Number(publicRes.json.data.service_unit_price), 195);
+    assert.equal(Number(publicRes.json.data.service_max_kg), 8);
+    assert.equal(Number(publicRes.json.data.billable_loads), 2);
+    assert.equal(Number(publicRes.json.data.service_charge), 390);
+  });
 });

@@ -9,12 +9,19 @@
 //   };
 // ==============================================================================
 
+// Dev-only Vite preview key (like reading an env var only when running Express locally).
+// Always '' in production web/dist builds and in Android APKs (which read BuildConfig via LockerBridge).
+let devWebKioskKey = '';
+if (typeof __DEV_KIOSK_PAIRING_KEY__ !== 'undefined' && __DEV_KIOSK_PAIRING_KEY__) {
+  devWebKioskKey = __DEV_KIOSK_PAIRING_KEY__;
+}
+
 export const ENV = {
   // 1. Backend Express API Endpoint (Hosted live on Render)
   apiBaseUrl: (typeof process !== 'undefined' && process.env && process.env.API_BASE_URL) || 'https://smart-laundry-locker-api.onrender.com/api',
   // Never hardcode fallback kiosk secrets in source code or web/dist bundles.
   // Bound kiosks authenticate with their per-station deviceToken (x-station-token).
-  kioskApiKey: (typeof process !== 'undefined' && process.env && process.env.KIOSK_API_KEY) || '',
+  kioskApiKey: (typeof process !== 'undefined' && process.env && process.env.KIOSK_API_KEY) || devWebKioskKey,
 
   // 2. Kiosk Station Identity
   stationId: (typeof process !== 'undefined' && process.env && process.env.LOCKER_STATION_ID) || 'SETUP REQUIRED',

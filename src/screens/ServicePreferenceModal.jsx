@@ -104,10 +104,21 @@ export function ServicePreferenceModal(props) {
             })
             .map(function (s) {
               const svcPrice = s.price !== undefined ? Number(s.price) : Number(s.ratePerKg || 0);
+              const cleanPrice = isNaN(svcPrice) ? 0 : svcPrice;
+              const rawMaxKg = s.maxKg !== undefined ? Number(s.maxKg) : Number(s.max_kg || 0);
+              const cleanMaxKg = isNaN(rawMaxKg) || rawMaxKg < 0 ? 0 : rawMaxKg;
+              let priceLabel = '₱' + cleanPrice;
+              let maxKgLabel = '';
+              if (cleanMaxKg > 0) {
+                priceLabel = '₱' + cleanPrice + ' / load';
+                maxKgLabel = 'Max ' + cleanMaxKg + ' kg per load';
+              }
               return {
                 id: s.id,
                 label: s.label,
-                basePrice: '₱' + (isNaN(svcPrice) ? 0 : svcPrice),
+                basePrice: priceLabel,
+                maxKg: cleanMaxKg,
+                maxKgLabel: maxKgLabel,
                 description: s.description || '',
               };
             });
@@ -364,7 +375,12 @@ export function ServicePreferenceModal(props) {
                           </View>
                           <View style={styles.tileInfo}>
                             <Text style={styles.tileName}>{service.label}</Text>
-                            <Text style={styles.tileDesc}>{service.description}</Text>
+                            {Boolean(service.description) && (
+                              <Text style={styles.tileDesc}>{service.description}</Text>
+                            )}
+                            {Boolean(service.maxKgLabel) && (
+                              <Text style={styles.tileLimit}>{service.maxKgLabel}</Text>
+                            )}
                           </View>
                         </View>
 
@@ -378,11 +394,19 @@ export function ServicePreferenceModal(props) {
                   })
                 )}
               </View>
+
+              {serviceOptions.some(function (svc) { return svc.maxKg > 0; }) && (
+                <View style={styles.weightRateNoteBox}>
+                  <Text style={styles.weightRateNoteText}>
+                    Final load count is confirmed when weighed at the laundry shop. Extra weight beyond the max kg is billed as an additional load.
+                  </Text>
+                </View>
+              )}
             </View>
 
-            {/* 2. SELECT LAUNDRY SERVICE SIZE */}
+            {/* 2. SELECT LOCKER COMPARTMENT SIZE */}
             <View style={styles.sectionBlock}>
-              <Text style={styles.sectionLabel}>SELECT LAUNDRY SERVICE SIZE</Text>
+              <Text style={styles.sectionLabel}>SELECT LOCKER COMPARTMENT SIZE</Text>
               <View style={styles.sizeGrid}>
                 {loadSizeOptions.map(function (size) {
                   const isSizeActive = selectedSize === size.label;
@@ -875,6 +899,13 @@ const styles = StyleSheet.create({
     color: COLORS.slate600,
     lineHeight: 16,
   },
+  tileLimit: {
+    fontFamily: FONT_FAMILY,
+    fontSize: 11,
+    fontWeight: '700',
+    color: COLORS.orange,
+    marginTop: 2,
+  },
   priceChip: {
     backgroundColor: COLORS.slate100,
     borderWidth: 1,
@@ -1182,5 +1213,21 @@ const styles = StyleSheet.create({
     fontWeight: '900',
     color: COLORS.white,
     letterSpacing: 0.3,
+  },
+  weightRateNoteBox: {
+    marginTop: 10,
+    paddingVertical: 8,
+    paddingHorizontal: 12,
+    borderRadius: 10,
+    backgroundColor: '#f8fafc',
+    borderWidth: 1,
+    borderColor: '#e2e8f0',
+  },
+  weightRateNoteText: {
+    fontFamily: FONT_FAMILY,
+    fontSize: 12,
+    fontWeight: '600',
+    color: '#475569',
+    lineHeight: 17,
   },
 });

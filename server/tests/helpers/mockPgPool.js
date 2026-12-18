@@ -826,6 +826,10 @@ export function installMockPgPool(pool) {
       db.order_preferences.push(row);
       return { rows: [{ id: row.id }], rowCount: 1 };
     }
+    if (upper.startsWith('SELECT SERVICE_TIER FROM ORDER_PREFERENCES WHERE ID = $1')) {
+      const pref = db.order_preferences.find((p) => Number(p.id) === Number(params[0]));
+      return { rows: pref ? [{ service_tier: pref.service_tier }] : [], rowCount: pref ? 1 : 0 };
+    }
     if (upper.startsWith('INSERT INTO ORDER_ADDONS')) {
       const row = {
         id: db.seq.order_addons++,
@@ -926,6 +930,10 @@ export function installMockPgPool(pool) {
         tracking_token: hasTrackingToken ? params[7] : null,
         weight_kg: null,
         amount: null,
+        service_unit_price: null,
+        service_max_kg: null,
+        billable_loads: null,
+        service_charge: null,
         is_paid: false,
         payment_reference: null,
         collected_at: null,
@@ -1025,6 +1033,10 @@ export function installMockPgPool(pool) {
         tracking_token: o.tracking_token || null,
         weight_kg: o.weight_kg,
         amount: o.amount,
+        service_unit_price: o.service_unit_price !== undefined ? o.service_unit_price : null,
+        service_max_kg: o.service_max_kg !== undefined ? o.service_max_kg : null,
+        billable_loads: o.billable_loads !== undefined ? o.billable_loads : null,
+        service_charge: o.service_charge !== undefined ? o.service_charge : null,
         is_paid: o.is_paid,
         payment_reference: o.payment_reference,
         collected_at: o.collected_at,
@@ -1065,6 +1077,10 @@ export function installMockPgPool(pool) {
           status: o.status,
           weight_kg: o.weight_kg,
           amount: o.amount,
+          service_unit_price: o.service_unit_price !== undefined ? o.service_unit_price : null,
+          service_max_kg: o.service_max_kg !== undefined ? o.service_max_kg : null,
+          billable_loads: o.billable_loads !== undefined ? o.billable_loads : null,
+          service_charge: o.service_charge !== undefined ? o.service_charge : null,
           is_paid: o.is_paid,
           payment_reference: o.payment_reference,
           collected_at: o.collected_at,
@@ -1154,11 +1170,19 @@ export function installMockPgPool(pool) {
       return { rows: o ? [{ ...o }] : [], rowCount: o ? 1 : 0 };
     }
     if (upper.startsWith('UPDATE ORDERS SET STATUS = \'IN_WASH\'')) {
-      const o = db.orders.find((ord) => ord.id === params[2]);
+      const hasBreakdown = upper.includes('SERVICE_UNIT_PRICE = $3');
+      const orderIdParam = hasBreakdown ? params[6] : params[2];
+      const o = db.orders.find((ord) => ord.id === orderIdParam);
       if (o) {
         o.status = 'in_wash';
         o.weight_kg = params[0];
         o.amount = params[1];
+        if (hasBreakdown) {
+          o.service_unit_price = params[2];
+          o.service_max_kg = params[3];
+          o.billable_loads = params[4];
+          o.service_charge = params[5];
+        }
         o.in_wash_at = nowIso();
         o.updated_at = nowIso();
       }
@@ -1285,13 +1309,23 @@ export function installMockPgPool(pool) {
         row = { id: db.seq.operator_services++, operator_id: opId, service_key: key };
         db.operator_services.push(row);
       }
+      const hasMaxKg = upper.includes('MAX_KG');
       row.label = params[2];
       row.description = params[3];
       row.rate_per_kg = params[4];
-      row.active = params[5];
-      row.recommended = params[6];
-      row.is_custom = params[7];
-      row.sort_order = params[8];
+      if (hasMaxKg) {
+        row.max_kg = params[5];
+        row.active = params[6];
+        row.recommended = params[7];
+        row.is_custom = params[8];
+        row.sort_order = params[9];
+      } else {
+        row.max_kg = 0;
+        row.active = params[5];
+        row.recommended = params[6];
+        row.is_custom = params[7];
+        row.sort_order = params[8];
+      }
       row.updated_at = nowIso();
       return { rows: [{ updated_at: row.updated_at }], rowCount: 1 };
     }

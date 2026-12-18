@@ -8,6 +8,7 @@ import { cosineSimilarity } from './faceTestService.js';
 import { recordSystemLog, syncOfflineStations } from './systemLogService.js';
 import { ensureAdminTables } from './adminAuthService.js';
 import { syncExpiredOperators } from './authService.js';
+import { getOperatorPricing, calculateServiceLoadCharge, findMatchingService } from './pricingService.js';
 
 // In-memory fallback for local development when PostgreSQL is not yet connected
 const inMemoryOrders = [];
@@ -29,6 +30,10 @@ async function ensureOrderTimestampColumns() {
     ALTER TABLE orders ADD COLUMN IF NOT EXISTS completed_at TIMESTAMP WITH TIME ZONE;
     ALTER TABLE orders ADD COLUMN IF NOT EXISTS operator_id INT REFERENCES operators(id) ON DELETE SET NULL;
     ALTER TABLE orders ADD COLUMN IF NOT EXISTS tracking_token VARCHAR(64);
+    ALTER TABLE orders ADD COLUMN IF NOT EXISTS service_unit_price NUMERIC(10,2);
+    ALTER TABLE orders ADD COLUMN IF NOT EXISTS service_max_kg NUMERIC(10,2);
+    ALTER TABLE orders ADD COLUMN IF NOT EXISTS billable_loads INT;
+    ALTER TABLE orders ADD COLUMN IF NOT EXISTS service_charge NUMERIC(10,2);
     ALTER TABLE payments ADD COLUMN IF NOT EXISTS operator_id INT REFERENCES operators(id) ON DELETE SET NULL;
   `);
   try {
@@ -989,6 +994,10 @@ export async function getOrderById(orderId) {
       o.tracking_token,
       o.weight_kg,
       o.amount,
+      o.service_unit_price,
+      o.service_max_kg,
+      o.billable_loads,
+      o.service_charge,
       o.is_paid,
       o.payment_reference,
       o.collected_at,
@@ -1050,6 +1059,10 @@ export async function listOrders(statusFilter, operatorId, { includeClaimPin = f
       ${claimPinSelect}
       o.weight_kg,
       o.amount,
+      o.service_unit_price,
+      o.service_max_kg,
+      o.billable_loads,
+      o.service_charge,
       o.is_paid,
       o.payment_reference,
       o.collected_at,
@@ -1163,8 +1176,8 @@ export async function collectOrderByDriver(orderId) {
   }
 }
 
-// Facility updates laundry weight & price, marks in_wash, optionally updates order_addons with server pricing
-export async function updateOrderIntake(orderId, weightKg, amount, selectedAddons = null) {
+// Facility updates laundry weight & price, marks in_wash, optionally updates order_addons and billableLoads
+export async function updateOrderIntake(orderId, weightKg, amount, selectedAddons = null, billableLoadsInput = null) {
   await ensureOrderTimestampColumns();
 
   const numericWeight = Number(weightKg);
@@ -1172,6 +1185,17 @@ export async function updateOrderIntake(orderId, weightKg, amount, selectedAddon
     const err = new Error('Laundry weightKg must be greater than 0.');
     err.statusCode = 400;
     throw err;
+  }
+
+  let validatedManualLoads = null;
+  if (billableLoadsInput !== null && billableLoadsInput !== undefined && billableLoadsInput !== '') {
+    const parsedLoads = Number(billableLoadsInput);
+    if (!Number.isInteger(parsedLoads) || parsedLoads < 1 || parsedLoads > 50) {
+      const err = new Error('billableLoads must be a whole number between 1 and 50.');
+      err.statusCode = 400;
+      throw err;
+    }
+    validatedManualLoads = parsedLoads;
   }
 
   const numericAmount = Number(amount);
@@ -1198,20 +1222,20 @@ export async function updateOrderIntake(orderId, weightKg, amount, selectedAddon
       throw err;
     }
 
-    const updated = await client.query(
-      `UPDATE orders 
-       SET status = 'in_wash', 
-           weight_kg = $1, 
-           amount = $2, 
-           in_wash_at = CURRENT_TIMESTAMP,
-           updated_at = CURRENT_TIMESTAMP 
-       WHERE id = $3 
-       RETURNING *`,
-      [numericWeight, Math.round(numericAmount * 100) / 100, orderId]
-    );
-    const order = updated.rows[0];
+    // Look up selected service label and operator's saved pricing for authoritative server-side billing
+    let serviceTier = '';
+    if (existingOrder.preference_id) {
+      const prefRes = await client.query(
+        'SELECT service_tier FROM order_preferences WHERE id = $1 LIMIT 1;',
+        [existingOrder.preference_id]
+      );
+      if (prefRes.rows && prefRes.rows[0] && prefRes.rows[0].service_tier) {
+        serviceTier = String(prefRes.rows[0].service_tier);
+      }
+    }
 
-    if (order && Array.isArray(selectedAddons)) {
+    let addonsTotal = 0;
+    if (Array.isArray(selectedAddons)) {
       const resolvedAddons = await resolveServerSideAddons(
         client,
         existingOrder.operator_id,
@@ -1221,6 +1245,7 @@ export async function updateOrderIntake(orderId, weightKg, amount, selectedAddon
       await client.query('DELETE FROM order_addons WHERE order_id = $1;', [orderId]);
       for (let i = 0; i < resolvedAddons.length; i += 1) {
         const ad = resolvedAddons[i];
+        addonsTotal += Number(ad.lineTotal || 0);
         await client.query(
           `INSERT INTO order_addons (order_id, addon_id, addon_name, category, unit_price, quantity, line_total)
            VALUES ($1, $2, $3, $4, $5, $6, $7);`,
@@ -1235,7 +1260,77 @@ export async function updateOrderIntake(orderId, weightKg, amount, selectedAddon
           ]
         );
       }
+    } else {
+      const existingAddonsRes = await client.query(
+        'SELECT id, order_id, addon_id, addon_name, category, unit_price, quantity, line_total FROM order_addons WHERE order_id = $1 ORDER BY id ASC;',
+        [orderId]
+      );
+      const rows = existingAddonsRes.rows || [];
+      for (let i = 0; i < rows.length; i += 1) {
+        const lt = parseFloat(rows[i].line_total);
+        if (!isNaN(lt)) {
+          addonsTotal += lt;
+        } else {
+          addonsTotal += (Number(rows[i].unit_price) || 0) * (Number(rows[i].quantity) || 1);
+        }
+      }
     }
+
+    let snapUnitPrice = null;
+    let snapMaxKg = null;
+    let snapBillableLoads = validatedManualLoads || 1;
+    let finalServiceCharge = null;
+    let finalAmount = Math.round(numericAmount * 100) / 100;
+
+    if (existingOrder.operator_id) {
+      const opPricing = await getOperatorPricing(existingOrder.operator_id);
+      const matchedService = findMatchingService(serviceTier, opPricing.services);
+
+      if (matchedService) {
+        // Compute authoritative per-load charge server-side (never trusting client-submitted total)
+        const loadCalc = calculateServiceLoadCharge(numericWeight, matchedService, validatedManualLoads);
+        snapUnitPrice = loadCalc.unitPrice;
+        snapMaxKg = loadCalc.maxKg;
+        snapBillableLoads = loadCalc.billableLoads;
+        finalServiceCharge = loadCalc.serviceCharge;
+        finalAmount = Math.round((finalServiceCharge + addonsTotal) * 100) / 100;
+      } else {
+        finalServiceCharge = Math.round(Math.max(0, finalAmount - addonsTotal) * 100) / 100;
+      }
+    } else {
+      finalServiceCharge = Math.round(Math.max(0, finalAmount - addonsTotal) * 100) / 100;
+    }
+
+    if (finalAmount <= 0) {
+      const err = new Error('Order billing amount must be greater than 0. Please configure service pricing.');
+      err.statusCode = 400;
+      throw err;
+    }
+
+    const updated = await client.query(
+      `UPDATE orders
+       SET status = 'in_wash',
+           weight_kg = $1,
+           amount = $2,
+           service_unit_price = $3,
+           service_max_kg = $4,
+           billable_loads = $5,
+           service_charge = $6,
+           in_wash_at = CURRENT_TIMESTAMP,
+           updated_at = CURRENT_TIMESTAMP
+       WHERE id = $7
+       RETURNING *`,
+      [
+        numericWeight,
+        finalAmount,
+        snapUnitPrice,
+        snapMaxKg,
+        snapBillableLoads,
+        finalServiceCharge,
+        orderId,
+      ]
+    );
+    const order = updated.rows[0];
 
     if (order && order.station_id && order.dropoff_box_number) {
       await markCompartmentAvailable(order.station_id, order.dropoff_box_number, client);

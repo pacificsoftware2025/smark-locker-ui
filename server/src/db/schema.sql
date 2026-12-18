@@ -229,7 +229,7 @@ END $$;
 CREATE INDEX IF NOT EXISTS idx_riders_email ON riders(email);
 CREATE INDEX IF NOT EXISTS idx_riders_operator ON riders(operator_id);
 
--- 7. Operator Service & Pricing Tables (Normalized per-operator services, weight rules, and add-ons)
+-- 7. Operator Service & Pricing Tables (Normalized per-operator services and add-ons)
 CREATE TABLE IF NOT EXISTS operator_services (
   id SERIAL PRIMARY KEY,
   operator_id INT NOT NULL REFERENCES operators(id) ON DELETE CASCADE,
@@ -237,6 +237,7 @@ CREATE TABLE IF NOT EXISTS operator_services (
   label VARCHAR(150) NOT NULL,
   description TEXT DEFAULT '',
   rate_per_kg NUMERIC(10,2) NOT NULL DEFAULT 0,
+  max_kg NUMERIC(10,2) NOT NULL DEFAULT 0,
   active BOOLEAN NOT NULL DEFAULT TRUE,
   recommended BOOLEAN NOT NULL DEFAULT FALSE,
   is_custom BOOLEAN NOT NULL DEFAULT FALSE,
@@ -263,6 +264,15 @@ CREATE TABLE IF NOT EXISTS operator_addons (
 
 CREATE INDEX IF NOT EXISTS idx_operator_services_op ON operator_services(operator_id);
 CREATE INDEX IF NOT EXISTS idx_operator_addons_op ON operator_addons(operator_id);
+
+-- Per-service maximum weight per load (0 = flat per-item/service price)
+ALTER TABLE operator_services ADD COLUMN IF NOT EXISTS max_kg NUMERIC(10,2) NOT NULL DEFAULT 0;
+
+-- Order billing breakdown snapshots (recorded at shop weigh-in so future rate changes do not alter old receipts)
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS service_unit_price NUMERIC(10,2);
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS service_max_kg NUMERIC(10,2);
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS billable_loads INT;
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS service_charge NUMERIC(10,2);
 
 -- Legacy JSONB table retained only for backward-compatible migration if already created
 CREATE TABLE IF NOT EXISTS operator_pricing_settings (

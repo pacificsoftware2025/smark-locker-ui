@@ -426,6 +426,23 @@ export function PickupPaymentModal(props) {
       );
     }
 
+    let loadBreakdownText = '';
+    if (
+      typeof order.billableLoads === 'number' &&
+      order.billableLoads >= 1 &&
+      typeof order.serviceCharge === 'number' &&
+      !Number.isNaN(order.serviceCharge)
+    ) {
+      const loadWord = order.billableLoads === 1 ? 'load' : 'loads';
+      if (typeof order.serviceMaxKg === 'number' && order.serviceMaxKg > 0) {
+        loadBreakdownText =
+          order.billableLoads + ' ' + loadWord + ' (max ' + order.serviceMaxKg + ' kg/load) • ₱' + order.serviceCharge.toFixed(2);
+      } else {
+        loadBreakdownText =
+          order.billableLoads + ' ' + loadWord + ' • ₱' + order.serviceCharge.toFixed(2);
+      }
+    }
+
     return (
       <View style={styles.contentBody}>
         {/* Order Invoice Summary */}
@@ -438,6 +455,12 @@ export function PickupPaymentModal(props) {
             <Text style={styles.invoiceLabel}>SERVICE & WEIGHT</Text>
             <Text style={styles.invoiceValue}>{serviceTier} • {weightKgText}</Text>
           </View>
+          {Boolean(loadBreakdownText) && (
+            <View style={styles.invoiceRow}>
+              <Text style={styles.invoiceLabel}>SERVICE LOADS</Text>
+              <Text style={styles.invoiceValue}>{loadBreakdownText}</Text>
+            </View>
+          )}
           <View style={[styles.invoiceRow, styles.totalRow]}>
             <Text style={styles.totalLabel}>TOTAL TO PAY</Text>
             <Text style={styles.totalAmount}>₱{amountText}</Text>

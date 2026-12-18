@@ -4,14 +4,89 @@ import { ENV } from '../config/env.js';
 // ==============================================================================
 // SERVICE: Operator Laundry Services, Soap & Surcharge Pricing
 // Multi-tenant per operator across 2 normalized PostgreSQL tables:
-//   1. operator_services      (services + fixed price)
-//   2. operator_addons        (soaps, softener & surcharge prices)
+//   1. operator_services (services + price per load + optional max_kg per load)
+//   2. operator_addons   (soaps, softener & surcharge prices)
 // ==============================================================================
 
 export const DEFAULT_PRICING_CONFIG = {
   services: [],
   addons: [],
 };
+
+/**
+ * Calculates the service charge using per-load rounding UP.
+ * Example: price = 195, maxKg = 8 -> 1..8 kg = 1 load (₱195), 8.1..16 kg = 2 loads (₱390).
+ * When maxKg is 0 (flat per-item service like Fold), autoLoads defaults to 1.
+ * Staff may also supply manualLoads (whole number 1..50) to override (e.g. separating whites/coloreds).
+ */
+export function calculateServiceLoadCharge(weightKg, service, manualLoads = null) {
+  const wt = Number(weightKg) || 0;
+  let rawPrice = 0;
+  let rawMaxKg = 0;
+
+  if (service && typeof service === 'object') {
+    if (service.price !== undefined) {
+      rawPrice = Number(service.price) || 0;
+    } else {
+      rawPrice = Number(service.ratePerKg) || 0;
+    }
+    if (service.maxKg !== undefined) {
+      rawMaxKg = Number(service.maxKg) || 0;
+    } else {
+      rawMaxKg = Number(service.max_kg) || 0;
+    }
+  }
+
+  const unitPrice = Math.round(Math.max(0, rawPrice) * 100) / 100;
+  const maxKg = Math.round(Math.max(0, rawMaxKg) * 100) / 100;
+
+  let autoLoads = 1;
+  if (maxKg > 0 && wt > 0) {
+    // Round ratio slightly so exact multiples (e.g. 1.5 / 0.5 or 24 / 8) never round up due to IEEE-754 noise.
+    const ratio = Math.round((wt / maxKg) * 1e9) / 1e9;
+    autoLoads = Math.max(1, Math.ceil(ratio));
+  }
+
+  let billableLoads = autoLoads;
+  if (manualLoads !== null && manualLoads !== undefined && manualLoads !== '') {
+    const parsedManual = Number(manualLoads);
+    if (Number.isInteger(parsedManual) && parsedManual >= 1) {
+      billableLoads = Math.min(50, parsedManual);
+    }
+  }
+
+  const serviceCharge = Math.round(billableLoads * unitPrice * 100) / 100;
+  return {
+    unitPrice: unitPrice,
+    maxKg: maxKg,
+    autoLoads: autoLoads,
+    billableLoads: billableLoads,
+    serviceCharge: serviceCharge,
+  };
+}
+
+/**
+ * Finds the matching service entry for an order's selected serviceTier label or key.
+ */
+export function findMatchingService(serviceTier, services) {
+  if (!serviceTier || !Array.isArray(services) || services.length === 0) {
+    return null;
+  }
+  const target = String(serviceTier).trim().toLowerCase();
+  if (!target) {
+    return null;
+  }
+  for (let i = 0; i < services.length; i += 1) {
+    const svc = services[i];
+    if (!svc) continue;
+    const svcLabel = String(svc.label || '').trim().toLowerCase();
+    const svcId = String(svc.id || '').trim().toLowerCase();
+    if (svcLabel === target || svcId === target) {
+      return svc;
+    }
+  }
+  return null;
+}
 
 // In-memory fallback for local development without DATABASE_URL
 const inMemoryPricingByOperator = new Map();
@@ -33,6 +108,7 @@ export async function ensurePricingTables() {
       label VARCHAR(150) NOT NULL,
       description TEXT DEFAULT '',
       rate_per_kg NUMERIC(10,2) NOT NULL DEFAULT 0,
+      max_kg NUMERIC(10,2) NOT NULL DEFAULT 0,
       active BOOLEAN NOT NULL DEFAULT TRUE,
       recommended BOOLEAN NOT NULL DEFAULT FALSE,
       is_custom BOOLEAN NOT NULL DEFAULT FALSE,
@@ -58,6 +134,7 @@ export async function ensurePricingTables() {
       CONSTRAINT unique_operator_addon_key UNIQUE (operator_id, addon_key)
     );
   `);
+  await query(`ALTER TABLE operator_services ADD COLUMN IF NOT EXISTS max_kg NUMERIC(10,2) NOT NULL DEFAULT 0;`);
   await query(`CREATE INDEX IF NOT EXISTS idx_operator_services_op ON operator_services(operator_id);`);
   await query(`CREATE INDEX IF NOT EXISTS idx_operator_addons_op ON operator_addons(operator_id);`);
   pricingTablesEnsured = true;
@@ -78,12 +155,19 @@ function sanitizePricingPayload(raw) {
       if (isNaN(cleanPrice) || cleanPrice < 0) {
         cleanPrice = 0;
       }
+      const rawMaxKg = svc.maxKg !== undefined ? svc.maxKg : svc.max_kg;
+      let cleanMaxKg = parseFloat(rawMaxKg);
+      if (isNaN(cleanMaxKg) || cleanMaxKg < 0) {
+        cleanMaxKg = 0;
+      }
       const roundedPrice = Math.round(cleanPrice * 100) / 100;
+      const roundedMaxKg = Math.round(cleanMaxKg * 100) / 100;
       return {
         id: String(svc.id || 'service_' + (idx + 1)).trim(),
         label: String(svc.label || 'Laundry Service').trim(),
         price: roundedPrice,
         ratePerKg: roundedPrice,
+        maxKg: roundedMaxKg,
         description: String(svc.description || '').trim(),
         active: svc.active !== false,
         recommended: Boolean(svc.recommended),
@@ -156,12 +240,13 @@ async function saveNormalizedPricingInDb(numOpId, sanitized) {
       const svc = sanitized.services[i];
       const svcRes = await client.query(
         `INSERT INTO operator_services (
-           operator_id, service_key, label, description, rate_per_kg, active, recommended, is_custom, sort_order, updated_at
-         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, CURRENT_TIMESTAMP)
+           operator_id, service_key, label, description, rate_per_kg, max_kg, active, recommended, is_custom, sort_order, updated_at
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, CURRENT_TIMESTAMP)
          ON CONFLICT (operator_id, service_key) DO UPDATE SET
            label = EXCLUDED.label,
            description = EXCLUDED.description,
            rate_per_kg = EXCLUDED.rate_per_kg,
+           max_kg = EXCLUDED.max_kg,
            active = EXCLUDED.active,
            recommended = EXCLUDED.recommended,
            is_custom = EXCLUDED.is_custom,
@@ -174,6 +259,7 @@ async function saveNormalizedPricingInDb(numOpId, sanitized) {
           svc.label,
           svc.description,
           svc.ratePerKg,
+          svc.maxKg,
           svc.active,
           svc.recommended,
           svc.isCustom,
@@ -274,7 +360,7 @@ export async function getOperatorPricing(operatorId) {
 
   const [svcRes, adRes] = await Promise.all([
     query(
-      `SELECT service_key, label, description, rate_per_kg, active, recommended, is_custom, updated_at
+      `SELECT service_key, label, description, rate_per_kg, max_kg, active, recommended, is_custom, updated_at
        FROM operator_services
        WHERE operator_id = $1
        ORDER BY sort_order ASC, id ASC;`,
@@ -327,12 +413,14 @@ export async function getOperatorPricing(operatorId) {
   if (svcRes.rows && svcRes.rows.length > 0) {
     services = svcRes.rows.map(function (row) {
       const svcPrice = parseFloat(row.rate_per_kg) || 0;
+      const svcMaxKg = parseFloat(row.max_kg) || 0;
       return {
         id: row.service_key,
         label: row.label,
         description: row.description || '',
         price: svcPrice,
         ratePerKg: svcPrice,
+        maxKg: svcMaxKg,
         active: row.active !== false,
         recommended: Boolean(row.recommended),
         isCustom: Boolean(row.is_custom),
@@ -369,7 +457,7 @@ export async function getOperatorPricing(operatorId) {
 }
 
 /**
- * Upserts operator service & pricing configuration across the 3 normalized PostgreSQL tables.
+ * Upserts operator service & pricing configuration across the 2 normalized PostgreSQL tables.
  */
 export async function saveOperatorPricing(operatorId, payload) {
   const numOpId = Number(operatorId);
