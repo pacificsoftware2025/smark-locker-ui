@@ -921,15 +921,19 @@ export function KioskView() {
         )}
 
         {/* STEP 3B: DYNAMIC QRPH / GCASH PAYMENT GATE */}
-        <PickupPaymentModal
-          visible={isPaymentModalVisible}
-          order={pendingPaymentOrder}
-          onClose={function () {
-            setIsPaymentModalVisible(false);
-            setPendingPaymentOrder(null);
-          }}
-          onPaymentSuccess={executeDoorUnlock}
-        />
+        {/* Mount fresh per order (keyed by orderId) so a prior order's PAID state can never flash */}
+        {isPaymentModalVisible && pendingPaymentOrder && (
+          <PickupPaymentModal
+            key={pendingPaymentOrder.orderId || 'pickup_payment'}
+            visible={true}
+            order={pendingPaymentOrder}
+            onClose={function () {
+              setIsPaymentModalVisible(false);
+              setPendingPaymentOrder(null);
+            }}
+            onPaymentSuccess={executeDoorUnlock}
+          />
+        )}
 
         {/* FLEET MANAGEMENT & TECHNICIAN ADMIN MODAL */}
         <AdminSetupModal

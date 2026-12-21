@@ -214,6 +214,18 @@ export function PickupPaymentModal(props) {
     setIsRefreshingQr(false);
 
     if (!visible) {
+      // Clear previous order's state immediately on close so 'PAID' or old QR data
+      // can never flash on the next customer's pickup session.
+      setPaymentState('LOADING_QR');
+      setQrData({
+        qrCode: '',
+        qrCodeUrl: '',
+        merchantOrderNo: '',
+        expiresAt: null,
+        expiresAtLocalMs: null,
+      });
+      setErrorMessage('');
+      setRemainingSeconds(null);
       return;
     }
 

@@ -134,6 +134,10 @@ export function PickupScreen(props) {
       serviceTier: response.serviceTier,
       weightKg: response.weightKg,
       amount: response.amount,
+      serviceUnitPrice: response.serviceUnitPrice,
+      serviceMaxKg: response.serviceMaxKg,
+      billableLoads: response.billableLoads,
+      serviceCharge: response.serviceCharge,
       isPaid: response.isPaid,
       epaymentEnabled: response.epaymentEnabled,
       paymentProvider: response.paymentProvider,
@@ -143,6 +147,7 @@ export function PickupScreen(props) {
       qrCodeUrl: response.qrCodeUrl,
       deepLink: response.deepLink,
       expiresAt: response.expiresAt,
+      expiresInSeconds: response.expiresInSeconds,
       paymentError: response.paymentError,
     };
   }
