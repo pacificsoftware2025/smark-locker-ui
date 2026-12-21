@@ -57,6 +57,14 @@ public class FaceScanModule extends ReactContextBaseJavaModule {
     }
 
     @ReactMethod
+    public void cancelFaceScan(Promise promise) {
+        if (activePreviewView != null) {
+            activePreviewView.cancelCapture();
+        }
+        promise.resolve(true);
+    }
+
+    @ReactMethod
     public void captureFaceEmbedding(Promise promise) {
         if (activePreviewView == null) {
             promise.reject("NO_PREVIEW", "Face scan camera view is not active.");

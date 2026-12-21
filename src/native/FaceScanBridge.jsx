@@ -2,6 +2,7 @@ import React from 'react';
 import * as ReactNative from 'react-native';
 import {
   NativeModules,
+  DeviceEventEmitter,
   Platform,
   View,
   Text,
@@ -44,6 +45,44 @@ export async function switchFaceCamera() {
     return await FaceScanModule.switchCamera();
   }
   return false;
+}
+
+// Cancels an active auto-scan session cleanly when leaving the screen or switching to PIN/Manual.
+// Think of this like calling AbortController.abort() on a pending fetch() in Vanilla JS.
+export async function cancelFaceScan() {
+  if (FaceScanModule && typeof FaceScanModule.cancelFaceScan === 'function') {
+    try {
+      return await FaceScanModule.cancelFaceScan();
+    } catch (err) {
+      return false;
+    }
+  }
+  return false;
+}
+
+// Subscribes to live native face detection updates ('NO_FACE', 'ALIGN_FACE', 'PLEASE_BLINK', etc.).
+// Works like window.addEventListener('FaceScanStatus', handler) and returns a cleanup function.
+export function subscribeFaceScanStatus(onStatusChange) {
+  if (
+    Platform.OS !== 'android' ||
+    !DeviceEventEmitter ||
+    typeof DeviceEventEmitter.addListener !== 'function' ||
+    typeof onStatusChange !== 'function'
+  ) {
+    return function () {};
+  }
+
+  const subscription = DeviceEventEmitter.addListener('FaceScanStatus', function (event) {
+    if (event && typeof event === 'object') {
+      onStatusChange(event);
+    }
+  });
+
+  return function () {
+    if (subscription && typeof subscription.remove === 'function') {
+      subscription.remove();
+    }
+  };
 }
 
 // Calls the Android native Camera2/UVC + ML Kit + MobileFaceNet bridge.

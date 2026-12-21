@@ -1,18 +1,28 @@
-import React, { useState, useEffect } from 'react';
-import { View, Text, TouchableOpacity, StyleSheet, ActivityIndicator } from 'react-native';
+import React, { useState, useEffect, useRef } from 'react';
+import {
+  View,
+  Text,
+  TouchableOpacity,
+  StyleSheet,
+  ActivityIndicator,
+  useWindowDimensions,
+} from 'react-native';
 import { COLORS, FONTS } from '../theme';
 import { verifyPickupPin, verifyPickupFace } from '../services/api';
 import {
   FaceScanCameraPreview,
   getFaceCameraStatus,
   captureFaceEmbedding,
+  cancelFaceScan,
+  subscribeFaceScanStatus,
   isNativeFaceScanSupported,
 } from '../native/FaceScanBridge';
 
 // ==============================================================================
 // REACT NATIVE COMPONENT: PickupScreen
-// Step 3A: Defaults to Face Scan recognition when native hardware is supported,
-// otherwise defaults to 6-digit SMS Claim PIN with Face Scan UI hidden.
+// Step 3A: Defaults to full-page automatic Face Scan recognition when native
+// hardware is supported (no tap needed — detects a face and prompts "Please blink once").
+// Falls back cleanly to 6-digit SMS Claim PIN if customer taps "Use PIN Instead".
 // ==============================================================================
 export function PickupScreen(props) {
   const onCancel = props.onCancel;
@@ -20,6 +30,9 @@ export function PickupScreen(props) {
   const stationId = props.stationId || '';
 
   const faceScanSupported = isNativeFaceScanSupported();
+  const { width: screenWidth, height: screenHeight } = useWindowDimensions();
+  const isKioskPortrait = screenWidth >= 540 && screenHeight >= 800;
+
   const [pickupMode, setPickupMode] = useState(faceScanSupported ? 'face' : 'pin'); // 'face' | 'pin'
 
   // 6-digit claim PIN code state
@@ -27,14 +40,22 @@ export function PickupScreen(props) {
   const [isVerifying, setIsVerifying] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
 
-  // Face scan state
+  // Full-page auto face scan state
   const [cameraReady, setCameraReady] = useState(false);
-  const [cameraLabel, setCameraLabel] = useState('Initializing camera...');
-  const [isScanning, setIsScanning] = useState(false);
+  const [scanStatus, setScanStatus] = useState('INITIALIZING');
+  const [scanPrompt, setScanPrompt] = useState('Initializing camera...');
+  const [isMatchingServer, setIsMatchingServer] = useState(false);
   const [scanError, setScanError] = useState('');
+  const [scanAttemptKey, setScanAttemptKey] = useState(0);
 
+  const isAutoScanningRef = useRef(false);
+
+  // Poll camera readiness whenever Face Scan mode is active
   useEffect(function () {
-    if (!faceScanSupported || pickupMode !== 'face') return;
+    if (!faceScanSupported || pickupMode !== 'face') {
+      setCameraReady(false);
+      return undefined;
+    }
 
     let mounted = true;
     async function pollCam() {
@@ -42,48 +63,113 @@ export function PickupScreen(props) {
         const st = await getFaceCameraStatus();
         if (mounted && st) {
           setCameraReady(Boolean(st.ready));
-          setCameraLabel(st.label || 'Camera');
         }
       } catch (err) {
-        // ignore
+        // Ignore transient bridge errors while TextureView opens
       }
     }
     pollCam();
-    const timer = setInterval(pollCam, 800);
+    const timer = setInterval(pollCam, 500);
     return function () {
       mounted = false;
       clearInterval(timer);
     };
   }, [faceScanSupported, pickupMode]);
 
-  async function handleScanPickupFace() {
-    if (!faceScanSupported || isScanning || isVerifying) return;
+  // Listen to live native detection prompts ('NO_FACE', 'ALIGN_FACE', 'PLEASE_BLINK', etc.)
+  useEffect(function () {
+    if (!faceScanSupported || pickupMode !== 'face') {
+      return undefined;
+    }
+
+    const unsubscribe = subscribeFaceScanStatus(function (event) {
+      if (isMatchingServer) return;
+      setScanStatus(event.status || 'NO_FACE');
+      setScanPrompt(event.message || 'Position your face in the frame');
+    });
+
+    return function () {
+      unsubscribe();
+    };
+  }, [faceScanSupported, pickupMode, isMatchingServer]);
+
+  // Automatically start face recognition as soon as the camera opens (no Scan button required).
+  // Pauses if the server returns "no matching order" so it does not spam API requests in a loop.
+  useEffect(function () {
+    if (!faceScanSupported || pickupMode !== 'face' || !cameraReady || scanError !== '') {
+      return undefined;
+    }
+
+    let isCancelled = false;
+
+    async function runAutoPickupScan() {
+      if (isAutoScanningRef.current) return;
+      isAutoScanningRef.current = true;
+      setScanStatus('NO_FACE');
+      setScanPrompt('Position your face in the frame');
+
+      try {
+        const res = await captureFaceEmbedding();
+        if (isCancelled) return;
+
+        if (!res || !Array.isArray(res.embedding) || res.embedding.length < 32) {
+          setScanError('Could not capture a clear face. Please tap Scan Again.');
+          return;
+        }
+
+        setIsMatchingServer(true);
+        setScanStatus('MATCHING');
+        setScanPrompt('Verifying your order...');
+
+        const response = await verifyPickupFace(stationId, res.embedding);
+        if (isCancelled) return;
+
+        if (response && response.success) {
+          onUnlockSuccess(buildPickupSuccessPayload(response));
+        } else {
+          setScanError(
+            (response && response.message) ||
+              'Face did not match any order ready for pickup. Tap Scan Again or use your Claim PIN.'
+          );
+        }
+      } catch (err) {
+        if (isCancelled) return;
+        const msg = (err && err.message) ? String(err.message) : '';
+        if (msg === 'SCAN_CANCELLED') {
+          return;
+        }
+        setScanError(msg || 'Face scan failed. Please tap Scan Again or use your Claim PIN.');
+      } finally {
+        isAutoScanningRef.current = false;
+        setIsMatchingServer(false);
+      }
+    }
+
+    runAutoPickupScan();
+
+    return function () {
+      isCancelled = true;
+      isAutoScanningRef.current = false;
+      cancelFaceScan();
+    };
+  }, [faceScanSupported, pickupMode, cameraReady, scanError, scanAttemptKey, stationId]);
+
+  function handleRetryFaceScan() {
     setScanError('');
-    setIsScanning(true);
+    setScanAttemptKey(function (prev) {
+      return prev + 1;
+    });
+  }
 
-    try {
-      const res = await captureFaceEmbedding();
-      if (!res || !Array.isArray(res.embedding) || res.embedding.length < 32) {
-        setScanError('Could not capture a clear face. Please look straight at the camera.');
-        return;
-      }
-
-      const response = await verifyPickupFace(stationId, res.embedding);
-      if (response.success) {
-        onUnlockSuccess(buildPickupSuccessPayload(response));
-      } else {
-        setScanError(
-          response.message || 'Face did not match any order ready for pickup. Please try again or use your Claim PIN.'
-        );
-      }
-    } catch (err) {
-      setScanError((err && err.message) || 'No face detected. Please center your face and try again.');
-    } finally {
-      setIsScanning(false);
+  function handleCancelPress() {
+    cancelFaceScan();
+    if (onCancel) {
+      onCancel();
     }
   }
 
   function handleSwitchToPin() {
+    cancelFaceScan();
     setErrorMessage('');
     setScanError('');
     setPickupMode('pin');
@@ -96,6 +182,9 @@ export function PickupScreen(props) {
     setErrorMessage('');
     setScanError('');
     setPickupMode('face');
+    setScanAttemptKey(function (prev) {
+      return prev + 1;
+    });
   }
 
   // Numpad key tap handler
@@ -167,7 +256,6 @@ export function PickupScreen(props) {
       setIsVerifying(false);
 
       if (response.success) {
-        // Successfully verified -> passes full order & payment data
         onUnlockSuccess(buildPickupSuccessPayload(response));
       } else {
         setErrorMessage(response.message || 'Invalid claim PIN. Please verify and try again.');
@@ -178,58 +266,146 @@ export function PickupScreen(props) {
     }
   }
 
+  function getPickupPromptMeta() {
+    if (!cameraReady) {
+      return {
+        badgeStyle: styles.centerPromptNeutral,
+        title: 'INITIALIZING CAMERA...',
+        helper: 'Please wait a moment',
+        guideColor: 'rgba(255, 255, 255, 0.55)',
+      };
+    }
+    if (isMatchingServer || scanStatus === 'MATCHING') {
+      return {
+        badgeStyle: styles.centerPromptCapturing,
+        title: 'VERIFYING YOUR ORDER...',
+        helper: 'Checking ready compartments',
+        guideColor: '#10b981',
+      };
+    }
+    if (scanStatus === 'PLEASE_BLINK') {
+      return {
+        badgeStyle: styles.centerPromptBlink,
+        title: 'PLEASE BLINK ONCE',
+        helper: 'Look up at the camera and blink naturally',
+        guideColor: '#fb923c',
+      };
+    }
+    if (scanStatus === 'BLINK_DETECTED' || scanStatus === 'CAPTURING' || scanStatus === 'SUCCESS') {
+      return {
+        badgeStyle: styles.centerPromptCapturing,
+        title: 'HOLD STILL — CAPTURING...',
+        helper: 'Matching your face now',
+        guideColor: '#34d399',
+      };
+    }
+    if (scanStatus === 'ALIGN_FACE' || scanStatus === 'OPEN_EYES') {
+      return {
+        badgeStyle: styles.centerPromptAlign,
+        title: scanPrompt.toUpperCase(),
+        helper: 'Keep your face centered inside the frame',
+        guideColor: '#fbbf24',
+      };
+    }
+    return {
+      badgeStyle: styles.centerPromptNeutral,
+      title: 'POSITION YOUR FACE IN THE FRAME',
+      helper: 'Scanning starts automatically when your face is detected',
+      guideColor: 'rgba(255, 255, 255, 0.72)',
+    };
+  }
+
+  const promptMeta = getPickupPromptMeta();
+  const isFaceMode = faceScanSupported && pickupMode === 'face';
+
   return (
-    <View style={styles.container}>
-      
+    <View style={[styles.container, isKioskPortrait && styles.containerKiosk]}>
       {/* ------------------------------------------------------------- */}
-      {/* HEADER: Back Button                                           */}
+      {/* HEADER: Back Button + Screen Title + Camera Status Pill       */}
       {/* ------------------------------------------------------------- */}
-      <View style={styles.header}>
+      <View style={[styles.header, isKioskPortrait && styles.headerKiosk]}>
         <TouchableOpacity
           activeOpacity={0.8}
-          onPress={onCancel}
-          disabled={isVerifying || isScanning}
-          style={styles.backBtn}
+          onPress={handleCancelPress}
+          disabled={isVerifying || isMatchingServer}
+          style={[styles.backBtn, isKioskPortrait && styles.backBtnKiosk]}
         >
-          <Text style={styles.backBtnArrow}>←</Text>
-          <Text style={styles.backBtnText}>Home</Text>
+          <Text style={[styles.backBtnArrow, isKioskPortrait && styles.backBtnArrowKiosk]}>←</Text>
+          <Text style={[styles.backBtnText, isKioskPortrait && styles.backBtnTextKiosk]}>Home</Text>
         </TouchableOpacity>
+
+        {isFaceMode && (
+          <>
+            <Text style={[styles.headerTitle, isKioskPortrait && styles.headerTitleKiosk]}>
+              Face Scan Pickup
+            </Text>
+            <View style={[styles.statusPill, isKioskPortrait && styles.statusPillKiosk]}>
+              <View style={[styles.statusDot, cameraReady && styles.statusDotReady]} />
+              <Text style={[styles.statusPillText, isKioskPortrait && styles.statusPillTextKiosk]}>
+                {cameraReady ? 'Camera Live' : 'Starting...'}
+              </Text>
+            </View>
+          </>
+        )}
       </View>
 
       {/* ------------------------------------------------------------- */}
-      {/* FACE SCAN PICKUP OR PIN ENTRY & TOUCH NUMPAD                  */}
+      {/* FULL-PAGE FACE SCAN PICKUP OR PIN ENTRY & TOUCH NUMPAD        */}
       {/* ------------------------------------------------------------- */}
-      {faceScanSupported && pickupMode === 'face' ? (
-        <View style={styles.body}>
-          <View style={styles.titleGroup}>
-            <Text style={styles.mainTitle}>Face Scan Pickup</Text>
-            <Text style={styles.subTitle}>
-              Center your face in the camera frame and blink once to verify and claim your laundry.
-            </Text>
-          </View>
-
-          <View style={styles.cameraBox}>
+      {isFaceMode ? (
+        <View style={styles.faceBody}>
+          <View style={styles.cameraViewport}>
             <FaceScanCameraPreview />
-            <View style={styles.cameraOverlayBadge}>
-              <Text style={styles.cameraOverlayText}>
-                {cameraReady ? 'Camera Ready' : cameraLabel}
-              </Text>
+
+            <View pointerEvents="none" style={styles.guideOverlay}>
+              <View
+                style={[
+                  styles.faceGuideFrame,
+                  isKioskPortrait && styles.faceGuideFrameKiosk,
+                  { borderColor: promptMeta.guideColor },
+                ]}
+              />
+
+              {scanError === '' && (
+                <View style={[styles.centerPromptCard, promptMeta.badgeStyle, isKioskPortrait && styles.centerPromptCardKiosk]}>
+                  {(!cameraReady || isMatchingServer || scanStatus === 'BLINK_DETECTED' || scanStatus === 'CAPTURING') && (
+                    <ActivityIndicator color={COLORS.white} size="small" style={styles.promptSpinner} />
+                  )}
+                  <Text style={[styles.centerPromptTitle, isKioskPortrait && styles.centerPromptTitleKiosk]}>
+                    {promptMeta.title}
+                  </Text>
+                  <Text style={[styles.centerPromptHelper, isKioskPortrait && styles.centerPromptHelperKiosk]}>
+                    {promptMeta.helper}
+                  </Text>
+                </View>
+              )}
             </View>
           </View>
 
           {scanError !== '' && (
-            <View style={[styles.alertBox, styles.faceAlertBox]}>
-              <View style={styles.alertDot} />
-              <Text style={styles.alertText}>{scanError}</Text>
+            <View style={[styles.faceErrorBanner, isKioskPortrait && styles.faceErrorBannerKiosk]}>
+              <Text style={[styles.faceErrorText, isKioskPortrait && styles.faceErrorTextKiosk]}>
+                {scanError}
+              </Text>
+              <TouchableOpacity
+                activeOpacity={0.85}
+                onPress={handleRetryFaceScan}
+                style={[styles.retryBtn, isKioskPortrait && styles.retryBtnKiosk]}
+              >
+                <Text style={[styles.retryBtnText, isKioskPortrait && styles.retryBtnTextKiosk]}>
+                  Scan Again
+                </Text>
+              </TouchableOpacity>
             </View>
           )}
         </View>
       ) : (
         <View style={styles.body}>
-          
           <View style={styles.titleGroup}>
-            <Text style={styles.mainTitle}>Enter Claim PIN</Text>
-            <Text style={styles.subTitle}>
+            <Text style={[styles.mainTitle, isKioskPortrait && styles.mainTitleKiosk]}>
+              Enter Claim PIN
+            </Text>
+            <Text style={[styles.subTitle, isKioskPortrait && styles.subTitleKiosk]}>
               Enter the 4 to 6-digit security PIN sent to your phone via SMS.
             </Text>
           </View>
@@ -250,16 +426,22 @@ export function PickupScreen(props) {
               return (
                 <View
                   key={index}
-                  style={[styles.pinDigitBox, isFilled && styles.pinDigitBoxFilled]}
+                  style={[
+                    styles.pinDigitBox,
+                    isKioskPortrait && styles.pinDigitBoxKiosk,
+                    isFilled && styles.pinDigitBoxFilled,
+                  ]}
                 >
-                  <Text style={styles.pinDigitText}>{isFilled ? '●' : ''}</Text>
+                  <Text style={[styles.pinDigitText, isKioskPortrait && styles.pinDigitTextKiosk]}>
+                    {isFilled ? '●' : ''}
+                  </Text>
                 </View>
               );
             })}
           </View>
 
           {/* Tactile Onscreen Kiosk Numpad (3x4 Grid) */}
-          <View style={styles.numpadGrid}>
+          <View style={[styles.numpadGrid, isKioskPortrait && styles.numpadGridKiosk]}>
             {['1', '2', '3', '4', '5', '6', '7', '8', '9'].map(function (digit) {
               return (
                 <TouchableOpacity
@@ -267,9 +449,11 @@ export function PickupScreen(props) {
                   activeOpacity={0.7}
                   onPress={function () { handleKeyPress(digit); }}
                   disabled={isVerifying}
-                  style={styles.numpadKey}
+                  style={[styles.numpadKey, isKioskPortrait && styles.numpadKeyKiosk]}
                 >
-                  <Text style={styles.numpadDigit}>{digit}</Text>
+                  <Text style={[styles.numpadDigit, isKioskPortrait && styles.numpadDigitKiosk]}>
+                    {digit}
+                  </Text>
                 </TouchableOpacity>
               );
             })}
@@ -278,68 +462,54 @@ export function PickupScreen(props) {
               activeOpacity={0.7}
               onPress={handleClear}
               disabled={isVerifying}
-              style={[styles.numpadKey, styles.numpadKeyAction]}
+              style={[styles.numpadKey, isKioskPortrait && styles.numpadKeyKiosk, styles.numpadKeyAction]}
             >
-              <Text style={styles.actionClearText}>CLEAR</Text>
+              <Text style={[styles.actionClearText, isKioskPortrait && styles.actionClearTextKiosk]}>
+                CLEAR
+              </Text>
             </TouchableOpacity>
 
             <TouchableOpacity
               activeOpacity={0.7}
               onPress={function () { handleKeyPress('0'); }}
               disabled={isVerifying}
-              style={styles.numpadKey}
+              style={[styles.numpadKey, isKioskPortrait && styles.numpadKeyKiosk]}
             >
-              <Text style={styles.numpadDigit}>0</Text>
+              <Text style={[styles.numpadDigit, isKioskPortrait && styles.numpadDigitKiosk]}>0</Text>
             </TouchableOpacity>
 
             <TouchableOpacity
               activeOpacity={0.7}
               onPress={handleBackspace}
               disabled={isVerifying}
-              style={[styles.numpadKey, styles.numpadKeyAction]}
+              style={[styles.numpadKey, isKioskPortrait && styles.numpadKeyKiosk, styles.numpadKeyAction]}
             >
-              <Text style={styles.actionBackspaceText}>⌫</Text>
+              <Text style={[styles.actionBackspaceText, isKioskPortrait && styles.actionBackspaceTextKiosk]}>
+                ⌫
+              </Text>
             </TouchableOpacity>
           </View>
-
         </View>
       )}
 
       {/* ------------------------------------------------------------- */}
-      {/* SUBMIT BUTTON & MODE TOGGLE (Min 48-58px Touch Targets)       */}
+      {/* FOOTER CONTROLS                                               */}
       {/* ------------------------------------------------------------- */}
-      <View style={styles.footer}>
-        {faceScanSupported && pickupMode === 'face' ? (
+      <View style={[styles.footer, isKioskPortrait && styles.footerKiosk]}>
+        {isFaceMode ? (
           <>
-            <TouchableOpacity
-              activeOpacity={0.85}
-              onPress={handleScanPickupFace}
-              disabled={!cameraReady || isScanning}
-              style={[
-                styles.claimBtn,
-                (!cameraReady || isScanning) && styles.claimBtnDisabled,
-              ]}
-            >
-              {isScanning ? (
-                <View style={styles.verifyingRow}>
-                  <ActivityIndicator color={COLORS.white} size="small" />
-                  <Text style={styles.claimBtnText}>Verifying (Please Blink)...</Text>
-                </View>
-              ) : (
-                <View style={styles.verifyingRow}>
-                  <Text style={styles.claimBtnText}>Scan Face & Claim</Text>
-                  <Text style={styles.claimBtnArrow}>→</Text>
-                </View>
-              )}
-            </TouchableOpacity>
-
+            <Text style={[styles.faceFooterHint, isKioskPortrait && styles.faceFooterHintKiosk]}>
+              Automatic detection active — face the camera above and blink once to claim.
+            </Text>
             <TouchableOpacity
               activeOpacity={0.8}
               onPress={handleSwitchToPin}
-              disabled={isScanning}
-              style={styles.altModeBtn}
+              disabled={isMatchingServer}
+              style={[styles.altModeBtn, isKioskPortrait && styles.altModeBtnKiosk]}
             >
-              <Text style={styles.altModeBtnText}>Use PIN Instead</Text>
+              <Text style={[styles.altModeBtnText, isKioskPortrait && styles.altModeBtnTextKiosk]}>
+                Use Claim PIN Instead
+              </Text>
             </TouchableOpacity>
           </>
         ) : (
@@ -350,17 +520,22 @@ export function PickupScreen(props) {
               disabled={pin.length < 4 || isVerifying}
               style={[
                 styles.claimBtn,
+                isKioskPortrait && styles.claimBtnKiosk,
                 (pin.length < 4 || isVerifying) && styles.claimBtnDisabled,
               ]}
             >
               {isVerifying ? (
                 <View style={styles.verifyingRow}>
                   <ActivityIndicator color={COLORS.white} size="small" />
-                  <Text style={styles.claimBtnText}>Verifying with Locker...</Text>
+                  <Text style={[styles.claimBtnText, isKioskPortrait && styles.claimBtnTextKiosk]}>
+                    Verifying with Locker...
+                  </Text>
                 </View>
               ) : (
                 <View style={styles.verifyingRow}>
-                  <Text style={styles.claimBtnText}>Unlock Locker Box</Text>
+                  <Text style={[styles.claimBtnText, isKioskPortrait && styles.claimBtnTextKiosk]}>
+                    Unlock Locker Box
+                  </Text>
                   <Text style={styles.claimBtnArrow}>→</Text>
                 </View>
               )}
@@ -371,15 +546,16 @@ export function PickupScreen(props) {
                 activeOpacity={0.8}
                 onPress={handleSwitchToFace}
                 disabled={isVerifying}
-                style={styles.altModeBtn}
+                style={[styles.altModeBtn, isKioskPortrait && styles.altModeBtnKiosk]}
               >
-                <Text style={styles.altModeBtnText}>Use Face Scan Instead</Text>
+                <Text style={[styles.altModeBtnText, isKioskPortrait && styles.altModeBtnTextKiosk]}>
+                  Use Face Scan Instead
+                </Text>
               </TouchableOpacity>
             )}
           </>
         )}
       </View>
-
     </View>
   );
 }
@@ -388,17 +564,37 @@ const styles = StyleSheet.create({
   container: {
     flex: 1,
     backgroundColor: COLORS.white,
-    paddingHorizontal: 24,
-    paddingVertical: 28,
+    paddingHorizontal: 20,
+    paddingVertical: 18,
     justifyContent: 'space-between',
+  },
+  containerKiosk: {
+    paddingHorizontal: 32,
+    paddingVertical: 24,
   },
   header: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingBottom: 16,
+    paddingBottom: 14,
     borderBottomWidth: 1,
     borderBottomColor: COLORS.slate200,
+    gap: 12,
+  },
+  headerKiosk: {
+    paddingBottom: 18,
+  },
+  headerTitle: {
+    flex: 1,
+    fontFamily: FONTS.family,
+    fontSize: 22,
+    fontWeight: '900',
+    color: COLORS.slate900,
+    textAlign: 'center',
+    letterSpacing: -0.4,
+  },
+  headerTitleKiosk: {
+    fontSize: 30,
   },
   backBtn: {
     flexDirection: 'row',
@@ -409,55 +605,223 @@ const styles = StyleSheet.create({
     backgroundColor: COLORS.slate100,
     borderWidth: 1,
     borderColor: COLORS.slate200,
-    borderRadius: 6,
+    borderRadius: 8,
+  },
+  backBtnKiosk: {
+    minHeight: 54,
+    paddingHorizontal: 20,
   },
   backBtnArrow: {
-    fontSize: 16,
+    fontSize: 17,
     fontWeight: '800',
     color: COLORS.slate800,
     marginRight: 6,
   },
+  backBtnArrowKiosk: {
+    fontSize: 22,
+  },
   backBtnText: {
     fontFamily: FONTS.family,
-    fontSize: 14,
+    fontSize: 15,
     fontWeight: '700',
     color: COLORS.slate800,
   },
-  cameraBox: {
+  backBtnTextKiosk: {
+    fontSize: 18,
+  },
+  statusPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 999,
+    backgroundColor: COLORS.slate100,
+    borderWidth: 1,
+    borderColor: COLORS.slate200,
+  },
+  statusPillKiosk: {
+    paddingHorizontal: 16,
+    paddingVertical: 9,
+  },
+  statusDot: {
+    width: 9,
+    height: 9,
+    borderRadius: 5,
+    backgroundColor: '#f59e0b',
+  },
+  statusDotReady: {
+    backgroundColor: '#10b981',
+  },
+  statusPillText: {
+    fontFamily: FONTS.family,
+    fontSize: 12,
+    fontWeight: '800',
+    color: COLORS.slate700,
+  },
+  statusPillTextKiosk: {
+    fontSize: 15,
+  },
+  faceBody: {
+    flex: 1,
+    marginVertical: 18,
+    gap: 14,
+  },
+  cameraViewport: {
+    flex: 1,
     width: '100%',
-    maxWidth: 360,
-    height: 290,
-    borderRadius: 8,
+    borderRadius: 16,
     overflow: 'hidden',
     backgroundColor: COLORS.slate900,
     position: 'relative',
+    borderWidth: 2,
+    borderColor: COLORS.slate200,
   },
-  cameraOverlayBadge: {
-    position: 'absolute',
-    bottom: 10,
-    alignSelf: 'center',
-    backgroundColor: 'rgba(15, 23, 42, 0.78)',
-    paddingHorizontal: 12,
-    paddingVertical: 5,
-    borderRadius: 4,
+  guideOverlay: {
+    ...StyleSheet.absoluteFillObject,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 24,
+    gap: 20,
   },
-  cameraOverlayText: {
+  faceGuideFrame: {
+    width: 230,
+    height: 270,
+    borderRadius: 120,
+    borderWidth: 3,
+    borderStyle: 'dashed',
+    borderColor: 'rgba(255, 255, 255, 0.72)',
+  },
+  faceGuideFrameKiosk: {
+    width: 330,
+    height: 390,
+    borderRadius: 170,
+    borderWidth: 4,
+  },
+  centerPromptCard: {
+    paddingHorizontal: 24,
+    paddingVertical: 16,
+    borderRadius: 14,
+    alignItems: 'center',
+    justifyContent: 'center',
+    maxWidth: '92%',
+    borderWidth: 2,
+    shadowColor: '#000000',
+    shadowOffset: { width: 0, height: 6 },
+    shadowOpacity: 0.35,
+    shadowRadius: 12,
+    elevation: 6,
+  },
+  centerPromptCardKiosk: {
+    paddingHorizontal: 34,
+    paddingVertical: 22,
+    borderRadius: 18,
+  },
+  centerPromptNeutral: {
+    backgroundColor: 'rgba(15, 23, 42, 0.76)',
+    borderColor: 'rgba(255, 255, 255, 0.35)',
+  },
+  centerPromptAlign: {
+    backgroundColor: 'rgba(180, 83, 9, 0.88)',
+    borderColor: '#fde68a',
+  },
+  centerPromptBlink: {
+    backgroundColor: 'rgba(234, 88, 12, 0.94)',
+    borderColor: '#ffffff',
+  },
+  centerPromptCapturing: {
+    backgroundColor: 'rgba(5, 150, 105, 0.92)',
+    borderColor: '#d1fae5',
+  },
+  promptSpinner: {
+    marginBottom: 8,
+  },
+  centerPromptTitle: {
     fontFamily: FONTS.family,
-    fontSize: 12,
+    fontSize: 22,
+    fontWeight: '900',
+    color: COLORS.white,
+    textAlign: 'center',
+    letterSpacing: 0.4,
+  },
+  centerPromptTitleKiosk: {
+    fontSize: 32,
+  },
+  centerPromptHelper: {
+    fontFamily: FONTS.family,
+    fontSize: 14,
+    fontWeight: '600',
+    color: 'rgba(255, 255, 255, 0.92)',
+    textAlign: 'center',
+    marginTop: 4,
+  },
+  centerPromptHelperKiosk: {
+    fontSize: 18,
+    marginTop: 6,
+  },
+  faceErrorBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 12,
+    backgroundColor: COLORS.orangeSubtle,
+    borderWidth: 1.5,
+    borderColor: COLORS.orangeBorder,
+    borderRadius: 10,
+    paddingHorizontal: 16,
+    paddingVertical: 12,
+  },
+  faceErrorBannerKiosk: {
+    paddingHorizontal: 22,
+    paddingVertical: 16,
+  },
+  faceErrorText: {
+    flex: 1,
+    fontFamily: FONTS.family,
+    fontSize: 14,
     fontWeight: '700',
+    color: COLORS.orangeHover,
+  },
+  faceErrorTextKiosk: {
+    fontSize: 17,
+  },
+  retryBtn: {
+    paddingHorizontal: 18,
+    paddingVertical: 11,
+    borderRadius: 8,
+    backgroundColor: COLORS.orange,
+  },
+  retryBtnKiosk: {
+    paddingHorizontal: 24,
+    paddingVertical: 14,
+  },
+  retryBtnText: {
+    fontFamily: FONTS.family,
+    fontSize: 14,
+    fontWeight: '800',
     color: COLORS.white,
   },
-  faceAlertBox: {
-    maxWidth: 360,
+  retryBtnTextKiosk: {
+    fontSize: 17,
+  },
+  faceFooterHint: {
+    fontFamily: FONTS.family,
+    fontSize: 13,
+    fontWeight: '600',
+    color: COLORS.slate500,
+    textAlign: 'center',
+  },
+  faceFooterHintKiosk: {
+    fontSize: 17,
   },
   body: {
     alignItems: 'center',
     paddingVertical: 12,
-    gap: 16,
+    gap: 18,
   },
   titleGroup: {
     alignItems: 'center',
-    gap: 4,
+    gap: 6,
   },
   mainTitle: {
     fontFamily: FONTS.family,
@@ -466,13 +830,20 @@ const styles = StyleSheet.create({
     color: COLORS.slate900,
     letterSpacing: -0.5,
   },
+  mainTitleKiosk: {
+    fontSize: 34,
+  },
   subTitle: {
     fontFamily: FONTS.family,
     fontSize: 14,
     color: COLORS.slate600,
     textAlign: 'center',
-    maxWidth: 320,
+    maxWidth: 420,
     lineHeight: 20,
+  },
+  subTitleKiosk: {
+    fontSize: 18,
+    lineHeight: 26,
   },
   alertBox: {
     flexDirection: 'row',
@@ -481,11 +852,11 @@ const styles = StyleSheet.create({
     borderWidth: 1.5,
     borderColor: COLORS.orangeBorder,
     paddingHorizontal: 14,
-    paddingVertical: 8,
-    borderRadius: 6,
+    paddingVertical: 10,
+    borderRadius: 8,
     gap: 8,
     width: '100%',
-    maxWidth: 320,
+    maxWidth: 420,
   },
   alertDot: {
     width: 6,
@@ -496,24 +867,29 @@ const styles = StyleSheet.create({
   alertText: {
     fontFamily: FONTS.family,
     flex: 1,
-    fontSize: 12,
+    fontSize: 13,
     fontWeight: '700',
     color: COLORS.orangeHover,
   },
   pinBoxesRow: {
     flexDirection: 'row',
-    gap: 8,
+    gap: 10,
     marginVertical: 4,
   },
   pinDigitBox: {
-    width: 46,
-    height: 56,
-    borderRadius: 6,
+    width: 48,
+    height: 58,
+    borderRadius: 8,
     borderWidth: 2,
     borderColor: COLORS.slate200,
     backgroundColor: COLORS.slate50,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  pinDigitBoxKiosk: {
+    width: 66,
+    height: 78,
+    borderRadius: 10,
   },
   pinDigitBoxFilled: {
     borderColor: COLORS.slate900,
@@ -525,23 +901,34 @@ const styles = StyleSheet.create({
     fontWeight: '900',
     color: COLORS.slate900,
   },
+  pinDigitTextKiosk: {
+    fontSize: 30,
+  },
   numpadGrid: {
     width: '100%',
-    maxWidth: 320,
+    maxWidth: 340,
     flexDirection: 'row',
     flexWrap: 'wrap',
     gap: 10,
     justifyContent: 'center',
   },
+  numpadGridKiosk: {
+    maxWidth: 460,
+    gap: 14,
+  },
   numpadKey: {
     width: '30%',
-    minHeight: 58, // Touch target >= 44px
-    borderRadius: 6,
+    minHeight: 60,
+    borderRadius: 8,
     backgroundColor: COLORS.white,
     borderWidth: 1.5,
     borderColor: COLORS.slate200,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  numpadKeyKiosk: {
+    minHeight: 82,
+    borderRadius: 12,
   },
   numpadDigit: {
     fontFamily: FONTS.family,
@@ -549,46 +936,66 @@ const styles = StyleSheet.create({
     fontWeight: '800',
     color: COLORS.slate900,
   },
+  numpadDigitKiosk: {
+    fontSize: 32,
+  },
   numpadKeyAction: {
     backgroundColor: COLORS.slate50,
   },
   actionClearText: {
     fontFamily: FONTS.family,
-    fontSize: 12,
+    fontSize: 13,
     fontWeight: '800',
     color: COLORS.slate600,
     letterSpacing: 0.5,
   },
+  actionClearTextKiosk: {
+    fontSize: 17,
+  },
   actionBackspaceText: {
     fontFamily: FONTS.family,
-    fontSize: 20,
+    fontSize: 22,
     fontWeight: '800',
     color: COLORS.slate700,
   },
+  actionBackspaceTextKiosk: {
+    fontSize: 28,
+  },
   footer: {
-    paddingTop: 16,
+    paddingTop: 14,
     borderTopWidth: 1,
     borderTopColor: COLORS.slate200,
-    gap: 10,
+    gap: 12,
+  },
+  footerKiosk: {
+    paddingTop: 18,
+    gap: 14,
   },
   altModeBtn: {
-    minHeight: 48,
-    borderRadius: 6,
+    minHeight: 52,
+    borderRadius: 10,
     backgroundColor: COLORS.slate100,
     borderWidth: 1.5,
-    borderColor: COLORS.slate200,
+    borderColor: COLORS.slate300,
     alignItems: 'center',
     justifyContent: 'center',
   },
+  altModeBtnKiosk: {
+    minHeight: 64,
+    borderRadius: 12,
+  },
   altModeBtnText: {
     fontFamily: FONTS.family,
-    fontSize: 14,
+    fontSize: 15,
     fontWeight: '800',
-    color: COLORS.slate700,
+    color: COLORS.slate800,
+  },
+  altModeBtnTextKiosk: {
+    fontSize: 19,
   },
   claimBtn: {
     minHeight: 58,
-    borderRadius: 6,
+    borderRadius: 10,
     backgroundColor: COLORS.orange,
     borderWidth: 1,
     borderColor: COLORS.orangeHover,
@@ -600,6 +1007,10 @@ const styles = StyleSheet.create({
     shadowRadius: 10,
     elevation: 3,
   },
+  claimBtnKiosk: {
+    minHeight: 70,
+    borderRadius: 12,
+  },
   claimBtnDisabled: {
     opacity: 0.45,
   },
@@ -610,7 +1021,7 @@ const styles = StyleSheet.create({
   },
   claimBtnArrow: {
     fontFamily: FONTS.family,
-    fontSize: 18,
+    fontSize: 20,
     fontWeight: '900',
     color: COLORS.white,
   },
@@ -620,5 +1031,8 @@ const styles = StyleSheet.create({
     fontWeight: '900',
     color: COLORS.white,
     letterSpacing: 0.3,
+  },
+  claimBtnTextKiosk: {
+    fontSize: 21,
   },
 });

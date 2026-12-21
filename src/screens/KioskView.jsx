@@ -67,9 +67,8 @@ export function KioskView() {
   // Prevents overlapping 3-second polling requests if the network/Render cold-start takes > 3s.
   const pairingPollInFlightRef = useRef(false);
 
-  // Drop-off Method & Face Scan Modal states
+  // Drop-off Method Choice Modal state (Face Scan itself is now a full-page step: DROPOFF_FACE_SCAN)
   const [isDropoffMethodVisible, setIsDropoffMethodVisible] = useState(false);
-  const [isFaceScanVisible, setIsFaceScanVisible] = useState(false);
 
   // Preventive hardware error modal when openLockerDoor() fails
   const [doorErrorModal, setDoorErrorModal] = useState(null);
@@ -421,7 +420,6 @@ export function KioskView() {
       isAdminModalVisible ||
       Boolean(incomingPairingRequest) ||
       isDropoffMethodVisible ||
-      isFaceScanVisible ||
       isPaymentModalVisible ||
       Boolean(doorErrorModal);
 
@@ -444,7 +442,6 @@ export function KioskView() {
       isAdminModalVisible ||
       Boolean(incomingPairingRequest) ||
       isDropoffMethodVisible ||
-      isFaceScanVisible ||
       isPaymentModalVisible ||
       Boolean(doorErrorModal);
 
@@ -465,7 +462,6 @@ export function KioskView() {
     isAdminModalVisible,
     incomingPairingRequest,
     isDropoffMethodVisible,
-    isFaceScanVisible,
     isPaymentModalVisible,
     doorErrorModal,
     isIdleAdVisible,
@@ -480,7 +476,6 @@ export function KioskView() {
   // Handler to clear state and return to Home Screen
   function handleResetToHome() {
     setIsDropoffMethodVisible(false);
-    setIsFaceScanVisible(false);
     setIsPaymentModalVisible(false);
     setIsIdleAdVisible(false);
     setPendingPaymentOrder(null);
@@ -543,7 +538,6 @@ export function KioskView() {
   function handleStartDropoff() {
     if (!isNativeFaceScanSupported()) {
       setIsDropoffMethodVisible(false);
-      setIsFaceScanVisible(false);
       setCurrentStep('DROPOFF_CONTACT');
       return;
     }
@@ -556,17 +550,15 @@ export function KioskView() {
       return;
     }
     setIsDropoffMethodVisible(false);
-    setIsFaceScanVisible(true);
+    setCurrentStep('DROPOFF_FACE_SCAN');
   }
 
   function handleChooseManualContact() {
     setIsDropoffMethodVisible(false);
-    setIsFaceScanVisible(false);
     setCurrentStep('DROPOFF_CONTACT');
   }
 
   function handleFaceScanComplete(faceData) {
-    setIsFaceScanVisible(false);
     setSessionOrder(function (prev) {
       return {
         ...prev,
@@ -853,7 +845,19 @@ export function KioskView() {
           />
         )}
 
-        {/* STEP 2A: CONTACT DETAILS */}
+        {/* STEP 2A: FULL-PAGE FACE SCAN CHECK-IN */}
+        {currentStep === 'DROPOFF_FACE_SCAN' && (
+          <FaceScanModal
+            visible={true}
+            stationId={stationId}
+            onComplete={handleFaceScanComplete}
+            onSwitchToManual={handleChooseManualContact}
+            onClose={handleResetToHome}
+            onUserInteraction={handleUserScreenInteraction}
+          />
+        )}
+
+        {/* STEP 2A-ALT: MANUAL CONTACT DETAILS */}
         {currentStep === 'DROPOFF_CONTACT' && (
           <ContactDetailsScreen
             onCancel={handleResetToHome}
@@ -964,15 +968,6 @@ export function KioskView() {
           onSelectFaceScan={handleChooseFaceScan}
           onSelectManual={handleChooseManualContact}
           onClose={() => setIsDropoffMethodVisible(false)}
-        />
-
-        {/* FACE SCAN CHECK-IN & CONTACT NUMBER MODAL */}
-        <FaceScanModal
-          visible={isFaceScanVisible}
-          stationId={stationId}
-          onComplete={handleFaceScanComplete}
-          onSwitchToManual={handleChooseManualContact}
-          onClose={() => setIsFaceScanVisible(false)}
         />
 
         {/* PREVENTIVE HARDWARE ERROR MODAL WHEN LOCKER DOOR FAILS TO OPEN */}
