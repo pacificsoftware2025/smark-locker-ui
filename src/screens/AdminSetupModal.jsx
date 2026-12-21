@@ -1123,7 +1123,7 @@ export function AdminSetupModal(props) {
                     {activeTab === 'capacity' && 'Capacity & Compartment Door Sizes'}
                     {activeTab === 'relays' && 'Relay Actuation Diagnostics'}
                     {activeTab === 'logs' && 'System Telemetry & Error Logs'}
-                    {activeTab === 'system' && 'Tablet System Settings'}
+                    {activeTab === 'system' && 'System Settings'}
                   </Text>
                 </View>
 
@@ -1674,33 +1674,10 @@ export function AdminSetupModal(props) {
                 )}
 
                 {/* ----------------------------------------------------- */}
-                {/* TAB 5: TABLET SYSTEM SETTINGS (KIOSK CONTROLS)        */}
+                {/* TAB 5: SYSTEM SETTINGS (KIOSK CONTROLS)               */}
                 {/* ----------------------------------------------------- */}
                 {activeTab === 'system' && (
                   <View style={styles.settingsGroup}>
-                    {/* Kiosk Lock Mode Status Banner */}
-                    <View
-                      style={[
-                        styles.sysStatusBanner,
-                        systemStatus.isDeviceOwner && systemStatus.isLockTaskActive
-                          ? styles.sysStatusBannerLocked
-                          : styles.sysStatusBannerStandard,
-                      ]}
-                    >
-                      <View style={styles.sysStatusHeaderRow}>
-                        <Text style={styles.sysStatusTitle}>
-                          {systemStatus.isDeviceOwner && systemStatus.isLockTaskActive
-                            ? 'Kiosk Lock: Strict Mode Active (Device Owner)'
-                            : 'Kiosk Lock: Immersive Full-Screen Mode'}
-                        </Text>
-                      </View>
-                      <Text style={styles.sysStatusSub}>
-                        {systemStatus.isDeviceOwner && systemStatus.isLockTaskActive
-                          ? 'Notification shade, Home, Back, and Task Manager are locked out until a technician exits from this panel.'
-                          : 'System bars are hidden and Back is blocked. To completely disable swipe-down notifications and Home/Recents hardware lock, run the 1-time ADB Device Owner command over USB.'}
-                      </Text>
-                    </View>
-
                     {systemActionFeedback !== '' && (
                       <View
                         style={[
@@ -1724,70 +1701,59 @@ export function AdminSetupModal(props) {
                       <TouchableOpacity
                         style={[
                           styles.sysQuickCard,
+                          styles.sysQuickCardRestart,
                           systemBusyAction !== '' && styles.sysBtnDisabled,
                         ]}
                         onPress={handleSystemRestartPress}
                         disabled={systemBusyAction !== ''}
-                        activeOpacity={0.8}
+                        activeOpacity={0.82}
                       >
-                        <View style={[styles.sysQuickBadge, styles.sysQuickBadgeWarn]}>
-                          <Text style={[styles.sysQuickBadgeText, styles.sysQuickBadgeTextWarn]}>
-                            RST
-                          </Text>
-                        </View>
-                        <Text style={styles.sysQuickTitle}>Restart</Text>
-                        <Text style={styles.sysQuickSub}>
-                          {systemStatus.isDeviceOwner ? 'Reboot tablet' : 'Restart kiosk app'}
+                        <Text style={[styles.sysQuickTitle, styles.sysQuickTitleRestart]}>
+                          Restart
                         </Text>
                       </TouchableOpacity>
 
                       <TouchableOpacity
                         style={[
                           styles.sysQuickCard,
+                          styles.sysQuickCardExit,
                           systemBusyAction !== '' && styles.sysBtnDisabled,
                         ]}
                         onPress={handleSystemExitPress}
                         disabled={systemBusyAction !== ''}
-                        activeOpacity={0.8}
+                        activeOpacity={0.82}
                       >
-                        <View style={[styles.sysQuickBadge, styles.sysQuickBadgeExit]}>
-                          <Text style={[styles.sysQuickBadgeText, styles.sysQuickBadgeTextExit]}>
-                            HOME
-                          </Text>
-                        </View>
-                        <Text style={styles.sysQuickTitle}>Exit</Text>
-                        <Text style={styles.sysQuickSub}>Tablet home screen</Text>
+                        <Text style={[styles.sysQuickTitle, styles.sysQuickTitleExit]}>
+                          Exit
+                        </Text>
                       </TouchableOpacity>
 
                       <TouchableOpacity
                         style={[
                           styles.sysQuickCard,
+                          styles.sysQuickCardFlight,
                           systemStatus.airplaneModeOn && styles.sysQuickCardActive,
                           systemBusyAction !== '' && styles.sysBtnDisabled,
                         ]}
                         onPress={handleOpenFlightModePress}
                         disabled={systemBusyAction !== ''}
-                        activeOpacity={0.8}
+                        activeOpacity={0.82}
                       >
-                        <View style={styles.sysQuickBadge}>
-                          <Text style={styles.sysQuickBadgeText}>
-                            {systemStatus.airplaneModeOn ? 'ON' : 'OFF'}
-                          </Text>
-                        </View>
-                        <Text style={styles.sysQuickTitle}>Flight Mode</Text>
-                        <Text style={styles.sysQuickSub}>Open radio settings</Text>
+                        <Text
+                          style={[
+                            styles.sysQuickTitle,
+                            systemStatus.airplaneModeOn && styles.sysQuickTitleRestart,
+                          ]}
+                        >
+                          Flight Mode
+                        </Text>
                       </TouchableOpacity>
                     </View>
 
                     {/* WiFi Settings Redirect */}
                     <View style={styles.sysSectionCard}>
                       <View style={styles.sysSectionHead}>
-                        <View>
-                          <Text style={styles.sysSectionTitle}>Network &amp; Connectivity</Text>
-                          <Text style={styles.sysSectionSub}>
-                            Temporarily unlocks kiosk mode to connect or change Wi-Fi networks.
-                          </Text>
-                        </View>
+                        <Text style={styles.sysSectionTitle}>Network &amp; Connectivity</Text>
                       </View>
                       <TouchableOpacity
                         style={[
@@ -1805,12 +1771,7 @@ export function AdminSetupModal(props) {
                     {/* Brightness Control Card */}
                     <View style={styles.sysSectionCard}>
                       <View style={styles.sysSectionHead}>
-                        <View>
-                          <Text style={styles.sysSectionTitle}>Screen Brightness</Text>
-                          <Text style={styles.sysSectionSub}>
-                            Adjusts kiosk screen brightness immediately and saves across restarts.
-                          </Text>
-                        </View>
+                        <Text style={styles.sysSectionTitle}>Screen Brightness</Text>
                         <View style={styles.sysBrightnessReadout}>
                           <Text style={styles.sysBrightnessReadoutText}>
                             {systemStatus.usingAutoBrightness
@@ -3225,64 +3186,49 @@ const styles = StyleSheet.create({
   },
   sysQuickGrid: {
     flexDirection: 'row',
-    gap: 10,
+    gap: 12,
   },
   sysQuickCard: {
     flex: 1,
+    minHeight: 54,
     paddingVertical: 14,
-    paddingHorizontal: 10,
+    paddingHorizontal: 14,
     borderRadius: 8,
-    borderWidth: 1,
+    borderWidth: 1.5,
     borderColor: COLORS.slate200,
     backgroundColor: COLORS.white,
     alignItems: 'center',
-    gap: 6,
+    justifyContent: 'center',
+  },
+  sysQuickCardRestart: {
+    backgroundColor: '#fff7ed',
+    borderColor: '#fdba74',
+  },
+  sysQuickCardExit: {
+    backgroundColor: COLORS.slate900,
+    borderColor: COLORS.slate900,
+  },
+  sysQuickCardFlight: {
+    backgroundColor: '#f8fafc',
+    borderColor: COLORS.slate300,
   },
   sysQuickCardActive: {
     borderColor: COLORS.orange,
-    backgroundColor: COLORS.orangeSubtle,
-  },
-  sysQuickBadge: {
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: 999,
-    backgroundColor: COLORS.slate100,
-    borderWidth: 1,
-    borderColor: COLORS.slate200,
-  },
-  sysQuickBadgeWarn: {
     backgroundColor: '#fff7ed',
-    borderColor: '#fed7aa',
-  },
-  sysQuickBadgeExit: {
-    backgroundColor: '#eff6ff',
-    borderColor: '#bfdbfe',
-  },
-  sysQuickBadgeText: {
-    fontFamily: MONO_FONT,
-    fontSize: 11,
-    fontWeight: '800',
-    color: COLORS.slate700,
-  },
-  sysQuickBadgeTextWarn: {
-    color: COLORS.orange,
-  },
-  sysQuickBadgeTextExit: {
-    color: '#1d4ed8',
   },
   sysQuickTitle: {
     fontFamily: FONT_FAMILY,
-    fontSize: 13,
+    fontSize: 14,
     fontWeight: '800',
     color: COLORS.slate900,
     textAlign: 'center',
+    letterSpacing: 0.1,
   },
-  sysQuickSub: {
-    fontFamily: FONT_FAMILY,
-    fontSize: 11,
-    fontWeight: '500',
-    color: COLORS.slate500,
-    textAlign: 'center',
+  sysQuickTitleRestart: {
+    color: '#c2410c',
+  },
+  sysQuickTitleExit: {
+    color: COLORS.white,
   },
   sysSectionCard: {
     padding: 14,
