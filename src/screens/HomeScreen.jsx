@@ -59,8 +59,24 @@ export function HomeScreen(props) {
   const isReady = isConfigured && isStationBound;
   const isUnprovisioned = !isReady;
 
-  const { width: screenWidth } = useWindowDimensions();
+  // useWindowDimensions works like window.innerWidth / window.innerHeight in Vanilla JS,
+  // and automatically refreshes this screen if the tablet resolution or orientation changes.
+  const { width: screenWidth, height: screenHeight } = useWindowDimensions();
   const isCompact = screenWidth < 540;
+  const isKioskPortrait = !isCompact && screenHeight >= 800;
+  const isLargeKiosk = !isCompact && screenWidth >= 900 && screenHeight >= 1400;
+
+  // Dynamic portrait kiosk proportions so the 2 main action buttons always dominate the screen
+  // and "How Does This Work?" stays noticeably smaller and anchored cleanly near the bottom.
+  let heroCardMinHeight = 185;
+  let stepImageHeight = null;
+  if (isKioskPortrait) {
+    const rawHero = Math.round(screenHeight * 0.38);
+    heroCardMinHeight = Math.max(330, Math.min(760, rawHero));
+
+    const rawStep = Math.round(screenHeight * 0.16);
+    stepImageHeight = Math.max(145, Math.min(280, rawStep));
+  }
 
   const [currentTime, setCurrentTime] = useState('');
   const [adminTapCount, setAdminTapCount] = useState(0);
@@ -178,13 +194,15 @@ export function HomeScreen(props) {
         contentContainerStyle={[
           styles.scrollContent,
           isCompact && styles.scrollContentCompact,
+          isKioskPortrait && styles.scrollContentKiosk,
+          isLargeKiosk && styles.scrollContentLargeKiosk,
         ]}
         showsVerticalScrollIndicator={false}
       >
         {/* ------------------------------------------------------------- */}
         {/* 1. TOP BAR: Official Logo, Clock, Station ID, Info Button     */}
         {/* ------------------------------------------------------------- */}
-        <View style={styles.topBar}>
+        <View style={[styles.topBar, isKioskPortrait && styles.topBarKiosk]}>
           
           {/* Brand Header with Official Logo (Secret 5-Tap Admin Trigger) */}
           <TouchableOpacity
@@ -195,22 +213,47 @@ export function HomeScreen(props) {
           >
             <Image
               source={grabNGoLogo}
-              style={[styles.brandLogoImage, isCompact && styles.brandLogoImageCompact]}
+              style={[
+                styles.brandLogoImage,
+                isCompact && styles.brandLogoImageCompact,
+                isKioskPortrait && styles.brandLogoImageKiosk,
+                isLargeKiosk && styles.brandLogoImageLargeKiosk,
+              ]}
               resizeMode="contain"
             />
           </TouchableOpacity>
 
           {/* Top Right Controls: Clock, Station ID, Info Button */}
-          <View style={styles.topRightControls}>
-            <Text style={styles.clockText}>{currentTime || '12:35 PM'}</Text>
+          <View style={[styles.topRightControls, isKioskPortrait && styles.topRightControlsKiosk]}>
+            <Text
+              style={[
+                styles.clockText,
+                isKioskPortrait && styles.clockTextKiosk,
+                isLargeKiosk && styles.clockTextLargeKiosk,
+              ]}
+            >
+              {currentTime || '12:35 PM'}
+            </Text>
 
             <TouchableOpacity
               activeOpacity={0.7}
               onPress={handleSecretAdminTap}
-              style={styles.stationBadge}
+              style={[styles.stationBadge, isKioskPortrait && styles.stationBadgeKiosk]}
             >
-              <View style={[styles.liveDot, isUnprovisioned && styles.liveDotWarning]} />
-              <Text style={styles.stationBadgeText}>
+              <View
+                style={[
+                  styles.liveDot,
+                  isKioskPortrait && styles.liveDotKiosk,
+                  isUnprovisioned && styles.liveDotWarning,
+                ]}
+              />
+              <Text
+                style={[
+                  styles.stationBadgeText,
+                  isKioskPortrait && styles.stationBadgeTextKiosk,
+                  isLargeKiosk && styles.stationBadgeTextLargeKiosk,
+                ]}
+              >
                 {!isConfigured ? 'SETUP' : !isStationBound ? 'UNBOUND' : 'Online'}
               </Text>
             </TouchableOpacity>
@@ -218,10 +261,22 @@ export function HomeScreen(props) {
             <TouchableOpacity
               activeOpacity={0.7}
               onPress={handleHelpPress}
-              style={styles.infoBtn}
+              style={[
+                styles.infoBtn,
+                isKioskPortrait && styles.infoBtnKiosk,
+                isLargeKiosk && styles.infoBtnLargeKiosk,
+              ]}
               accessibilityLabel="Help and information"
             >
-              <Text style={styles.infoBtnText}>i</Text>
+              <Text
+                style={[
+                  styles.infoBtnText,
+                  isKioskPortrait && styles.infoBtnTextKiosk,
+                  isLargeKiosk && styles.infoBtnTextLargeKiosk,
+                ]}
+              >
+                i
+              </Text>
             </TouchableOpacity>
           </View>
 
@@ -230,16 +285,27 @@ export function HomeScreen(props) {
         {/* ------------------------------------------------------------- */}
         {/* 2. HERO SECTION: Main Headline & Sub-headline                 */}
         {/* ------------------------------------------------------------- */}
-        <View style={styles.heroSection}>
+        <View style={[styles.heroSection, isKioskPortrait && styles.heroSectionKiosk]}>
           <Text
             numberOfLines={1}
             adjustsFontSizeToFit={true}
-            style={[styles.headline, isCompact && styles.headlineCompact]}
+            style={[
+              styles.headline,
+              isCompact && styles.headlineCompact,
+              isKioskPortrait && styles.headlineKiosk,
+              isLargeKiosk && styles.headlineLargeKiosk,
+            ]}
           >
             Welcome! How Can We Help You?
           </Text>
 
-          <Text style={styles.subHeadline}>
+          <Text
+            style={[
+              styles.subHeadline,
+              isKioskPortrait && styles.subHeadlineKiosk,
+              isLargeKiosk && styles.subHeadlineLargeKiosk,
+            ]}
+          >
             Select An Option Below To Get Started
           </Text>
         </View>
@@ -247,7 +313,13 @@ export function HomeScreen(props) {
         {/* ------------------------------------------------------------- */}
         {/* 3. PRIMARY ACTION CARDS (DROP OFF & PICK UP)                  */}
         {/* ------------------------------------------------------------- */}
-        <View style={[styles.cardsRow, isCompact && styles.cardsRowCompact]}>
+        <View
+          style={[
+            styles.cardsRow,
+            isCompact && styles.cardsRowCompact,
+            isKioskPortrait && styles.cardsRowKiosk,
+          ]}
+        >
           
           {/* CARD 1: DROP OFF LAUNDRY (Safety Orange Theme) */}
           <TouchableOpacity
@@ -257,19 +329,36 @@ export function HomeScreen(props) {
               styles.actionCard,
               styles.dropoffCard,
               isCompact && styles.actionCardCompact,
+              isKioskPortrait && styles.actionCardKiosk,
+              isLargeKiosk && styles.actionCardLargeKiosk,
+              isKioskPortrait && { minHeight: heroCardMinHeight },
               (isStationFull || isUnprovisioned) && styles.cardDisabled,
             ]}
           >
             {/* Background subtle geometric accents */}
-            <View style={styles.cardAccentCircle} />
+            <View style={[styles.cardAccentCircle, isKioskPortrait && styles.cardAccentCircleKiosk]} />
 
             {/* Top Icon Box */}
             <View style={styles.cardHeaderRow}>
-              <View style={styles.cardIconBox}>
+              <View
+                style={[
+                  styles.cardIconBox,
+                  isKioskPortrait && styles.cardIconBoxKiosk,
+                  isLargeKiosk && styles.cardIconBoxLargeKiosk,
+                ]}
+              >
                 <View style={styles.cardIconBasket}>
-                  <View style={styles.cardIconLine} />
+                  <View style={[styles.cardIconLine, isKioskPortrait && styles.cardIconLineKiosk]} />
                   <View style={styles.cardIconArrowDown}>
-                    <Text style={styles.cardIconSymbol}>↓</Text>
+                    <Text
+                      style={[
+                        styles.cardIconSymbol,
+                        isKioskPortrait && styles.cardIconSymbolKiosk,
+                        isLargeKiosk && styles.cardIconSymbolLargeKiosk,
+                      ]}
+                    >
+                      ↓
+                    </Text>
                   </View>
                 </View>
               </View>
@@ -290,11 +379,24 @@ export function HomeScreen(props) {
             </View>
 
             {/* Middle Title & Description */}
-            <View style={styles.cardBody}>
-              <Text style={[styles.cardTitle, isCompact && styles.cardTitleCompact]}>
+            <View style={[styles.cardBody, isKioskPortrait && styles.cardBodyKiosk]}>
+              <Text
+                style={[
+                  styles.cardTitle,
+                  isCompact && styles.cardTitleCompact,
+                  isKioskPortrait && styles.cardTitleKiosk,
+                  isLargeKiosk && styles.cardTitleLargeKiosk,
+                ]}
+              >
                 Drop Off Laundry
               </Text>
-              <Text style={styles.cardSubtitle}>
+              <Text
+                style={[
+                  styles.cardSubtitle,
+                  isKioskPortrait && styles.cardSubtitleKiosk,
+                  isLargeKiosk && styles.cardSubtitleLargeKiosk,
+                ]}
+              >
                 {!isReady
                   ? 'Technician machine setup required before accepting drop-offs.'
                   : isStationFull
@@ -305,8 +407,22 @@ export function HomeScreen(props) {
 
             {/* Bottom Floating Arrow Button */}
             <View style={styles.cardFooter}>
-              <View style={styles.circleArrowBtn}>
-                <Text style={styles.circleArrowSymbol}>›</Text>
+              <View
+                style={[
+                  styles.circleArrowBtn,
+                  isKioskPortrait && styles.circleArrowBtnKiosk,
+                  isLargeKiosk && styles.circleArrowBtnLargeKiosk,
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.circleArrowSymbol,
+                    isKioskPortrait && styles.circleArrowSymbolKiosk,
+                    isLargeKiosk && styles.circleArrowSymbolLargeKiosk,
+                  ]}
+                >
+                  ›
+                </Text>
               </View>
             </View>
           </TouchableOpacity>
@@ -319,19 +435,44 @@ export function HomeScreen(props) {
               styles.actionCard,
               styles.pickupCard,
               isCompact && styles.actionCardCompact,
+              isKioskPortrait && styles.actionCardKiosk,
+              isLargeKiosk && styles.actionCardLargeKiosk,
+              isKioskPortrait && { minHeight: heroCardMinHeight },
               isUnprovisioned && styles.cardDisabled,
             ]}
           >
             {/* Background subtle geometric accents */}
-            <View style={[styles.cardAccentCircle, styles.pickupAccentCircle]} />
+            <View
+              style={[
+                styles.cardAccentCircle,
+                styles.pickupAccentCircle,
+                isKioskPortrait && styles.cardAccentCircleKiosk,
+              ]}
+            />
 
             {/* Top Icon Box */}
             <View style={styles.cardHeaderRow}>
-              <View style={[styles.cardIconBox, styles.pickupIconBox]}>
+              <View
+                style={[
+                  styles.cardIconBox,
+                  styles.pickupIconBox,
+                  isKioskPortrait && styles.cardIconBoxKiosk,
+                  isLargeKiosk && styles.cardIconBoxLargeKiosk,
+                ]}
+              >
                 <View style={styles.cardIconBasket}>
-                  <View style={styles.cardIconLine} />
+                  <View style={[styles.cardIconLine, isKioskPortrait && styles.cardIconLineKiosk]} />
                   <View style={styles.cardIconArrowDown}>
-                    <Text style={[styles.cardIconSymbol, styles.pickupIconSymbol]}>↑</Text>
+                    <Text
+                      style={[
+                        styles.cardIconSymbol,
+                        styles.pickupIconSymbol,
+                        isKioskPortrait && styles.cardIconSymbolKiosk,
+                        isLargeKiosk && styles.cardIconSymbolLargeKiosk,
+                      ]}
+                    >
+                      ↑
+                    </Text>
                   </View>
                 </View>
               </View>
@@ -348,21 +489,50 @@ export function HomeScreen(props) {
             </View>
 
             {/* Middle Title & Description */}
-            <View style={styles.cardBody}>
-              <Text style={[styles.cardTitle, isCompact && styles.cardTitleCompact]}>
+            <View style={[styles.cardBody, isKioskPortrait && styles.cardBodyKiosk]}>
+              <Text
+                style={[
+                  styles.cardTitle,
+                  isCompact && styles.cardTitleCompact,
+                  isKioskPortrait && styles.cardTitleKiosk,
+                  isLargeKiosk && styles.cardTitleLargeKiosk,
+                ]}
+              >
                 Pick Up Laundry
               </Text>
-              <Text style={styles.cardSubtitle}>
+              <Text
+                style={[
+                  styles.cardSubtitle,
+                  isKioskPortrait && styles.cardSubtitleKiosk,
+                  isLargeKiosk && styles.cardSubtitleLargeKiosk,
+                ]}
+              >
                 {!isReady
                   ? 'Technician machine setup required before accepting pickups.'
-                  : 'Claim clean laundry with PIN or QR code receipt'}
+                  : 'Claim clean laundry with Face Scan or 6-digit PIN'}
               </Text>
             </View>
 
             {/* Bottom Floating Arrow Button */}
             <View style={styles.cardFooter}>
-              <View style={[styles.circleArrowBtn, styles.pickupCircleArrow]}>
-                <Text style={[styles.circleArrowSymbol, styles.pickupCircleArrowSymbol]}>›</Text>
+              <View
+                style={[
+                  styles.circleArrowBtn,
+                  styles.pickupCircleArrow,
+                  isKioskPortrait && styles.circleArrowBtnKiosk,
+                  isLargeKiosk && styles.circleArrowBtnLargeKiosk,
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.circleArrowSymbol,
+                    styles.pickupCircleArrowSymbol,
+                    isKioskPortrait && styles.circleArrowSymbolKiosk,
+                    isLargeKiosk && styles.circleArrowSymbolLargeKiosk,
+                  ]}
+                >
+                  ›
+                </Text>
               </View>
             </View>
           </TouchableOpacity>
@@ -370,70 +540,138 @@ export function HomeScreen(props) {
         </View>
 
         {/* ------------------------------------------------------------- */}
-        {/* 4. "HOW DOES THIS WORK?" SECTION (CLEAN STEP CARDS)           */}
+        {/* 4 & 5. BOTTOM SECTION: "HOW DOES THIS WORK?" + FOOTER         */}
+        {/* Anchored to the lower screen so there is no dead bottom gap   */}
         {/* ------------------------------------------------------------- */}
-        <View style={styles.guideSection}>
-          
-          <View style={styles.guideHeader}>
-            <Text style={styles.guideTitle}>How Does This Work?</Text>
-            <Text style={styles.guideSubtitle}>3 Simple Steps To Get Started</Text>
-          </View>
-
-          <View style={[styles.stepsRow, isCompact && styles.stepsRowCompact]}>
+        <View style={[styles.bottomSection, isKioskPortrait && styles.bottomSectionKiosk]}>
+          <View style={[styles.guideSection, isKioskPortrait && styles.guideSectionKiosk]}>
             
-            {/* STEP 1: DROP OFF */}
-            <View style={styles.stepCard}>
-              <View style={styles.stepImageFrame}>
-                <Image
-                  source={step1DropoffImg}
-                  style={styles.stepImage}
-                  resizeMode="cover"
-                />
-              </View>
-              <View style={styles.stepCardFooter}>
-                <Text style={styles.stepCardTitle}>Drop Off</Text>
-              </View>
+            <View style={styles.guideHeader}>
+              <Text
+                style={[
+                  styles.guideTitle,
+                  isKioskPortrait && styles.guideTitleKiosk,
+                  isLargeKiosk && styles.guideTitleLargeKiosk,
+                ]}
+              >
+                How Does This Work?
+              </Text>
+              <Text
+                style={[
+                  styles.guideSubtitle,
+                  isKioskPortrait && styles.guideSubtitleKiosk,
+                  isLargeKiosk && styles.guideSubtitleLargeKiosk,
+                ]}
+              >
+                3 Simple Steps To Get Started
+              </Text>
             </View>
 
-            {/* STEP 2: WASH & DRY CARE */}
-            <View style={styles.stepCard}>
-              <View style={styles.stepImageFrame}>
-                <Image
-                  source={step2WashDryImg}
-                  style={styles.stepImage}
-                  resizeMode="cover"
-                />
+            <View
+              style={[
+                styles.stepsRow,
+                isCompact && styles.stepsRowCompact,
+                isKioskPortrait && styles.stepsRowKiosk,
+              ]}
+            >
+              
+              {/* STEP 1: DROP OFF */}
+              <View style={styles.stepCard}>
+                <View
+                  style={[
+                    styles.stepImageFrame,
+                    stepImageHeight !== null
+                      ? { height: stepImageHeight, padding: 6 }
+                      : styles.stepImageFrameSquare,
+                  ]}
+                >
+                  <Image
+                    source={step1DropoffImg}
+                    style={styles.stepImage}
+                    resizeMode={stepImageHeight !== null ? 'contain' : 'cover'}
+                  />
+                </View>
+                <View style={[styles.stepCardFooter, isKioskPortrait && styles.stepCardFooterKiosk]}>
+                  <Text
+                    style={[
+                      styles.stepCardTitle,
+                      isKioskPortrait && styles.stepCardTitleKiosk,
+                      isLargeKiosk && styles.stepCardTitleLargeKiosk,
+                    ]}
+                  >
+                    Drop Off
+                  </Text>
+                </View>
               </View>
-              <View style={styles.stepCardFooter}>
-                <Text style={styles.stepCardTitle}>Wash & Dry Care</Text>
-              </View>
-            </View>
 
-            {/* STEP 3: PICK UP */}
-            <View style={styles.stepCard}>
-              <View style={styles.stepImageFrame}>
-                <Image
-                  source={step3PickupImg}
-                  style={styles.stepImage}
-                  resizeMode="cover"
-                />
+              {/* STEP 2: WASH & DRY CARE */}
+              <View style={styles.stepCard}>
+                <View
+                  style={[
+                    styles.stepImageFrame,
+                    stepImageHeight !== null
+                      ? { height: stepImageHeight, padding: 6 }
+                      : styles.stepImageFrameSquare,
+                  ]}
+                >
+                  <Image
+                    source={step2WashDryImg}
+                    style={styles.stepImage}
+                    resizeMode={stepImageHeight !== null ? 'contain' : 'cover'}
+                  />
+                </View>
+                <View style={[styles.stepCardFooter, isKioskPortrait && styles.stepCardFooterKiosk]}>
+                  <Text
+                    style={[
+                      styles.stepCardTitle,
+                      isKioskPortrait && styles.stepCardTitleKiosk,
+                      isLargeKiosk && styles.stepCardTitleLargeKiosk,
+                    ]}
+                  >
+                    Wash & Dry Care
+                  </Text>
+                </View>
               </View>
-              <View style={styles.stepCardFooter}>
-                <Text style={styles.stepCardTitle}>Pick Up</Text>
+
+              {/* STEP 3: PICK UP */}
+              <View style={styles.stepCard}>
+                <View
+                  style={[
+                    styles.stepImageFrame,
+                    stepImageHeight !== null
+                      ? { height: stepImageHeight, padding: 6 }
+                      : styles.stepImageFrameSquare,
+                  ]}
+                >
+                  <Image
+                    source={step3PickupImg}
+                    style={styles.stepImage}
+                    resizeMode={stepImageHeight !== null ? 'contain' : 'cover'}
+                  />
+                </View>
+                <View style={[styles.stepCardFooter, isKioskPortrait && styles.stepCardFooterKiosk]}>
+                  <Text
+                    style={[
+                      styles.stepCardTitle,
+                      isKioskPortrait && styles.stepCardTitleKiosk,
+                      isLargeKiosk && styles.stepCardTitleLargeKiosk,
+                    ]}
+                  >
+                    Pick Up
+                  </Text>
+                </View>
               </View>
+
             </View>
 
           </View>
 
-        </View>
-
-        {/* ------------------------------------------------------------- */}
-        {/* 5. FOOTER / QUIET STATUS BAR (MOVED DOWN TO BOTTOM)           */}
-        {/* ------------------------------------------------------------- */}
-        <View style={styles.footerBar}>
-          <Text style={styles.footerText}>
-            Powered by <Text style={{ fontWeight: '800', color: COLORS.slate700 }}>Grab n Go Bar</Text>
-          </Text>
+          {/* 5. FOOTER / QUIET STATUS BAR */}
+          <View style={[styles.footerBar, isKioskPortrait && styles.footerBarKiosk]}>
+            <Text style={[styles.footerText, isKioskPortrait && styles.footerTextKiosk]}>
+              Powered by <Text style={{ fontWeight: '800', color: COLORS.slate700 }}>Grab n Go Bar</Text>
+            </Text>
+          </View>
         </View>
 
       </ScrollView>
@@ -796,12 +1034,14 @@ const styles = StyleSheet.create({
   },
   stepImageFrame: {
     width: '100%',
-    aspectRatio: 1,
     backgroundColor: '#ffffff',
     overflow: 'hidden',
-    borderTopLeftRadius: 17,
-    borderTopRightRadius: 17,
+    borderTopLeftRadius: 6,
+    borderTopRightRadius: 6,
     padding: 0,
+  },
+  stepImageFrameSquare: {
+    aspectRatio: 1,
   },
   stepImage: {
     width: '100%',
@@ -827,13 +1067,23 @@ const styles = StyleSheet.create({
   },
 
   // -------------------------------------------------------------
-  // 5. FOOTER (POSITIONED AT BOTTOM)
+  // 5. FOOTER & BOTTOM ANCHOR SECTION
   // -------------------------------------------------------------
+  bottomSection: {
+    marginTop: 'auto',
+    paddingTop: 12,
+  },
+  bottomSectionKiosk: {
+    paddingTop: 28,
+  },
   footerBar: {
     alignItems: 'center',
-    paddingTop: 24,
-    paddingBottom: 10,
-    marginTop: 'auto',
+    paddingTop: 18,
+    paddingBottom: 6,
+  },
+  footerBarKiosk: {
+    paddingTop: 22,
+    paddingBottom: 8,
   },
   footerText: {
     fontFamily: FONT_FAMILY,
@@ -842,5 +1092,197 @@ const styles = StyleSheet.create({
     color: '#94a3b8',
     letterSpacing: 0.3,
     textAlign: 'center',
+  },
+  footerTextKiosk: {
+    fontSize: 14,
+  },
+
+  // -------------------------------------------------------------
+  // 6. TALL PORTRAIT KIOSK TABLET RESPONSIVE SCALES
+  // -------------------------------------------------------------
+  scrollContentKiosk: {
+    paddingHorizontal: 36,
+    paddingTop: 22,
+    paddingBottom: 24,
+    justifyContent: 'flex-start',
+  },
+  scrollContentLargeKiosk: {
+    paddingHorizontal: 48,
+    paddingTop: 32,
+    paddingBottom: 32,
+  },
+  topBarKiosk: {
+    paddingBottom: 16,
+  },
+  brandLogoImageKiosk: {
+    width: 175,
+    height: 58,
+  },
+  brandLogoImageLargeKiosk: {
+    width: 220,
+    height: 74,
+  },
+  topRightControlsKiosk: {
+    gap: 12,
+  },
+  clockTextKiosk: {
+    fontSize: 17,
+  },
+  clockTextLargeKiosk: {
+    fontSize: 22,
+  },
+  stationBadgeKiosk: {
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    gap: 7,
+  },
+  liveDotKiosk: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+  },
+  stationBadgeTextKiosk: {
+    fontSize: 13,
+  },
+  stationBadgeTextLargeKiosk: {
+    fontSize: 16,
+  },
+  infoBtnKiosk: {
+    width: 38,
+    height: 38,
+    borderRadius: 8,
+  },
+  infoBtnLargeKiosk: {
+    width: 46,
+    height: 46,
+  },
+  infoBtnTextKiosk: {
+    fontSize: 17,
+  },
+  infoBtnTextLargeKiosk: {
+    fontSize: 21,
+  },
+  heroSectionKiosk: {
+    gap: 8,
+    paddingTop: 22,
+    paddingBottom: 4,
+  },
+  headlineKiosk: {
+    fontSize: 34,
+    letterSpacing: -0.8,
+  },
+  headlineLargeKiosk: {
+    fontSize: 44,
+    letterSpacing: -1.0,
+  },
+  subHeadlineKiosk: {
+    fontSize: 17,
+  },
+  subHeadlineLargeKiosk: {
+    fontSize: 22,
+  },
+  cardsRowKiosk: {
+    gap: 22,
+    marginTop: 26,
+    marginBottom: 24,
+  },
+  actionCardKiosk: {
+    padding: 28,
+    borderRadius: 14,
+  },
+  actionCardLargeKiosk: {
+    padding: 36,
+    borderRadius: 18,
+  },
+  cardAccentCircleKiosk: {
+    width: 220,
+    height: 220,
+    borderRadius: 110,
+    top: -65,
+    right: -65,
+  },
+  cardIconBoxKiosk: {
+    width: 60,
+    height: 60,
+    borderRadius: 12,
+  },
+  cardIconBoxLargeKiosk: {
+    width: 76,
+    height: 76,
+    borderRadius: 14,
+  },
+  cardIconLineKiosk: {
+    width: 22,
+    height: 3,
+    marginBottom: 4,
+  },
+  cardIconSymbolKiosk: {
+    fontSize: 24,
+  },
+  cardIconSymbolLargeKiosk: {
+    fontSize: 32,
+  },
+  cardBodyKiosk: {
+    gap: 10,
+    marginVertical: 18,
+  },
+  cardTitleKiosk: {
+    fontSize: 32,
+    letterSpacing: -0.6,
+  },
+  cardTitleLargeKiosk: {
+    fontSize: 42,
+    letterSpacing: -0.8,
+  },
+  cardSubtitleKiosk: {
+    fontSize: 16,
+    lineHeight: 23,
+  },
+  cardSubtitleLargeKiosk: {
+    fontSize: 21,
+    lineHeight: 30,
+  },
+  circleArrowBtnKiosk: {
+    width: 50,
+    height: 50,
+    borderRadius: 10,
+  },
+  circleArrowBtnLargeKiosk: {
+    width: 64,
+    height: 64,
+    borderRadius: 12,
+  },
+  circleArrowSymbolKiosk: {
+    fontSize: 32,
+  },
+  circleArrowSymbolLargeKiosk: {
+    fontSize: 40,
+  },
+  guideSectionKiosk: {
+    gap: 14,
+  },
+  guideTitleKiosk: {
+    fontSize: 22,
+  },
+  guideTitleLargeKiosk: {
+    fontSize: 28,
+  },
+  guideSubtitleKiosk: {
+    fontSize: 14,
+  },
+  guideSubtitleLargeKiosk: {
+    fontSize: 18,
+  },
+  stepsRowKiosk: {
+    gap: 18,
+  },
+  stepCardFooterKiosk: {
+    paddingVertical: 12,
+  },
+  stepCardTitleKiosk: {
+    fontSize: 15,
+  },
+  stepCardTitleLargeKiosk: {
+    fontSize: 19,
   },
 });
