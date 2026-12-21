@@ -9,6 +9,8 @@ import {
   Image,
   ScrollView,
   SafeAreaView,
+  Animated,
+  Easing,
   useWindowDimensions,
 } from 'react-native';
 import { COLORS } from '../theme/colors';
@@ -81,6 +83,185 @@ export function HomeScreen(props) {
   const [currentTime, setCurrentTime] = useState('');
   const [adminTapCount, setAdminTapCount] = useState(0);
   const lastTapRef = useRef(0);
+
+  // Animated.Value works like a smooth CSS @keyframes driver in Vanilla JS,
+  // running on Android's native GPU thread (60fps) without re-rendering React state.
+  const wavePrimaryAnim = useRef(new Animated.Value(0)).current;
+  const waveSecondaryAnim = useRef(new Animated.Value(0)).current;
+  const onlinePulseAnim = useRef(new Animated.Value(0)).current;
+
+  useEffect(function () {
+    const useNative = Platform.OS !== 'web';
+
+    const waveOneLoop = Animated.loop(
+      Animated.sequence([
+        Animated.timing(wavePrimaryAnim, {
+          toValue: 1,
+          duration: 6500,
+          easing: Easing.inOut(Easing.sin),
+          useNativeDriver: useNative,
+        }),
+        Animated.timing(wavePrimaryAnim, {
+          toValue: 0,
+          duration: 6500,
+          easing: Easing.inOut(Easing.sin),
+          useNativeDriver: useNative,
+        }),
+      ])
+    );
+
+    const waveTwoLoop = Animated.loop(
+      Animated.sequence([
+        Animated.timing(waveSecondaryAnim, {
+          toValue: 1,
+          duration: 8500,
+          easing: Easing.inOut(Easing.sin),
+          useNativeDriver: useNative,
+        }),
+        Animated.timing(waveSecondaryAnim, {
+          toValue: 0,
+          duration: 8500,
+          easing: Easing.inOut(Easing.sin),
+          useNativeDriver: useNative,
+        }),
+      ])
+    );
+
+    const pulseLoop = Animated.loop(
+      Animated.sequence([
+        Animated.timing(onlinePulseAnim, {
+          toValue: 1,
+          duration: 1400,
+          easing: Easing.out(Easing.quad),
+          useNativeDriver: useNative,
+        }),
+        Animated.timing(onlinePulseAnim, {
+          toValue: 0,
+          duration: 1400,
+          easing: Easing.in(Easing.quad),
+          useNativeDriver: useNative,
+        }),
+      ])
+    );
+
+    waveOneLoop.start();
+    waveTwoLoop.start();
+    pulseLoop.start();
+
+    return function () {
+      waveOneLoop.stop();
+      waveTwoLoop.stop();
+      pulseLoop.stop();
+    };
+  }, [wavePrimaryAnim, waveSecondaryAnim, onlinePulseAnim]);
+
+  // Responsive wave dome geometry scaled to current screen dimensions
+  const topWaveSize = Math.max(360, Math.round(screenWidth * 1.15));
+  const midWaveSize = Math.max(320, Math.round(screenWidth * 0.95));
+  const bottomWaveWidth = Math.max(760, Math.round(screenWidth * 2.15));
+  const bottomWaveHeight = Math.max(580, Math.round(screenWidth * 1.55));
+  const bottomWaveRise = Math.round(screenHeight * 0.27);
+
+  const topWaveTransform = {
+    transform: [
+      {
+        translateX: wavePrimaryAnim.interpolate({
+          inputRange: [0, 1],
+          outputRange: [-24, 24],
+        }),
+      },
+      {
+        translateY: wavePrimaryAnim.interpolate({
+          inputRange: [0, 1],
+          outputRange: [-10, 14],
+        }),
+      },
+      {
+        scale: wavePrimaryAnim.interpolate({
+          inputRange: [0, 1],
+          outputRange: [1, 1.05],
+        }),
+      },
+    ],
+  };
+
+  const midWaveTransform = {
+    transform: [
+      {
+        translateX: waveSecondaryAnim.interpolate({
+          inputRange: [0, 1],
+          outputRange: [18, -20],
+        }),
+      },
+      {
+        translateY: waveSecondaryAnim.interpolate({
+          inputRange: [0, 1],
+          outputRange: [14, -16],
+        }),
+      },
+    ],
+  };
+
+  const bottomBackWaveTransform = {
+    transform: [
+      {
+        translateX: wavePrimaryAnim.interpolate({
+          inputRange: [0, 1],
+          outputRange: [-34, 34],
+        }),
+      },
+      {
+        translateY: wavePrimaryAnim.interpolate({
+          inputRange: [0, 1],
+          outputRange: [8, -12],
+        }),
+      },
+      {
+        rotate: wavePrimaryAnim.interpolate({
+          inputRange: [0, 1],
+          outputRange: ['-4deg', '4deg'],
+        }),
+      },
+    ],
+  };
+
+  const bottomFrontWaveTransform = {
+    transform: [
+      {
+        translateX: waveSecondaryAnim.interpolate({
+          inputRange: [0, 1],
+          outputRange: [36, -36],
+        }),
+      },
+      {
+        translateY: waveSecondaryAnim.interpolate({
+          inputRange: [0, 1],
+          outputRange: [-10, 10],
+        }),
+      },
+      {
+        rotate: waveSecondaryAnim.interpolate({
+          inputRange: [0, 1],
+          outputRange: ['4deg', '-4deg'],
+        }),
+      },
+    ],
+  };
+
+  const onlinePulseStyle = {
+    opacity: onlinePulseAnim.interpolate({
+      inputRange: [0, 1],
+      outputRange: [0.55, 0],
+    }),
+    transform: [
+      {
+        scale: onlinePulseAnim.interpolate({
+          inputRange: [0, 1],
+          outputRange: [1, 2.2],
+        }),
+      },
+    ],
+  };
 
   // Live 24/7 Clock Updater
   useEffect(function () {
@@ -189,6 +370,69 @@ export function HomeScreen(props) {
 
   return (
     <SafeAreaView style={styles.safeArea}>
+      {/* Living Ambient Wave Backdrop (GPU-animated, non-interactive) */}
+      <View pointerEvents="none" style={styles.ambientLayer}>
+        {/* Upper-right soft warm orange drift */}
+        <Animated.View
+          style={[
+            styles.ambientOrbOrange,
+            {
+              width: topWaveSize,
+              height: topWaveSize,
+              borderRadius: topWaveSize / 2,
+              top: -Math.round(topWaveSize * 0.62),
+              right: -Math.round(topWaveSize * 0.22),
+            },
+            topWaveTransform,
+          ]}
+        />
+
+        {/* Mid-left soft emerald drift */}
+        <Animated.View
+          style={[
+            styles.ambientOrbEmerald,
+            {
+              width: midWaveSize,
+              height: midWaveSize,
+              borderRadius: midWaveSize / 2,
+              top: Math.round(screenHeight * 0.22),
+              left: -Math.round(midWaveSize * 0.45),
+            },
+            midWaveTransform,
+          ]}
+        />
+
+        {/* Bottom rolling orange wave crest */}
+        <Animated.View
+          style={[
+            styles.ambientWaveBack,
+            {
+              width: bottomWaveWidth,
+              height: bottomWaveHeight,
+              borderRadius: Math.round(bottomWaveWidth * 0.44),
+              bottom: -(bottomWaveHeight - bottomWaveRise),
+              left: -Math.round((bottomWaveWidth - screenWidth) * 0.52),
+            },
+            bottomBackWaveTransform,
+          ]}
+        />
+
+        {/* Bottom rolling emerald counter-wave crest */}
+        <Animated.View
+          style={[
+            styles.ambientWaveFront,
+            {
+              width: bottomWaveWidth,
+              height: bottomWaveHeight,
+              borderRadius: Math.round(bottomWaveWidth * 0.42),
+              bottom: -(bottomWaveHeight - Math.round(bottomWaveRise * 0.82)),
+              right: -Math.round((bottomWaveWidth - screenWidth) * 0.48),
+            },
+            bottomFrontWaveTransform,
+          ]}
+        />
+      </View>
+
       <ScrollView
         style={styles.scrollView}
         contentContainerStyle={[
@@ -240,13 +484,24 @@ export function HomeScreen(props) {
               onPress={handleSecretAdminTap}
               style={[styles.stationBadge, isKioskPortrait && styles.stationBadgeKiosk]}
             >
-              <View
-                style={[
-                  styles.liveDot,
-                  isKioskPortrait && styles.liveDotKiosk,
-                  isUnprovisioned && styles.liveDotWarning,
-                ]}
-              />
+              <View style={styles.liveDotWrap}>
+                {isReady && (
+                  <Animated.View
+                    style={[
+                      styles.liveDotPulseRing,
+                      isKioskPortrait && styles.liveDotKiosk,
+                      onlinePulseStyle,
+                    ]}
+                  />
+                )}
+                <View
+                  style={[
+                    styles.liveDot,
+                    isKioskPortrait && styles.liveDotKiosk,
+                    isUnprovisioned && styles.liveDotWarning,
+                  ]}
+                />
+              </View>
               <Text
                 style={[
                   styles.stationBadgeText,
@@ -682,11 +937,37 @@ export function HomeScreen(props) {
 const styles = StyleSheet.create({
   safeArea: {
     flex: 1,
-    backgroundColor: '#ffffff',
+    backgroundColor: '#fafbfc',
+    position: 'relative',
+    overflow: 'hidden',
+  },
+  ambientLayer: {
+    ...StyleSheet.absoluteFillObject,
+    overflow: 'hidden',
+  },
+  ambientOrbOrange: {
+    position: 'absolute',
+    backgroundColor: 'rgba(251, 146, 60, 0.13)',
+  },
+  ambientOrbEmerald: {
+    position: 'absolute',
+    backgroundColor: 'rgba(16, 185, 129, 0.095)',
+  },
+  ambientWaveBack: {
+    position: 'absolute',
+    backgroundColor: 'rgba(234, 88, 12, 0.085)',
+    borderTopWidth: 2,
+    borderColor: 'rgba(251, 146, 60, 0.22)',
+  },
+  ambientWaveFront: {
+    position: 'absolute',
+    backgroundColor: 'rgba(5, 150, 105, 0.08)',
+    borderTopWidth: 2,
+    borderColor: 'rgba(16, 185, 129, 0.20)',
   },
   scrollView: {
     flex: 1,
-    backgroundColor: '#ffffff',
+    backgroundColor: 'transparent',
   },
   scrollContent: {
     paddingHorizontal: 28,
@@ -743,9 +1024,21 @@ const styles = StyleSheet.create({
     paddingHorizontal: 10,
     paddingVertical: 6,
     borderRadius: 8,
-    backgroundColor: '#f8fafc',
+    backgroundColor: 'rgba(255, 255, 255, 0.9)',
     borderWidth: 1,
     borderColor: '#e2e8f0',
+  },
+  liveDotWrap: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    position: 'relative',
+  },
+  liveDotPulseRing: {
+    position: 'absolute',
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+    backgroundColor: '#10b981',
   },
   liveDot: {
     width: 8,
