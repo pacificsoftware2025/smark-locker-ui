@@ -8,6 +8,7 @@ import React from 'react';
 export function AdVideoPlayer(props) {
   const sourceUri = props.sourceUri || '';
   const loop = Boolean(props.loop);
+  const onReady = props.onReady;
   const onEnd = props.onEnd;
   const onError = props.onError;
 
@@ -23,6 +24,11 @@ export function AdVideoPlayer(props) {
       muted
       playsInline
       loop={loop}
+      onCanPlay={() => {
+        if (onReady) {
+          onReady();
+        }
+      }}
       onEnded={() => {
         if (!loop && onEnd) {
           onEnd();
@@ -30,7 +36,7 @@ export function AdVideoPlayer(props) {
       }}
       onError={() => {
         if (onError) {
-          onError();
+          onError('HTML5 video failed to load (file may be missing or unsupported codec).');
         }
       }}
       style={{

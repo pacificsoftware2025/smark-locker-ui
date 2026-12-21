@@ -334,13 +334,26 @@ export function KioskView() {
     function refreshAdsPlaylist() {
       fetchStationMediaAds(stationId).then(function (res) {
         if (res && res.success) {
-          setIdleAdsList(res.media || []);
+          const nextMedia = res.media || [];
+          setIdleAdsList(function (prev) {
+            // Only replace state if the playlist actually changed so playing videos never restart
+            const prevKey = prev.map(function (m) {
+              return `${m.id}:${m.mediaUrl}:${m.displayDurationSec}:${m.sortOrder}`;
+            }).join('|');
+            const nextKey = nextMedia.map(function (m) {
+              return `${m.id}:${m.mediaUrl}:${m.displayDurationSec}:${m.sortOrder}`;
+            }).join('|');
+            if (prevKey === nextKey) {
+              return prev;
+            }
+            return nextMedia;
+          });
         }
       });
     }
 
     refreshAdsPlaylist();
-    const pollAdsTimer = setInterval(refreshAdsPlaylist, 120000);
+    const pollAdsTimer = setInterval(refreshAdsPlaylist, 30000);
 
     return function () {
       clearInterval(pollAdsTimer);

@@ -4,8 +4,8 @@ import { Platform, UIManager, View, StyleSheet } from 'react-native';
 
 // ==============================================================================
 // ANDROID NATIVE VIDEO PLAYER: AdVideoPlayer.jsx
-// Bridges to our custom Java ViewManager (`AdVideoViewManager.java`) on Android tablets
-// using Android's built-in VideoView + MediaPlayer (zero third-party Gradle libraries).
+// Bridges to our custom Java ViewManager (`AdVideoViewManager.java`) on Android tablets,
+// which downloads & caches the HTTPS video locally and plays it via TextureView + MediaPlayer.
 // ==============================================================================
 let NativeAdVideoView = null;
 if (
@@ -21,6 +21,7 @@ if (
 export function AdVideoPlayer(props) {
   const sourceUri = props.sourceUri || '';
   const loop = Boolean(props.loop);
+  const onReady = props.onReady;
   const onEnd = props.onEnd;
   const onError = props.onError;
 
@@ -29,7 +30,7 @@ export function AdVideoPlayer(props) {
   useEffect(function () {
     if (!NativeAdVideoView && onError) {
       const timer = setTimeout(function () {
-        onError();
+        onError('Native AdVideoView module is not installed in this APK.');
       }, 250);
       return function () {
         clearTimeout(timer);
@@ -48,14 +49,23 @@ export function AdVideoPlayer(props) {
       sourceUri={sourceUri}
       muted={true}
       loop={loop}
+      onVideoReady={function () {
+        if (onReady) {
+          onReady();
+        }
+      }}
       onVideoEnd={function () {
         if (!loop && onEnd) {
           onEnd();
         }
       }}
-      onVideoError={function () {
+      onVideoError={function (event) {
+        const nativeReason =
+          event && event.nativeEvent && event.nativeEvent.reason
+            ? event.nativeEvent.reason
+            : 'Video playback error';
         if (onError) {
-          onError();
+          onError(nativeReason);
         }
       }}
     />

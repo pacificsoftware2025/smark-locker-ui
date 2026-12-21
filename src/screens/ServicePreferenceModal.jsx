@@ -1328,162 +1328,162 @@ const styles = StyleSheet.create({
     lineHeight: 17,
   },
 
-  // Balanced Portrait Kiosk Tablet Scale (readable without oversizing)
+  // Balanced Portrait Kiosk Tablet Scale (clean light font bump for effortless reading)
   stationBadgeKiosk: {
-    paddingHorizontal: 12,
-    paddingVertical: 5,
+    paddingHorizontal: 14,
+    paddingVertical: 6,
   },
   livePulseDotKiosk: {
-    width: 8,
-    height: 8,
-    borderRadius: 4,
+    width: 9,
+    height: 9,
+    borderRadius: 5,
   },
   stationTextKiosk: {
-    fontSize: 13,
-  },
-  boxBadgeKiosk: {
-    paddingHorizontal: 12,
-    paddingVertical: 5,
-  },
-  boxTextKiosk: {
-    fontSize: 13,
-  },
-  modalTitleKiosk: {
-    fontSize: 26,
-  },
-  modalSubKiosk: {
     fontSize: 15,
   },
+  boxBadgeKiosk: {
+    paddingHorizontal: 14,
+    paddingVertical: 6,
+  },
+  boxTextKiosk: {
+    fontSize: 15,
+  },
+  modalTitleKiosk: {
+    fontSize: 30,
+  },
+  modalSubKiosk: {
+    fontSize: 17.5,
+  },
   closeBtnKiosk: {
-    width: 48,
-    height: 48,
+    width: 52,
+    height: 52,
     borderRadius: 8,
   },
   closeBtnTextKiosk: {
-    fontSize: 20,
+    fontSize: 22,
   },
   sectionLabelKiosk: {
-    fontSize: 13,
+    fontSize: 15,
     letterSpacing: 0.6,
   },
   weighedTagKiosk: {
-    fontSize: 13,
-    paddingHorizontal: 10,
-    paddingVertical: 4,
+    fontSize: 15,
+    paddingHorizontal: 12,
+    paddingVertical: 5,
   },
   serviceStackKiosk: {
-    gap: 12,
+    gap: 14,
   },
   loadingServicesTextKiosk: {
-    fontSize: 15,
-  },
-  serviceTileKiosk: {
-    minHeight: 76,
-    borderRadius: 8,
-    paddingHorizontal: 18,
-    paddingVertical: 14,
-  },
-  radioCircleKiosk: {
-    width: 26,
-    height: 26,
-    borderRadius: 5,
-  },
-  tileNameKiosk: {
     fontSize: 17,
   },
+  serviceTileKiosk: {
+    minHeight: 84,
+    borderRadius: 10,
+    paddingHorizontal: 20,
+    paddingVertical: 16,
+  },
+  radioCircleKiosk: {
+    width: 28,
+    height: 28,
+    borderRadius: 6,
+  },
+  tileNameKiosk: {
+    fontSize: 20,
+  },
   tileDescKiosk: {
-    fontSize: 14,
-    lineHeight: 19,
+    fontSize: 16,
+    lineHeight: 22,
   },
   tileLimitKiosk: {
-    fontSize: 13,
+    fontSize: 15,
   },
   priceChipKiosk: {
-    paddingHorizontal: 12,
-    paddingVertical: 7,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
     borderRadius: 6,
   },
   priceTextKiosk: {
-    fontSize: 16,
+    fontSize: 18,
   },
   weightRateNoteBoxKiosk: {
-    paddingVertical: 10,
-    paddingHorizontal: 14,
+    paddingVertical: 12,
+    paddingHorizontal: 16,
   },
   weightRateNoteTextKiosk: {
-    fontSize: 14,
-    lineHeight: 20,
+    fontSize: 16,
+    lineHeight: 23,
   },
   sizeGridKiosk: {
     gap: 14,
   },
   sizeBtnKiosk: {
-    minHeight: 68,
-    borderRadius: 8,
+    minHeight: 74,
+    borderRadius: 10,
   },
   sizeLabelKiosk: {
-    fontSize: 17,
+    fontSize: 20,
   },
   addonsListKiosk: {
-    gap: 10,
+    gap: 12,
   },
   addonTileKiosk: {
-    borderRadius: 8,
-    paddingHorizontal: 16,
-    paddingVertical: 13,
+    borderRadius: 10,
+    paddingHorizontal: 18,
+    paddingVertical: 15,
   },
   addonTileNameKiosk: {
-    fontSize: 16,
+    fontSize: 18.5,
   },
   addonCategoryTextKiosk: {
-    fontSize: 13,
-  },
-  addonQtyBtnKiosk: {
-    width: 38,
-    height: 38,
-  },
-  addonQtyBtnTextKiosk: {
-    fontSize: 18,
-  },
-  addonQtyInputKiosk: {
-    width: 40,
-    height: 38,
     fontSize: 15,
   },
+  addonQtyBtnKiosk: {
+    width: 42,
+    height: 42,
+  },
+  addonQtyBtnTextKiosk: {
+    fontSize: 20,
+  },
+  addonQtyInputKiosk: {
+    width: 44,
+    height: 42,
+    fontSize: 17,
+  },
   addonEmptyTextKiosk: {
-    fontSize: 14,
+    fontSize: 16,
   },
   segmentBtnKiosk: {
-    minHeight: 54,
-    borderRadius: 6,
+    minHeight: 62,
+    borderRadius: 8,
   },
   segmentTextKiosk: {
-    fontSize: 16,
+    fontSize: 19,
   },
   instructionInputKiosk: {
-    minHeight: 96,
-    borderRadius: 8,
-    paddingHorizontal: 16,
-    paddingVertical: 12,
-    fontSize: 16,
+    minHeight: 108,
+    borderRadius: 10,
+    paddingHorizontal: 18,
+    paddingVertical: 14,
+    fontSize: 18,
     backgroundColor: COLORS.white,
   },
   noticeCardKiosk: {
-    padding: 16,
-    borderRadius: 8,
+    padding: 18,
+    borderRadius: 10,
   },
   noticeTitleKiosk: {
-    fontSize: 15,
+    fontSize: 17.5,
   },
   noticeSubKiosk: {
-    fontSize: 14,
-    lineHeight: 20,
+    fontSize: 16,
+    lineHeight: 23,
   },
   unlockBtnKiosk: {
-    minHeight: 64,
-    borderRadius: 8,
+    minHeight: 70,
+    borderRadius: 10,
   },
   unlockBtnTextKiosk: {
-    fontSize: 18,
+    fontSize: 21,
   },
 });

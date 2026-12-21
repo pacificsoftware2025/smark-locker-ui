@@ -97,13 +97,13 @@ export function HomeScreen(props) {
       Animated.sequence([
         Animated.timing(wavePrimaryAnim, {
           toValue: 1,
-          duration: 6500,
+          duration: 3600,
           easing: Easing.inOut(Easing.sin),
           useNativeDriver: useNative,
         }),
         Animated.timing(wavePrimaryAnim, {
           toValue: 0,
-          duration: 6500,
+          duration: 3600,
           easing: Easing.inOut(Easing.sin),
           useNativeDriver: useNative,
         }),
@@ -114,13 +114,13 @@ export function HomeScreen(props) {
       Animated.sequence([
         Animated.timing(waveSecondaryAnim, {
           toValue: 1,
-          duration: 8500,
+          duration: 4600,
           easing: Easing.inOut(Easing.sin),
           useNativeDriver: useNative,
         }),
         Animated.timing(waveSecondaryAnim, {
           toValue: 0,
-          duration: 8500,
+          duration: 4600,
           easing: Easing.inOut(Easing.sin),
           useNativeDriver: useNative,
         }),
@@ -131,13 +131,13 @@ export function HomeScreen(props) {
       Animated.sequence([
         Animated.timing(onlinePulseAnim, {
           toValue: 1,
-          duration: 1400,
+          duration: 1200,
           easing: Easing.out(Easing.quad),
           useNativeDriver: useNative,
         }),
         Animated.timing(onlinePulseAnim, {
           toValue: 0,
-          duration: 1400,
+          duration: 1200,
           easing: Easing.in(Easing.quad),
           useNativeDriver: useNative,
         }),
@@ -155,31 +155,35 @@ export function HomeScreen(props) {
     };
   }, [wavePrimaryAnim, waveSecondaryAnim, onlinePulseAnim]);
 
-  // Responsive wave dome geometry scaled to current screen dimensions
-  const topWaveSize = Math.max(360, Math.round(screenWidth * 1.15));
-  const midWaveSize = Math.max(320, Math.round(screenWidth * 0.95));
-  const bottomWaveWidth = Math.max(760, Math.round(screenWidth * 2.15));
-  const bottomWaveHeight = Math.max(580, Math.round(screenWidth * 1.55));
-  const bottomWaveRise = Math.round(screenHeight * 0.27);
+  // Responsive wave dome geometry scaled to current screen dimensions so the wave motion
+  // is unmistakably visible across the top, middle, and bottom of bright kiosk tablets.
+  const topWaveWidth = Math.max(640, Math.round(screenWidth * 1.95));
+  const topWaveHeight = Math.max(460, Math.round(screenWidth * 1.25));
+  const topWaveDrop = Math.round(screenHeight * 0.22);
+  const midRibbonWidth = Math.max(580, Math.round(screenWidth * 1.7));
+  const midRibbonHeight = Math.max(240, Math.round(screenHeight * 0.24));
+  const bottomWaveWidth = Math.max(760, Math.round(screenWidth * 2.25));
+  const bottomWaveHeight = Math.max(600, Math.round(screenWidth * 1.6));
+  const bottomWaveRise = Math.round(screenHeight * 0.34);
 
   const topWaveTransform = {
     transform: [
       {
         translateX: wavePrimaryAnim.interpolate({
           inputRange: [0, 1],
-          outputRange: [-24, 24],
+          outputRange: [-65, 65],
         }),
       },
       {
         translateY: wavePrimaryAnim.interpolate({
           inputRange: [0, 1],
-          outputRange: [-10, 14],
+          outputRange: [-14, 18],
         }),
       },
       {
-        scale: wavePrimaryAnim.interpolate({
+        rotate: wavePrimaryAnim.interpolate({
           inputRange: [0, 1],
-          outputRange: [1, 1.05],
+          outputRange: ['-5deg', '5deg'],
         }),
       },
     ],
@@ -190,13 +194,19 @@ export function HomeScreen(props) {
       {
         translateX: waveSecondaryAnim.interpolate({
           inputRange: [0, 1],
-          outputRange: [18, -20],
+          outputRange: [70, -70],
         }),
       },
       {
         translateY: waveSecondaryAnim.interpolate({
           inputRange: [0, 1],
-          outputRange: [14, -16],
+          outputRange: [20, -20],
+        }),
+      },
+      {
+        rotate: waveSecondaryAnim.interpolate({
+          inputRange: [0, 1],
+          outputRange: ['-7deg', '5deg'],
         }),
       },
     ],
@@ -207,19 +217,19 @@ export function HomeScreen(props) {
       {
         translateX: wavePrimaryAnim.interpolate({
           inputRange: [0, 1],
-          outputRange: [-34, 34],
+          outputRange: [-78, 78],
         }),
       },
       {
         translateY: wavePrimaryAnim.interpolate({
           inputRange: [0, 1],
-          outputRange: [8, -12],
+          outputRange: [14, -22],
         }),
       },
       {
         rotate: wavePrimaryAnim.interpolate({
           inputRange: [0, 1],
-          outputRange: ['-4deg', '4deg'],
+          outputRange: ['-6deg', '6deg'],
         }),
       },
     ],
@@ -230,17 +240,40 @@ export function HomeScreen(props) {
       {
         translateX: waveSecondaryAnim.interpolate({
           inputRange: [0, 1],
-          outputRange: [36, -36],
+          outputRange: [82, -82],
         }),
       },
       {
         translateY: waveSecondaryAnim.interpolate({
           inputRange: [0, 1],
-          outputRange: [-10, 10],
+          outputRange: [-16, 18],
         }),
       },
       {
         rotate: waveSecondaryAnim.interpolate({
+          inputRange: [0, 1],
+          outputRange: ['6deg', '-6deg'],
+        }),
+      },
+    ],
+  };
+
+  const bottomCrestWaveTransform = {
+    transform: [
+      {
+        translateX: wavePrimaryAnim.interpolate({
+          inputRange: [0, 1],
+          outputRange: [54, -54],
+        }),
+      },
+      {
+        translateY: wavePrimaryAnim.interpolate({
+          inputRange: [0, 1],
+          outputRange: [-10, 14],
+        }),
+      },
+      {
+        rotate: wavePrimaryAnim.interpolate({
           inputRange: [0, 1],
           outputRange: ['4deg', '-4deg'],
         }),
@@ -370,33 +403,33 @@ export function HomeScreen(props) {
 
   return (
     <SafeAreaView style={styles.safeArea}>
-      {/* Living Ambient Wave Backdrop (GPU-animated, non-interactive) */}
+      {/* Living Ambient Wave Backdrop (GPU-animated, clearly visible and non-interactive) */}
       <View pointerEvents="none" style={styles.ambientLayer}>
-        {/* Upper-right soft warm orange drift */}
+        {/* Upper sweeping warm orange wave */}
         <Animated.View
           style={[
             styles.ambientOrbOrange,
             {
-              width: topWaveSize,
-              height: topWaveSize,
-              borderRadius: topWaveSize / 2,
-              top: -Math.round(topWaveSize * 0.62),
-              right: -Math.round(topWaveSize * 0.22),
+              width: topWaveWidth,
+              height: topWaveHeight,
+              borderRadius: Math.round(topWaveWidth * 0.45),
+              top: -(topWaveHeight - topWaveDrop),
+              left: -Math.round((topWaveWidth - screenWidth) * 0.45),
             },
             topWaveTransform,
           ]}
         />
 
-        {/* Mid-left soft emerald drift */}
+        {/* Mid flowing emerald ribbon peeking cleanly across the middle canvas */}
         <Animated.View
           style={[
             styles.ambientOrbEmerald,
             {
-              width: midWaveSize,
-              height: midWaveSize,
-              borderRadius: midWaveSize / 2,
-              top: Math.round(screenHeight * 0.22),
-              left: -Math.round(midWaveSize * 0.45),
+              width: midRibbonWidth,
+              height: midRibbonHeight,
+              borderRadius: Math.round(midRibbonHeight * 0.9),
+              top: Math.round(screenHeight * 0.46),
+              left: -Math.round((midRibbonWidth - screenWidth) * 0.5),
             },
             midWaveTransform,
           ]}
@@ -409,7 +442,7 @@ export function HomeScreen(props) {
             {
               width: bottomWaveWidth,
               height: bottomWaveHeight,
-              borderRadius: Math.round(bottomWaveWidth * 0.44),
+              borderRadius: Math.round(bottomWaveWidth * 0.42),
               bottom: -(bottomWaveHeight - bottomWaveRise),
               left: -Math.round((bottomWaveWidth - screenWidth) * 0.52),
             },
@@ -424,11 +457,26 @@ export function HomeScreen(props) {
             {
               width: bottomWaveWidth,
               height: bottomWaveHeight,
-              borderRadius: Math.round(bottomWaveWidth * 0.42),
-              bottom: -(bottomWaveHeight - Math.round(bottomWaveRise * 0.82)),
+              borderRadius: Math.round(bottomWaveWidth * 0.40),
+              bottom: -(bottomWaveHeight - Math.round(bottomWaveRise * 0.80)),
               right: -Math.round((bottomWaveWidth - screenWidth) * 0.48),
             },
             bottomFrontWaveTransform,
+          ]}
+        />
+
+        {/* Lower foreground amber swell */}
+        <Animated.View
+          style={[
+            styles.ambientWaveCrest,
+            {
+              width: bottomWaveWidth,
+              height: bottomWaveHeight,
+              borderRadius: Math.round(bottomWaveWidth * 0.44),
+              bottom: -(bottomWaveHeight - Math.round(bottomWaveRise * 0.52)),
+              left: -Math.round((bottomWaveWidth - screenWidth) * 0.46),
+            },
+            bottomCrestWaveTransform,
           ]}
         />
       </View>
@@ -937,7 +985,7 @@ export function HomeScreen(props) {
 const styles = StyleSheet.create({
   safeArea: {
     flex: 1,
-    backgroundColor: '#fafbfc',
+    backgroundColor: '#fff9f5',
     position: 'relative',
     overflow: 'hidden',
   },
@@ -947,23 +995,34 @@ const styles = StyleSheet.create({
   },
   ambientOrbOrange: {
     position: 'absolute',
-    backgroundColor: 'rgba(251, 146, 60, 0.13)',
+    backgroundColor: 'rgba(251, 146, 60, 0.22)',
+    borderBottomWidth: 2,
+    borderColor: 'rgba(234, 88, 12, 0.24)',
   },
   ambientOrbEmerald: {
     position: 'absolute',
-    backgroundColor: 'rgba(16, 185, 129, 0.095)',
+    backgroundColor: 'rgba(16, 185, 129, 0.16)',
+    borderTopWidth: 2,
+    borderBottomWidth: 2,
+    borderColor: 'rgba(5, 150, 105, 0.22)',
   },
   ambientWaveBack: {
     position: 'absolute',
-    backgroundColor: 'rgba(234, 88, 12, 0.085)',
-    borderTopWidth: 2,
-    borderColor: 'rgba(251, 146, 60, 0.22)',
+    backgroundColor: 'rgba(234, 88, 12, 0.18)',
+    borderTopWidth: 2.5,
+    borderColor: 'rgba(234, 88, 12, 0.34)',
   },
   ambientWaveFront: {
     position: 'absolute',
-    backgroundColor: 'rgba(5, 150, 105, 0.08)',
+    backgroundColor: 'rgba(5, 150, 105, 0.17)',
+    borderTopWidth: 2.5,
+    borderColor: 'rgba(16, 185, 129, 0.34)',
+  },
+  ambientWaveCrest: {
+    position: 'absolute',
+    backgroundColor: 'rgba(251, 146, 60, 0.20)',
     borderTopWidth: 2,
-    borderColor: 'rgba(16, 185, 129, 0.20)',
+    borderColor: 'rgba(255, 255, 255, 0.55)',
   },
   scrollView: {
     flex: 1,
