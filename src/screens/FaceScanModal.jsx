@@ -18,6 +18,8 @@ import {
   cancelFaceScan,
   subscribeFaceScanStatus,
   isNativeFaceScanSupported,
+  isWebFaceScanPreviewMode,
+  triggerWebPreviewFaceCapture,
 } from '../native/FaceScanBridge';
 import { COLORS } from '../theme/colors';
 import { ENV } from '../config/env';
@@ -44,6 +46,7 @@ export function FaceScanModal(props) {
   const onUserInteraction = props.onUserInteraction;
 
   const faceScanSupported = isNativeFaceScanSupported();
+  const isWebDevPreview = isWebFaceScanPreviewMode();
   const { width: screenWidth, height: screenHeight } = useWindowDimensions();
   const isKioskPortrait = screenWidth >= 540 && screenHeight >= 800;
 
@@ -430,6 +433,17 @@ export function FaceScanModal(props) {
           <Text style={[styles.footerHint, isKioskPortrait && styles.footerHintKiosk]}>
             Automatic detection active — simply face the camera above and blink once.
           </Text>
+          {isWebDevPreview && (
+            <TouchableOpacity
+              activeOpacity={0.85}
+              onPress={triggerWebPreviewFaceCapture}
+              style={styles.webDevSimulateBtn}
+            >
+              <Text style={styles.webDevSimulateBtnText}>
+                Simulate Face Scan (Localhost Web Preview Only)
+              </Text>
+            </TouchableOpacity>
+          )}
           <TouchableOpacity
             activeOpacity={0.8}
             onPress={handleSwitchManualPress}
@@ -934,6 +948,20 @@ const styles = StyleSheet.create({
   },
   manualFallbackTextKiosk: {
     fontSize: 19,
+  },
+  webDevSimulateBtn: {
+    minHeight: 46,
+    borderRadius: 8,
+    backgroundColor: COLORS.orange,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 16,
+  },
+  webDevSimulateBtnText: {
+    fontFamily: FONT_FAMILY,
+    fontSize: 14,
+    fontWeight: '800',
+    color: COLORS.white,
   },
   unavailableBox: {
     flex: 1,

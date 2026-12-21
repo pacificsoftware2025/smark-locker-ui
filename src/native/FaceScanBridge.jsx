@@ -38,6 +38,7 @@ export function isWebFaceScanPreviewMode() {
 // In-memory listener & timer state used ONLY during local Chrome UI preview
 const webPreviewListeners = new Set();
 let webPreviewTimers = [];
+let webPreviewResolveActive = null;
 let webPreviewRejectActive = null;
 
 function emitWebPreviewStatus(status, message) {
@@ -55,6 +56,7 @@ function clearWebPreviewSession(shouldRejectCancelled) {
     clearTimeout(webPreviewTimers[i]);
   }
   webPreviewTimers = [];
+  webPreviewResolveActive = null;
 
   if (shouldRejectCancelled && webPreviewRejectActive) {
     const rejectFn = webPreviewRejectActive;
@@ -63,6 +65,37 @@ function clearWebPreviewSession(shouldRejectCancelled) {
   } else {
     webPreviewRejectActive = null;
   }
+}
+
+// Dev-only localhost helper: manually triggers the preview blink -> captured flow
+// so Chrome never falsely says "Face captured" when no face is in front of the webcam.
+export function triggerWebPreviewFaceCapture() {
+  if (!isWebFaceScanPreviewMode() || !webPreviewResolveActive) {
+    return;
+  }
+  const resolveFn = webPreviewResolveActive;
+  for (let i = 0; i < webPreviewTimers.length; i += 1) {
+    clearTimeout(webPreviewTimers[i]);
+  }
+  webPreviewTimers = [];
+
+  emitWebPreviewStatus('PLEASE_BLINK', 'Please blink once');
+  webPreviewTimers.push(
+    setTimeout(function () {
+      emitWebPreviewStatus('CAPTURING', 'Hold still — capturing...');
+    }, 900)
+  );
+  webPreviewTimers.push(
+    setTimeout(function () {
+      emitWebPreviewStatus('SUCCESS', 'Face captured!');
+      clearWebPreviewSession(false);
+      resolveFn({
+        embedding: null,
+        isWebPreview: true,
+        cameraMode: 'Web Dev Preview',
+      });
+    }, 1700)
+  );
 }
 
 export function isNativeFaceScanSupported() {
@@ -157,33 +190,11 @@ export async function captureFaceEmbedding() {
   if (isWebFaceScanPreviewMode()) {
     clearWebPreviewSession(true);
     return await new Promise(function (resolve, reject) {
+      webPreviewResolveActive = resolve;
       webPreviewRejectActive = reject;
+      // Stay cleanly in waiting state until the developer explicitly clicks "Simulate Scan (Web Dev)"
+      // so localhost preview NEVER falsely claims a face was captured with an empty camera.
       emitWebPreviewStatus('NO_FACE', 'Position your face in the frame');
-
-      webPreviewTimers.push(
-        setTimeout(function () {
-          emitWebPreviewStatus('PLEASE_BLINK', 'Please blink once');
-        }, 1200)
-      );
-
-      webPreviewTimers.push(
-        setTimeout(function () {
-          emitWebPreviewStatus('CAPTURING', 'Hold still — capturing...');
-        }, 3200)
-      );
-
-      webPreviewTimers.push(
-        setTimeout(function () {
-          emitWebPreviewStatus('SUCCESS', 'Face captured!');
-          clearWebPreviewSession(false);
-          // embedding is strictly null so NO fake biometric template is ever saved to PostgreSQL
-          resolve({
-            embedding: null,
-            isWebPreview: true,
-            cameraMode: 'Web Dev Preview',
-          });
-        }, 4200)
-      );
     });
   }
 

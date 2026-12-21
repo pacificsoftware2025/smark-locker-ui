@@ -43,6 +43,7 @@ import com.google.mlkit.vision.face.Face;
 import com.google.mlkit.vision.face.FaceDetection;
 import com.google.mlkit.vision.face.FaceDetector;
 import com.google.mlkit.vision.face.FaceDetectorOptions;
+import com.google.mlkit.vision.face.FaceLandmark;
 import com.herohan.uvcapp.CameraHelper;
 import com.herohan.uvcapp.ICameraHelper;
 
@@ -61,18 +62,26 @@ public class FaceScanPreviewView extends FrameLayout implements TextureView.Surf
 
     // Speed-tuned liveness and capture constants for top-mounted kiosk USB/Camera2 lenses
     private static final int SCAN_FRAME_COUNT = 2;
+    private static final int REQUIRED_OPEN_FRAMES = 2;       // Must confirm stable open eyes across 2 frames before prompting blink
+    private static final long MIN_OPEN_BEFORE_BLINK_MS = 180L; // Prevents 1-frame noise from faking an instant blink
     private static final long ACTIVE_FRAME_DELAY_MS = 20L;   // Fast polling once a face is present so blinks aren't missed
     private static final long IDLE_FRAME_DELAY_MS = 75L;     // Light polling while waiting for someone to step in front
-    private static final int NO_FACE_RESET_FRAMES = 14;      // ~1s without a face resets blink progress for next user
+    private static final int NO_FACE_RESET_FRAMES = 6;       // ~0.5s without a valid centered face resets blink progress
     private static final int MAX_PREVIEW_CAPTURE_DIM = 480;  // Keeps GPU readback + ML Kit fast while sharp for 112x112 MobileFaceNet
 
+    // Proximity & centering guards relative to the VISIBLE portrait crop (tailored for wide-angle lenses)
+    // so off-screen bystanders / reflections / distant posters can NEVER trigger capture, while a
+    // customer standing at normal arm's length is still detected immediately.
+    private static final float MIN_VISIBLE_FACE_WIDTH_RATIO = 0.24f;
+    private static final float MIN_VISIBLE_FACE_HEIGHT_RATIO = 0.15f;
+
     // Relaxed head pose & eye thresholds tailored for cameras mounted above the portrait screen
-    private static final float MAX_YAW_DEG = 30f;
-    private static final float MAX_PITCH_DEG = 35f;
-    private static final float EYE_OPEN_MIN = 0.52f;
-    private static final float EYE_OPEN_AVG = 0.58f;
-    private static final float EYE_CLOSED_MAX = 0.36f;
-    private static final float EYE_BLINK_DROP = 0.34f;
+    private static final float MAX_YAW_DEG = 28f;
+    private static final float MAX_PITCH_DEG = 34f;
+    private static final float EYE_OPEN_MIN = 0.58f;
+    private static final float EYE_OPEN_AVG = 0.62f;
+    private static final float EYE_CLOSED_MAX = 0.32f;
+    private static final float EYE_BLINK_DROP = 0.38f;
 
     private static class FramePayload {
         final Bitmap bitmap;       // Used on USB UVC / singleStreamMode
@@ -102,6 +111,9 @@ public class FaceScanPreviewView extends FrameLayout implements TextureView.Surf
         final EmbeddingResultCallback callback;
         final List<float[]> collected = new ArrayList<>();
         final AtomicBoolean finished = new AtomicBoolean(false);
+        volatile Integer activeTrackingId = null;
+        volatile int consecutiveOpenEyeFrames = 0;
+        volatile long eyesOpenConfirmedAtMs = 0L;
         volatile boolean sawEyesOpenBeforeBlink = false;
         volatile boolean sawBlinkClosed = false;
         volatile boolean sawBlinkReopen = false;
@@ -114,6 +126,9 @@ public class FaceScanPreviewView extends FrameLayout implements TextureView.Surf
         }
 
         void resetProgress() {
+            activeTrackingId = null;
+            consecutiveOpenEyeFrames = 0;
+            eyesOpenConfirmedAtMs = 0L;
             sawEyesOpenBeforeBlink = false;
             sawBlinkClosed = false;
             sawBlinkReopen = false;
@@ -145,6 +160,8 @@ public class FaceScanPreviewView extends FrameLayout implements TextureView.Surf
     private Size previewSize = new Size(640, 480);
     private int activeVideoWidth = 640;
     private int activeVideoHeight = 480;
+    private volatile float previewCropScaleX = 1.0f;
+    private volatile float previewCropScaleY = 1.0f;
     private int sensorOrientation = 0;
     private int currentLensFacing = CameraCharacteristics.LENS_FACING_EXTERNAL;
     private boolean surfaceReady = false;
@@ -232,8 +249,9 @@ public class FaceScanPreviewView extends FrameLayout implements TextureView.Surf
     }
 
     /**
-     * Applies a uniform center-crop Matrix so a landscape 4:3/16:9 camera feed fills a tall
-     * portrait kiosk TextureView edge-to-edge without stretching faces vertically.
+     * Applies a uniform center-crop Matrix WITH horizontal mirror flip (-scaleX) so a
+     * landscape USB/front camera fills the tall portrait kiosk screen edge-to-edge without
+     * stretching AND moves naturally like a mirror (move left -> image moves left).
      */
     private void applyCenterCropTransform(int viewW, int viewH) {
         if (viewW <= 0 || viewH <= 0 || activeVideoWidth <= 0 || activeVideoHeight <= 0) {
@@ -259,8 +277,12 @@ public class FaceScanPreviewView extends FrameLayout implements TextureView.Surf
             scaleY = viewAspect / videoAspect;
         }
 
+        previewCropScaleX = scaleX;
+        previewCropScaleY = scaleY;
+
         Matrix matrix = new Matrix();
-        matrix.setScale(scaleX, scaleY, viewW / 2.0f, viewH / 2.0f);
+        // Negative X scale mirrors the preview left-to-right around the exact center pivot.
+        matrix.setScale(-scaleX, scaleY, viewW / 2.0f, viewH / 2.0f);
         mainHandler.post(() -> textureView.setTransform(matrix));
     }
 
@@ -276,13 +298,14 @@ public class FaceScanPreviewView extends FrameLayout implements TextureView.Surf
         this.textureView.setSurfaceTextureListener(this);
         addView(this.textureView);
 
-        // PERFORMANCE_MODE_FAST gives 2x-3x faster frame processing on kiosk tablets
-        // while keeping eye landmarks (for MobileFaceNet alignment) and blink probabilities.
+        // PERFORMANCE_MODE_FAST gives 2x-3x faster frame processing on kiosk tablets.
+        // enableTracking() works with our visible-screen ROI & proximity filter below.
         FaceDetectorOptions options = new FaceDetectorOptions.Builder()
                 .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_FAST)
                 .setLandmarkMode(FaceDetectorOptions.LANDMARK_MODE_ALL)
                 .setClassificationMode(FaceDetectorOptions.CLASSIFICATION_MODE_ALL)
-                .setMinFaceSize(0.15f)
+                .setMinFaceSize(0.14f)
+                .enableTracking()
                 .build();
         this.faceDetector = FaceDetection.getClient(options);
 
@@ -847,18 +870,97 @@ public class FaceScanPreviewView extends FrameLayout implements TextureView.Surf
                         return;
                     }
 
-                    session.consecutiveNoFaceFrames = 0;
+                    // Determine upright frame dimensions matching ML Kit's boundingBox coordinate space
+                    int uprightW = (payload.rotationDeg == 90 || payload.rotationDeg == 270) ? payload.height : payload.width;
+                    int uprightH = (payload.rotationDeg == 90 || payload.rotationDeg == 270) ? payload.width : payload.height;
 
-                    // Pick the largest (closest) face in frame in case someone walks by in the background
-                    Face primaryFace = faces.get(0);
-                    int bestArea = primaryFace.getBoundingBox().width() * primaryFace.getBoundingBox().height();
-                    for (int i = 1; i < faces.size(); i++) {
+                    // Compute the visible center-cropped region shown on the portrait kiosk screen.
+                    // Any face outside this visible region is off-screen (cropped out of TextureView)
+                    // and MUST be ignored so side bystanders can never trigger a ghost capture.
+                    float safeScaleX = Math.max(1.0f, previewCropScaleX);
+                    float safeScaleY = Math.max(1.0f, previewCropScaleY);
+                    float visibleHalfW = (uprightW / safeScaleX) * 0.5f;
+                    float visibleHalfH = (uprightH / safeScaleY) * 0.5f;
+                    float visibleMinX = (uprightW * 0.5f) - (visibleHalfW * 0.85f);
+                    float visibleMaxX = (uprightW * 0.5f) + (visibleHalfW * 0.85f);
+                    float visibleMinY = (uprightH * 0.5f) - (visibleHalfH * 0.88f);
+                    float visibleMaxY = (uprightH * 0.5f) + (visibleHalfH * 0.88f);
+
+                    // Pick the largest face strictly inside the visible portrait screen area
+                    Face primaryFace = null;
+                    int bestArea = -1;
+                    for (int i = 0; i < faces.size(); i++) {
                         Face candidate = faces.get(i);
-                        int area = candidate.getBoundingBox().width() * candidate.getBoundingBox().height();
+                        Rect box = candidate.getBoundingBox();
+                        float cx = box.exactCenterX();
+                        float cy = box.exactCenterY();
+                        boolean insideVisibleScreen = cx >= visibleMinX && cx <= visibleMaxX
+                                && cy >= visibleMinY && cy <= visibleMaxY;
+                        if (!insideVisibleScreen) {
+                            continue;
+                        }
+                        int area = box.width() * box.height();
                         if (area > bestArea) {
                             bestArea = area;
                             primaryFace = candidate;
                         }
+                    }
+
+                    if (primaryFace == null) {
+                        recycleBitmapSafely(payload.bitmap);
+                        session.consecutiveNoFaceFrames += 1;
+                        if (session.consecutiveNoFaceFrames >= NO_FACE_RESET_FRAMES) {
+                            session.resetProgress();
+                            emitScanStatus("NO_FACE", "Position your face in the frame");
+                        }
+                        scheduleNextFrame(session, IDLE_FRAME_DELAY_MS);
+                        return;
+                    }
+
+                    // Require the face to be close enough relative to the visible portrait crop
+                    // (rejects distant passersby/posters while keeping arm's-length scanning effortless)
+                    Rect primaryBox = primaryFace.getBoundingBox();
+                    float visibleW = uprightW / safeScaleX;
+                    float visibleH = uprightH / safeScaleY;
+                    if (visibleW > 0f && visibleH > 0f) {
+                        float widthRatio = (float) primaryBox.width() / visibleW;
+                        float heightRatio = (float) primaryBox.height() / visibleH;
+                        if (widthRatio < MIN_VISIBLE_FACE_WIDTH_RATIO || heightRatio < MIN_VISIBLE_FACE_HEIGHT_RATIO) {
+                            recycleBitmapSafely(payload.bitmap);
+                            session.consecutiveNoFaceFrames += 1;
+                            if (session.consecutiveNoFaceFrames >= NO_FACE_RESET_FRAMES) {
+                                session.resetProgress();
+                            }
+                            emitScanStatus("ALIGN_FACE", "Step closer to the camera");
+                            scheduleNextFrame(session, IDLE_FRAME_DELAY_MS);
+                            return;
+                        }
+                    }
+
+                    // Confirm real facial landmarks (both eyes + nose) so shadows/patterns can never pass
+                    FaceLandmark leftEyeLm = primaryFace.getLandmark(FaceLandmark.LEFT_EYE);
+                    FaceLandmark rightEyeLm = primaryFace.getLandmark(FaceLandmark.RIGHT_EYE);
+                    FaceLandmark noseLm = primaryFace.getLandmark(FaceLandmark.NOSE_BASE);
+                    if (leftEyeLm == null || rightEyeLm == null || noseLm == null) {
+                        recycleBitmapSafely(payload.bitmap);
+                        session.consecutiveNoFaceFrames += 1;
+                        if (session.consecutiveNoFaceFrames >= NO_FACE_RESET_FRAMES) {
+                            session.resetProgress();
+                            emitScanStatus("NO_FACE", "Position your face in the frame");
+                        }
+                        scheduleNextFrame(session, ACTIVE_FRAME_DELAY_MS);
+                        return;
+                    }
+
+                    session.consecutiveNoFaceFrames = 0;
+
+                    // If a different person steps into frame (trackingId changes), restart liveness cleanly
+                    Integer tid = primaryFace.getTrackingId();
+                    if (tid != null) {
+                        if (session.activeTrackingId != null && !session.activeTrackingId.equals(tid)) {
+                            session.resetProgress();
+                        }
+                        session.activeTrackingId = tid;
                     }
 
                     // Frontal head-pose check (relaxed pitch for top-mounted locker cameras)
@@ -872,7 +974,7 @@ public class FaceScanPreviewView extends FrameLayout implements TextureView.Surf
                     }
 
                     // Active 3-phase blink liveness using ML Kit eye-open probabilities:
-                    // 1) Eyes open -> 2) Eyes closed (or clear relative drop) -> 3) Eyes reopened
+                    // 1) Stable open eyes (2 frames) -> 2) Eyes closed (after >= 180ms) -> 3) Eyes reopened
                     Float leftOpen = primaryFace.getLeftEyeOpenProbability();
                     Float rightOpen = primaryFace.getRightEyeOpenProbability();
                     if (leftOpen == null || rightOpen == null) {
@@ -884,20 +986,29 @@ public class FaceScanPreviewView extends FrameLayout implements TextureView.Surf
 
                     float avgOpen = (leftOpen + rightOpen) * 0.5f;
                     boolean eyesAreOpen = (leftOpen >= EYE_OPEN_MIN && rightOpen >= EYE_OPEN_MIN)
-                            || (avgOpen >= EYE_OPEN_AVG && leftOpen >= 0.40f && rightOpen >= 0.40f);
+                            || (avgOpen >= EYE_OPEN_AVG && leftOpen >= 0.48f && rightOpen >= 0.48f);
                     boolean absoluteClosed = (leftOpen <= EYE_CLOSED_MAX && rightOpen <= EYE_CLOSED_MAX)
-                            || avgOpen <= 0.30f;
-                    boolean relativeBlinkDrop = session.baselineOpenEyeAvg >= 0.60f
+                            || avgOpen <= 0.28f;
+                    boolean relativeBlinkDrop = session.baselineOpenEyeAvg >= 0.65f
                             && (session.baselineOpenEyeAvg - avgOpen) >= EYE_BLINK_DROP
-                            && avgOpen <= 0.48f;
+                            && avgOpen <= 0.42f;
                     boolean eyesAreClosed = absoluteClosed || relativeBlinkDrop;
 
                     if (!session.sawEyesOpenBeforeBlink) {
                         if (eyesAreOpen) {
-                            session.sawEyesOpenBeforeBlink = true;
-                            session.baselineOpenEyeAvg = avgOpen;
-                            emitScanStatus("PLEASE_BLINK", "Please blink once");
+                            session.consecutiveOpenEyeFrames += 1;
+                            if (avgOpen > session.baselineOpenEyeAvg) {
+                                session.baselineOpenEyeAvg = avgOpen;
+                            }
+                            if (session.consecutiveOpenEyeFrames >= REQUIRED_OPEN_FRAMES) {
+                                session.sawEyesOpenBeforeBlink = true;
+                                session.eyesOpenConfirmedAtMs = System.currentTimeMillis();
+                                emitScanStatus("PLEASE_BLINK", "Please blink once");
+                            } else {
+                                emitScanStatus("OPEN_EYES", "Hold still — face detected");
+                            }
                         } else {
+                            session.consecutiveOpenEyeFrames = 0;
                             emitScanStatus("OPEN_EYES", "Look at the camera with eyes open");
                         }
                         recycleBitmapSafely(payload.bitmap);
@@ -906,7 +1017,8 @@ public class FaceScanPreviewView extends FrameLayout implements TextureView.Surf
                     }
 
                     if (!session.sawBlinkClosed) {
-                        if (eyesAreClosed) {
+                        long elapsedSinceOpenMs = System.currentTimeMillis() - session.eyesOpenConfirmedAtMs;
+                        if (eyesAreClosed && elapsedSinceOpenMs >= MIN_OPEN_BEFORE_BLINK_MS) {
                             session.sawBlinkClosed = true;
                             emitScanStatus("BLINK_DETECTED", "Hold still — capturing...");
                         } else {
