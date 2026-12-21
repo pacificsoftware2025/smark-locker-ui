@@ -61,8 +61,10 @@ export function AdminSetupModal(props) {
   };
   const onConfigUpdated = props.onConfigUpdated;
 
-  const { width: windowWidth } = useWindowDimensions();
+  const { width: windowWidth, height: windowHeight } = useWindowDimensions();
   const isMobile = windowWidth < 680;
+  const isNarrowPhone = windowWidth < 460;
+  const isKioskPortrait = windowWidth >= 540 && windowHeight >= 800;
 
   // View state: 'AUTH' | 'SETUP'
   const [viewState, setViewState] = useState('AUTH');
@@ -777,7 +779,8 @@ export function AdminSetupModal(props) {
             styles.card,
             isMobile && styles.cardMobile,
             viewState === 'AUTH' && styles.cardAuth,
-            viewState === 'AUTH' && isMobile && styles.cardAuthMobile,
+            viewState === 'AUTH' && isKioskPortrait && styles.cardAuthKiosk,
+            viewState === 'AUTH' && isNarrowPhone && styles.cardAuthMobile,
           ]}
         >
           {/* ========================================================= */}
@@ -802,10 +805,12 @@ export function AdminSetupModal(props) {
           {viewState === 'AUTH' ? (
             <View style={styles.authSingleLayout}>
               {/* Touch Numpad & Masked PIN Display */}
-              <View style={styles.authNumpadCol}>
+              <View style={[styles.authNumpadCol, isNarrowPhone && styles.authNumpadColCompact]}>
                 <View style={styles.numpadHeader}>
-                  <Text style={styles.numpadTitle}>Enter Master PIN</Text>
-                  <Text style={styles.numpadSub}>
+                  <Text style={[styles.numpadTitle, isNarrowPhone && styles.numpadTitleCompact]}>
+                    Enter Master PIN
+                  </Text>
+                  <Text style={[styles.numpadSub, isNarrowPhone && styles.numpadSubCompact]}>
                     Use the touch keypad to enter your 6-digit access code
                   </Text>
                 </View>
@@ -819,7 +824,7 @@ export function AdminSetupModal(props) {
                 )}
 
                 {/* 6 Masked PIN Indicator Slots */}
-                <View style={styles.pinSlotsRow}>
+                <View style={[styles.pinSlotsRow, isNarrowPhone && styles.pinSlotsRowCompact]}>
                   {[0, 1, 2, 3, 4, 5].map((index) => {
                     const isFilled = pinInput.length > index;
                     const isActive = pinInput.length === index;
@@ -828,6 +833,7 @@ export function AdminSetupModal(props) {
                         key={index}
                         style={[
                           styles.pinSlot,
+                          isNarrowPhone && styles.pinSlotCompact,
                           isFilled && styles.pinSlotFilled,
                           isActive && styles.pinSlotActive,
                         ]}
@@ -841,40 +847,56 @@ export function AdminSetupModal(props) {
                 </View>
 
                 {/* 3x4 Tactile Touch Keypad */}
-                <View style={styles.touchKeypadGrid}>
+                <View style={[styles.touchKeypadGrid, isNarrowPhone && styles.touchKeypadGridCompact]}>
                   {['1', '2', '3', '4', '5', '6', '7', '8', '9'].map((digit) => (
                     <TouchableOpacity
                       key={digit}
-                      style={styles.keypadBtn}
+                      style={[styles.keypadBtn, isNarrowPhone && styles.keypadBtnCompact]}
                       onPress={() => handleNumpadPress(digit)}
                       activeOpacity={0.65}
                     >
-                      <Text style={styles.keypadDigitText}>{digit}</Text>
+                      <Text style={[styles.keypadDigitText, isNarrowPhone && styles.keypadDigitTextCompact]}>
+                        {digit}
+                      </Text>
                     </TouchableOpacity>
                   ))}
 
                   <TouchableOpacity
-                    style={[styles.keypadBtn, styles.keypadActionBtn]}
+                    style={[
+                      styles.keypadBtn,
+                      styles.keypadActionBtn,
+                      isNarrowPhone && styles.keypadBtnCompact,
+                    ]}
                     onPress={handleNumpadClear}
                     activeOpacity={0.65}
                   >
-                    <Text style={styles.keypadClearText}>CLEAR</Text>
+                    <Text style={[styles.keypadClearText, isNarrowPhone && styles.keypadActionTextCompact]}>
+                      CLEAR
+                    </Text>
                   </TouchableOpacity>
 
                   <TouchableOpacity
-                    style={styles.keypadBtn}
+                    style={[styles.keypadBtn, isNarrowPhone && styles.keypadBtnCompact]}
                     onPress={() => handleNumpadPress('0')}
                     activeOpacity={0.65}
                   >
-                    <Text style={styles.keypadDigitText}>0</Text>
+                    <Text style={[styles.keypadDigitText, isNarrowPhone && styles.keypadDigitTextCompact]}>
+                      0
+                    </Text>
                   </TouchableOpacity>
 
                   <TouchableOpacity
-                    style={[styles.keypadBtn, styles.keypadActionBtn]}
+                    style={[
+                      styles.keypadBtn,
+                      styles.keypadActionBtn,
+                      isNarrowPhone && styles.keypadBtnCompact,
+                    ]}
                     onPress={handleNumpadBackspace}
                     activeOpacity={0.65}
                   >
-                    <Text style={styles.keypadBackText}>DEL</Text>
+                    <Text style={[styles.keypadBackText, isNarrowPhone && styles.keypadActionTextCompact]}>
+                      DEL
+                    </Text>
                   </TouchableOpacity>
                 </View>
 
@@ -882,13 +904,14 @@ export function AdminSetupModal(props) {
                 <TouchableOpacity
                   style={[
                     styles.authSubmitBtn,
+                    isNarrowPhone && styles.authSubmitBtnCompact,
                     (pinInput.length !== 6 || isVerifyingPin) && styles.authSubmitBtnDisabled,
                   ]}
                   onPress={() => verifyPinCode()}
                   disabled={pinInput.length !== 6 || isVerifyingPin}
                   activeOpacity={0.85}
                 >
-                  <Text style={styles.authSubmitBtnText}>
+                  <Text style={[styles.authSubmitBtnText, isNarrowPhone && styles.authSubmitBtnTextCompact]}>
                     {isVerifyingPin ? 'Verifying PIN...' : 'Unlock Admin Panel'}
                   </Text>
                 </TouchableOpacity>
@@ -1958,16 +1981,23 @@ const styles = StyleSheet.create({
     borderRadius: 6,
   },
   cardAuth: {
-    maxWidth: 480,
-    height: 560,
+    maxWidth: 560,
+    height: 700,
+    maxHeight: '92%',
+  },
+  cardAuthKiosk: {
+    maxWidth: 620,
+    height: 760,
+    maxHeight: '92%',
   },
   cardAuthMobile: {
-    height: 540,
+    maxWidth: 420,
+    height: 580,
     maxHeight: '94%',
   },
   topBar: {
-    height: 64,
-    paddingHorizontal: 24,
+    height: 72,
+    paddingHorizontal: 26,
     borderBottomWidth: 1,
     borderBottomColor: COLORS.slate100,
     flexDirection: 'row',
@@ -1976,41 +2006,41 @@ const styles = StyleSheet.create({
     backgroundColor: COLORS.white,
   },
   topBarMobile: {
-    paddingHorizontal: 14,
-    height: 54,
+    paddingHorizontal: 16,
+    height: 62,
   },
   titleGroup: {
-    gap: 2,
+    gap: 3,
   },
   topBarTitle: {
     fontFamily: FONT_FAMILY,
-    fontSize: 17,
+    fontSize: 20,
     fontWeight: '900',
     color: COLORS.slate900,
     letterSpacing: -0.3,
   },
   topBarTitleMobile: {
-    fontSize: 15,
+    fontSize: 17,
   },
   topBarSub: {
     fontFamily: FONT_FAMILY,
-    fontSize: 10,
+    fontSize: 11.5,
     fontWeight: '700',
     color: COLORS.slate500,
     textTransform: 'uppercase',
     letterSpacing: 0.6,
   },
   closeBtn: {
-    width: 34,
-    height: 34,
-    borderRadius: 6,
+    width: 46,
+    height: 46,
+    borderRadius: 8,
     backgroundColor: COLORS.slate100,
     alignItems: 'center',
     justifyContent: 'center',
   },
   closeBtnText: {
     fontFamily: FONT_FAMILY,
-    fontSize: 14,
+    fontSize: 18,
     fontWeight: '700',
     color: COLORS.slate600,
   },
@@ -2116,64 +2146,83 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: COLORS.white,
     paddingHorizontal: 28,
-    paddingVertical: 16,
+    paddingVertical: 24,
     justifyContent: 'space-between',
     alignItems: 'center',
   },
+  authNumpadColCompact: {
+    paddingHorizontal: 16,
+    paddingVertical: 16,
+  },
   numpadHeader: {
     alignItems: 'center',
-    gap: 2,
+    gap: 6,
   },
   numpadTitle: {
     fontFamily: FONT_FAMILY,
-    fontSize: 17,
+    fontSize: 25,
     fontWeight: '900',
     color: COLORS.slate900,
-    letterSpacing: -0.2,
+    letterSpacing: -0.3,
+  },
+  numpadTitleCompact: {
+    fontSize: 20,
   },
   numpadSub: {
     fontFamily: FONT_FAMILY,
-    fontSize: 11,
+    fontSize: 15,
     color: COLORS.slate500,
+    textAlign: 'center',
+  },
+  numpadSubCompact: {
+    fontSize: 12.5,
   },
   authAlertBox: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
+    gap: 8,
     backgroundColor: '#fef2f2',
     borderWidth: 1,
     borderColor: '#fecaca',
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    borderRadius: 6,
-    marginTop: 4,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderRadius: 8,
+    marginTop: 6,
   },
   authAlertDot: {
-    width: 6,
-    height: 6,
-    borderRadius: 3,
+    width: 7,
+    height: 7,
+    borderRadius: 4,
     backgroundColor: '#ef4444',
   },
   authAlertText: {
     fontFamily: FONT_FAMILY,
-    fontSize: 11,
+    fontSize: 14,
     fontWeight: '700',
     color: '#b91c1c',
   },
   pinSlotsRow: {
     flexDirection: 'row',
-    gap: 10,
-    marginVertical: 10,
+    gap: 12,
+    marginVertical: 12,
+  },
+  pinSlotsRowCompact: {
+    gap: 8,
+    marginVertical: 8,
   },
   pinSlot: {
-    width: 40,
-    height: 44,
-    borderRadius: 4,
+    width: 58,
+    height: 64,
+    borderRadius: 8,
     backgroundColor: COLORS.slate50,
-    borderWidth: 1.5,
+    borderWidth: 2,
     borderColor: COLORS.slate200,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  pinSlotCompact: {
+    width: 44,
+    height: 50,
   },
   pinSlotFilled: {
     backgroundColor: COLORS.white,
@@ -2184,68 +2233,93 @@ const styles = StyleSheet.create({
     backgroundColor: COLORS.orangeSubtle,
   },
   pinDotMasked: {
-    width: 12,
-    height: 12,
-    borderRadius: 6,
+    width: 16,
+    height: 16,
+    borderRadius: 8,
     backgroundColor: COLORS.orange,
   },
   touchKeypadGrid: {
     flexDirection: 'row',
     flexWrap: 'wrap',
-    width: 252,
-    gap: 8,
+    width: 396,
+    maxWidth: '100%',
+    gap: 12,
     justifyContent: 'center',
   },
+  touchKeypadGridCompact: {
+    width: 300,
+    gap: 9,
+  },
   keypadBtn: {
-    width: 76,
-    height: 44,
-    borderRadius: 4,
+    width: 122,
+    height: 72,
+    borderRadius: 10,
     backgroundColor: COLORS.slate50,
-    borderWidth: 1,
+    borderWidth: 1.5,
     borderColor: COLORS.slate200,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  keypadBtnCompact: {
+    width: 92,
+    height: 56,
+    borderRadius: 8,
   },
   keypadActionBtn: {
     backgroundColor: COLORS.slate100,
   },
   keypadDigitText: {
     fontFamily: FONT_FAMILY,
-    fontSize: 17,
+    fontSize: 28,
     fontWeight: '800',
     color: COLORS.slate900,
   },
+  keypadDigitTextCompact: {
+    fontSize: 22,
+  },
   keypadClearText: {
     fontFamily: FONT_FAMILY,
-    fontSize: 10,
+    fontSize: 16,
     fontWeight: '800',
-    color: COLORS.slate600,
-    letterSpacing: 0.5,
+    color: COLORS.slate700,
+    letterSpacing: 0.6,
   },
   keypadBackText: {
     fontFamily: FONT_FAMILY,
-    fontSize: 11,
+    fontSize: 16,
     fontWeight: '800',
-    color: COLORS.slate600,
+    color: COLORS.slate700,
+  },
+  keypadActionTextCompact: {
+    fontSize: 13,
   },
   authSubmitBtn: {
-    width: 252,
-    height: 44,
+    width: 396,
+    maxWidth: '100%',
+    height: 64,
     backgroundColor: COLORS.orange,
-    borderRadius: 4,
+    borderRadius: 10,
     alignItems: 'center',
     justifyContent: 'center',
-    marginTop: 8,
+    marginTop: 10,
+  },
+  authSubmitBtnCompact: {
+    width: 300,
+    height: 52,
+    borderRadius: 8,
   },
   authSubmitBtnDisabled: {
     backgroundColor: COLORS.slate300,
   },
   authSubmitBtnText: {
     fontFamily: FONT_FAMILY,
-    fontSize: 13,
+    fontSize: 19,
     fontWeight: '800',
     color: COLORS.white,
     letterSpacing: 0.3,
+  },
+  authSubmitBtnTextCompact: {
+    fontSize: 16,
   },
   mainContainer: {
     flex: 1,
