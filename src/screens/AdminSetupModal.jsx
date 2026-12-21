@@ -51,6 +51,11 @@ const MONO_FONT = Platform.select({
   default: 'monospace',
 });
 
+const PRESET_DOOR_COUNTS = [4, 8, 12, 16, 20, 24];
+const MIN_DOORS = 1;
+// Matches SerialControl.MAX_DOOR_NUM = 50 in the supplier RS485 hardware SDK
+const MAX_DOORS = 50;
+
 export function AdminSetupModal(props) {
   const visible = Boolean(props.visible);
   const onClose = props.onClose;
@@ -97,6 +102,10 @@ export function AdminSetupModal(props) {
   );
   const [locationTag, setLocationTag] = useState('Level 1, Main Entrance');
   const [totalDoors, setTotalDoors] = useState(Number(currentConfig.totalDoors || 16));
+  const [customDoorsInput, setCustomDoorsInput] = useState(
+    String(Number(currentConfig.totalDoors || 16))
+  );
+  const [customDoorsError, setCustomDoorsError] = useState('');
 
   // Station Cloud Binding & Operator Attribution
   const [isStationBound, setIsStationBound] = useState(function () {
@@ -215,7 +224,10 @@ export function AdminSetupModal(props) {
       }
 
       if (currentConfig.totalDoors) {
-        setTotalDoors(Number(currentConfig.totalDoors));
+        const loadedDoors = Number(currentConfig.totalDoors);
+        setTotalDoors(loadedDoors);
+        setCustomDoorsInput(String(loadedDoors));
+        setCustomDoorsError('');
       }
       if (currentConfig.locationTag) {
         setLocationTag(currentConfig.locationTag);
@@ -422,6 +434,38 @@ export function AdminSetupModal(props) {
     });
   }
 
+  // Handles tapping one of the preset door count buttons (4, 8, 12, 16, 20, 24)
+  function handleSelectPresetDoors(count) {
+    setTotalDoors(count);
+    setCustomDoorsInput(String(count));
+    setCustomDoorsError('');
+  }
+
+  // Handles typing a custom number of connected doors (supports 1 to 50 per RS485 board).
+  // Allows empty string while typing so backspace never gets stuck on "0".
+  function handleCustomDoorsChange(text) {
+    const digitsOnly = String(text || '').replace(/[^0-9]/g, '');
+    setCustomDoorsInput(digitsOnly);
+
+    if (digitsOnly === '') {
+      setCustomDoorsError('');
+      return;
+    }
+
+    const parsed = parseInt(digitsOnly, 10);
+    if (isNaN(parsed) || parsed < MIN_DOORS) {
+      setCustomDoorsError(`Enter a door count between ${MIN_DOORS} and ${MAX_DOORS}.`);
+      return;
+    }
+    if (parsed > MAX_DOORS) {
+      setCustomDoorsError(`Maximum supported doors per board is ${MAX_DOORS}.`);
+      return;
+    }
+
+    setCustomDoorsError('');
+    setTotalDoors(parsed);
+  }
+
   // Save Configuration to SharedPreferences & PostgreSQL Database
   async function handleSaveConfig() {
     if (isSavingDb) return;
@@ -435,6 +479,22 @@ export function AdminSetupModal(props) {
       return;
     }
 
+    const parsedCustom = customDoorsInput.trim() === '' ? totalDoors : parseInt(customDoorsInput, 10);
+    if (customDoorsError !== '' || isNaN(parsedCustom) || parsedCustom < MIN_DOORS || parsedCustom > MAX_DOORS) {
+      Alert.alert(
+        'Invalid Door Count',
+        `Please enter a valid number of doors between ${MIN_DOORS} and ${MAX_DOORS}.`,
+        [{ text: 'OK' }]
+      );
+      return;
+    }
+
+    const finalDoors = parsedCustom;
+    const normalizedDoorSizes = {};
+    for (let i = 1; i <= finalDoors; i += 1) {
+      normalizedDoorSizes[i] = doorSizes[i] || 'medium';
+    }
+
     setIsSavingDb(true);
     setSaveStatusText('Saving settings...');
 
@@ -442,9 +502,9 @@ export function AdminSetupModal(props) {
       stationId: stationId.trim().toUpperCase(),
       hardwareId: currentConfig.hardwareId || getTerminalHardwareId(),
       stationName: stationName.trim(),
-      totalDoors: Number(totalDoors),
+      totalDoors: finalDoors,
       locationTag: locationTag.trim(),
-      doorSizes: doorSizes,
+      doorSizes: normalizedDoorSizes,
       bindingStatus: isStationBound ? 'BOUND_ACTIVE' : 'UNBOUND',
       operatorName: boundOperatorName || '',
       deviceToken: currentConfig.deviceToken || '',
@@ -1273,13 +1333,13 @@ export function AdminSetupModal(props) {
                         </View>
 
                         <View style={styles.capCountRow}>
-                          {[4, 8, 12, 16, 20, 24].map((count) => {
+                          {PRESET_DOOR_COUNTS.map((count) => {
                             const active = totalDoors === count;
                             return (
                               <TouchableOpacity
                                 key={count}
                                 style={[styles.capCountBtn, active && styles.capCountBtnActive]}
-                                onPress={() => setTotalDoors(count)}
+                                onPress={() => handleSelectPresetDoors(count)}
                                 activeOpacity={0.8}
                               >
                                 <Text style={[styles.capCountText, active && styles.capCountTextActive]}>
@@ -1289,6 +1349,29 @@ export function AdminSetupModal(props) {
                             );
                           })}
                         </View>
+
+                        {/* Custom Door Count Field (for cabinets outside the preset counts) */}
+                        <View style={styles.capCustomRow}>
+                          <Text style={styles.capCustomLabel}>
+                            Custom Doors ({MIN_DOORS}–{MAX_DOORS})
+                          </Text>
+                          <TextInput
+                            value={customDoorsInput}
+                            onChangeText={handleCustomDoorsChange}
+                            placeholder="e.g. 10"
+                            placeholderTextColor={COLORS.slate400}
+                            keyboardType="number-pad"
+                            maxLength={2}
+                            style={[
+                              styles.capCustomInput,
+                              !PRESET_DOOR_COUNTS.includes(totalDoors) && styles.capCustomInputActive,
+                              customDoorsError !== '' && styles.capCustomInputError,
+                            ]}
+                          />
+                        </View>
+                        {customDoorsError !== '' && (
+                          <Text style={styles.capCustomErrorText}>{customDoorsError}</Text>
+                        )}
                       </View>
 
                       {/* Grid Header + Quick Reset */}
@@ -2653,6 +2736,52 @@ const styles = StyleSheet.create({
   },
   capCountTextActive: {
     color: COLORS.white,
+  },
+  capCustomRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+    marginTop: 4,
+    paddingTop: 8,
+    borderTopWidth: 1,
+    borderTopColor: COLORS.slate100,
+  },
+  capCustomLabel: {
+    fontFamily: FONT_FAMILY,
+    fontSize: 12,
+    fontWeight: '700',
+    color: COLORS.slate700,
+  },
+  capCustomInput: {
+    fontFamily: FONT_FAMILY,
+    width: 110,
+    height: 40,
+    backgroundColor: COLORS.slate50,
+    borderWidth: 1.5,
+    borderColor: COLORS.slate200,
+    borderRadius: 6,
+    paddingHorizontal: 12,
+    fontSize: 14,
+    fontWeight: '800',
+    color: COLORS.slate900,
+    textAlign: 'center',
+  },
+  capCustomInputActive: {
+    backgroundColor: COLORS.orangeSubtle,
+    borderColor: COLORS.orange,
+    color: COLORS.orange,
+  },
+  capCustomInputError: {
+    backgroundColor: '#fef2f2',
+    borderColor: '#ef4444',
+    color: '#b91c1c',
+  },
+  capCustomErrorText: {
+    fontFamily: FONT_FAMILY,
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#dc2626',
   },
   capGridHeader: {
     flexDirection: 'row',
