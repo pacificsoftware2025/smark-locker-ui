@@ -5,6 +5,7 @@ import {
   TouchableOpacity,
   StyleSheet,
   Image,
+  useWindowDimensions,
 } from 'react-native';
 import { COLORS, FONTS } from '../theme';
 import { ENV } from '../config/env';
@@ -31,6 +32,17 @@ export function DoorOpenScreen(props) {
   const [isFinishing, setIsFinishing] = useState(false);
   const [doorClosedGrace, setDoorClosedGrace] = useState(false);
   const showQrOnPage = flowType === 'dropoff' && Boolean(orderId);
+
+  // Detect tall portrait kiosk tablets and size the QR code generously so phones can scan
+  // immediately from standing distance without squinting or leaning in.
+  const { width: screenWidth, height: screenHeight } = useWindowDimensions();
+  const isKioskPortrait = screenWidth >= 540 && screenHeight >= 800;
+
+  let qrSize = 168;
+  if (isKioskPortrait) {
+    const rawQr = Math.round(Math.min(screenWidth * 0.48, screenHeight * 0.29));
+    qrSize = Math.max(275, Math.min(370, rawQr));
+  }
 
   // Tracks whether the magnetic door sensor observed the door open before closing
   // (Prevents premature auto-advance when running on a phone/emulator without sensors)
@@ -135,87 +147,112 @@ export function DoorOpenScreen(props) {
   }
 
   return (
-    <View style={styles.container}>
+    <View style={[styles.container, isKioskPortrait && styles.containerKiosk]}>
       {/* 1. Top Bar: Brand Logo & Auto-Close Countdown Pill */}
-      <View style={styles.topBar}>
+      <View style={[styles.topBar, isKioskPortrait && styles.topBarKiosk]}>
         <Image
           source={grabNGoLogo}
-          style={styles.brandLogo}
+          style={[styles.brandLogo, isKioskPortrait && styles.brandLogoKiosk]}
           resizeMode="contain"
         />
 
-        <View style={styles.timerPill}>
-          <View style={styles.timerDot} />
-          <Text style={styles.timerText}>Auto-close in {secondsRemaining}s</Text>
+        <View style={[styles.timerPill, isKioskPortrait && styles.timerPillKiosk]}>
+          <View style={[styles.timerDot, isKioskPortrait && styles.timerDotKiosk]} />
+          <Text style={[styles.timerText, isKioskPortrait && styles.timerTextKiosk]}>
+            Auto-close in {secondsRemaining}s
+          </Text>
         </View>
       </View>
 
       {/* 2. Main Kiosk Content */}
-      <View style={styles.mainContent}>
+      <View style={[styles.mainContent, isKioskPortrait && styles.mainContentKiosk]}>
         {/* Bold Dark-Slate Hero Banner */}
-        <View style={styles.heroBanner}>
+        <View style={[styles.heroBanner, isKioskPortrait && styles.heroBannerKiosk]}>
           <View style={styles.heroTopRow}>
-            <View style={styles.liveStatusPill}>
-              <View style={styles.liveStatusDot} />
-              <Text style={styles.liveStatusText}>
+            <View style={[styles.liveStatusPill, isKioskPortrait && styles.liveStatusPillKiosk]}>
+              <View style={[styles.liveStatusDot, isKioskPortrait && styles.liveStatusDotKiosk]} />
+              <Text style={[styles.liveStatusText, isKioskPortrait && styles.liveStatusTextKiosk]}>
                 {doorClosedGrace ? 'DOOR CLOSED — SCAN QR BEFORE LEAVING' : 'DOOR UNLOCKED'}
               </Text>
             </View>
 
             {Boolean(orderId) && (
-              <View style={styles.heroOrderPill}>
-                <Text style={styles.heroOrderText}>{orderId}</Text>
+              <View style={[styles.heroOrderPill, isKioskPortrait && styles.heroOrderPillKiosk]}>
+                <Text style={[styles.heroOrderText, isKioskPortrait && styles.heroOrderTextKiosk]}>
+                  {orderId}
+                </Text>
               </View>
             )}
           </View>
 
-          <View style={styles.heroBodyRow}>
-            <View style={styles.doorBadge}>
-              <Text style={styles.doorBadgeLabel}>BOX</Text>
-              <Text style={styles.doorNumber}>{assignedBox}</Text>
+          <View style={[styles.heroBodyRow, isKioskPortrait && styles.heroBodyRowKiosk]}>
+            <View style={[styles.doorBadge, isKioskPortrait && styles.doorBadgeKiosk]}>
+              <Text style={[styles.doorBadgeLabel, isKioskPortrait && styles.doorBadgeLabelKiosk]}>
+                BOX
+              </Text>
+              <Text style={[styles.doorNumber, isKioskPortrait && styles.doorNumberKiosk]}>
+                {assignedBox}
+              </Text>
             </View>
 
             <View style={styles.doorHeroText}>
-              <Text style={styles.title}>{heroTitle}</Text>
-              <Text style={styles.subtitle}>{subtitleText}</Text>
+              <Text style={[styles.title, isKioskPortrait && styles.titleKiosk]}>{heroTitle}</Text>
+              <Text style={[styles.subtitle, isKioskPortrait && styles.subtitleKiosk]}>
+                {subtitleText}
+              </Text>
             </View>
           </View>
         </View>
 
         {/* Side-by-Side 2-Step Tiles */}
-        <View style={styles.stepsGrid}>
-          <View style={styles.stepTile}>
-            <View style={styles.stepNum}>
-              <Text style={styles.stepNumText}>1</Text>
+        <View style={[styles.stepsGrid, isKioskPortrait && styles.stepsGridKiosk]}>
+          <View style={[styles.stepTile, isKioskPortrait && styles.stepTileKiosk]}>
+            <View style={[styles.stepNum, isKioskPortrait && styles.stepNumKiosk]}>
+              <Text style={[styles.stepNumText, isKioskPortrait && styles.stepNumTextKiosk]}>1</Text>
             </View>
             <View style={styles.stepTileTextWrap}>
-              <Text style={styles.stepTileTitle}>{stepOneTitle}</Text>
-              <Text style={styles.stepTileDesc}>{stepOneDesc}</Text>
+              <Text style={[styles.stepTileTitle, isKioskPortrait && styles.stepTileTitleKiosk]}>
+                {stepOneTitle}
+              </Text>
+              <Text style={[styles.stepTileDesc, isKioskPortrait && styles.stepTileDescKiosk]}>
+                {stepOneDesc}
+              </Text>
             </View>
           </View>
 
-          <View style={styles.stepTile}>
-            <View style={styles.stepNum}>
-              <Text style={styles.stepNumText}>2</Text>
+          <View style={[styles.stepTile, isKioskPortrait && styles.stepTileKiosk]}>
+            <View style={[styles.stepNum, isKioskPortrait && styles.stepNumKiosk]}>
+              <Text style={[styles.stepNumText, isKioskPortrait && styles.stepNumTextKiosk]}>2</Text>
             </View>
             <View style={styles.stepTileTextWrap}>
-              <Text style={styles.stepTileTitle}>Close Door</Text>
-              <Text style={styles.stepTileDesc}>Push until it clicks shut</Text>
+              <Text style={[styles.stepTileTitle, isKioskPortrait && styles.stepTileTitleKiosk]}>
+                Close Door
+              </Text>
+              <Text style={[styles.stepTileDesc, isKioskPortrait && styles.stepTileDescKiosk]}>
+                Push until it clicks shut
+              </Text>
             </View>
           </View>
         </View>
 
         {/* Ticket-Style QR Pass (Drop-off) or Pickup Confirmation */}
         {showQrOnPage && (
-          <View style={styles.qrTicket}>
-            <Text style={styles.qrTitle}>SCAN TO TRACK YOUR LAUNDRY</Text>
-
-            <View style={styles.qrWrapper}>
-              <QrCodeMatrix value={trackingUrl} size={152} />
+          <View style={[styles.qrTicket, isKioskPortrait && styles.qrTicketKiosk]}>
+            <View style={styles.qrHeaderGroup}>
+              <Text style={[styles.qrTitle, isKioskPortrait && styles.qrTitleKiosk]}>
+                SCAN TO TRACK YOUR LAUNDRY
+              </Text>
+              <Text style={[styles.qrSubtitle, isKioskPortrait && styles.qrSubtitleKiosk]}>
+                Point your phone camera at this QR code to view live wash status and payment.
+              </Text>
             </View>
 
-            <View style={styles.qrWarningBox}>
-              <Text style={styles.qrWarningText}>
+            <View style={[styles.qrWrapper, isKioskPortrait && styles.qrWrapperKiosk]}>
+              <QrCodeMatrix value={trackingUrl} size={qrSize} />
+            </View>
+
+            <View style={[styles.qrWarningBox, isKioskPortrait && styles.qrWarningBoxKiosk]}>
+              <Text style={[styles.qrWarningText, isKioskPortrait && styles.qrWarningTextKiosk]}>
                 This QR code may be used to claim your clothes, please do not share with unauthorized persons.
               </Text>
             </View>
@@ -223,9 +260,11 @@ export function DoorOpenScreen(props) {
         )}
 
         {!showQrOnPage && Boolean(orderId) && (
-          <View style={styles.pickupCard}>
-            <Text style={styles.pickupTitle}>PICKUP COMPLETE</Text>
-            <Text style={styles.pickupDesc}>
+          <View style={[styles.pickupCard, isKioskPortrait && styles.pickupCardKiosk]}>
+            <Text style={[styles.pickupTitle, isKioskPortrait && styles.pickupTitleKiosk]}>
+              PICKUP COMPLETE
+            </Text>
+            <Text style={[styles.pickupDesc, isKioskPortrait && styles.pickupDescKiosk]}>
               Thank you for using Grab &apos;n Go Laundry Locker.
             </Text>
           </View>
@@ -233,14 +272,20 @@ export function DoorOpenScreen(props) {
       </View>
 
       {/* 3. Primary Theme CTA Button */}
-      <View style={styles.footer}>
+      <View style={[styles.footer, isKioskPortrait && styles.footerKiosk]}>
         <TouchableOpacity
           activeOpacity={0.85}
           onPress={handleDoneClick}
           disabled={isFinishing}
-          style={[styles.doneBtn, isFinishing && styles.doneBtnDisabled]}
+          style={[
+            styles.doneBtn,
+            isKioskPortrait && styles.doneBtnKiosk,
+            isFinishing && styles.doneBtnDisabled,
+          ]}
         >
-          <Text style={styles.doneBtnText}>{doneButtonText}</Text>
+          <Text style={[styles.doneBtnText, isKioskPortrait && styles.doneBtnTextKiosk]}>
+            {doneButtonText}
+          </Text>
         </TouchableOpacity>
       </View>
     </View>
@@ -456,21 +501,29 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 10,
   },
+  qrHeaderGroup: {
+    alignItems: 'center',
+    gap: 4,
+  },
   qrTitle: {
     fontFamily: FONTS.family,
+    fontSize: 13,
+    fontWeight: '900',
+    color: COLORS.slate900,
+    letterSpacing: 0.7,
+    textAlign: 'center',
+  },
+  qrSubtitle: {
+    fontFamily: FONTS.family,
     fontSize: 12,
-    fontWeight: '800',
-    color: COLORS.slate700,
-    letterSpacing: 0.8,
+    fontWeight: '500',
+    color: COLORS.slate600,
+    textAlign: 'center',
+    lineHeight: 17,
   },
   qrWrapper: {
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: COLORS.white,
-    padding: 12,
-    borderRadius: 10,
-    borderWidth: 1,
-    borderColor: COLORS.slate200,
   },
   qrWarningBox: {
     width: '100%',
@@ -543,5 +596,166 @@ const styles = StyleSheet.create({
     fontSize: 16,
     fontWeight: '800',
     color: COLORS.white,
+  },
+
+  // Balanced Portrait Kiosk Tablet Scale (prominent scannable QR + readable text)
+  containerKiosk: {
+    paddingHorizontal: 30,
+    paddingTop: 22,
+    paddingBottom: 26,
+  },
+  topBarKiosk: {
+    paddingBottom: 12,
+    borderBottomWidth: 1,
+    borderBottomColor: COLORS.slate100,
+  },
+  brandLogoKiosk: {
+    width: 158,
+    height: 48,
+  },
+  timerPillKiosk: {
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    borderRadius: 8,
+    gap: 8,
+  },
+  timerDotKiosk: {
+    width: 9,
+    height: 9,
+    borderRadius: 5,
+  },
+  timerTextKiosk: {
+    fontSize: 15,
+  },
+  mainContentKiosk: {
+    justifyContent: 'flex-start',
+    gap: 18,
+    paddingVertical: 16,
+  },
+  heroBannerKiosk: {
+    borderRadius: 14,
+    padding: 22,
+    gap: 16,
+  },
+  liveStatusPillKiosk: {
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 6,
+    gap: 8,
+  },
+  liveStatusDotKiosk: {
+    width: 9,
+    height: 9,
+    borderRadius: 5,
+  },
+  liveStatusTextKiosk: {
+    fontSize: 13,
+    letterSpacing: 0.8,
+  },
+  heroOrderPillKiosk: {
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 6,
+  },
+  heroOrderTextKiosk: {
+    fontSize: 14,
+  },
+  heroBodyRowKiosk: {
+    gap: 20,
+  },
+  doorBadgeKiosk: {
+    width: 94,
+    height: 94,
+    borderRadius: 14,
+  },
+  doorBadgeLabelKiosk: {
+    fontSize: 13,
+  },
+  doorNumberKiosk: {
+    fontSize: 40,
+    lineHeight: 44,
+  },
+  titleKiosk: {
+    fontSize: 28,
+  },
+  subtitleKiosk: {
+    fontSize: 16,
+    lineHeight: 23,
+  },
+  stepsGridKiosk: {
+    gap: 14,
+  },
+  stepTileKiosk: {
+    borderRadius: 12,
+    paddingVertical: 16,
+    paddingHorizontal: 16,
+    gap: 14,
+  },
+  stepNumKiosk: {
+    width: 34,
+    height: 34,
+    borderRadius: 8,
+  },
+  stepNumTextKiosk: {
+    fontSize: 16,
+  },
+  stepTileTitleKiosk: {
+    fontSize: 17,
+  },
+  stepTileDescKiosk: {
+    fontSize: 14,
+    marginTop: 2,
+  },
+  qrTicketKiosk: {
+    flex: 1,
+    justifyContent: 'center',
+    borderRadius: 16,
+    paddingVertical: 22,
+    paddingHorizontal: 24,
+    gap: 18,
+  },
+  qrTitleKiosk: {
+    fontSize: 19,
+    letterSpacing: 0.9,
+  },
+  qrSubtitleKiosk: {
+    fontSize: 15,
+    lineHeight: 21,
+  },
+  qrWrapperKiosk: {
+    paddingVertical: 4,
+  },
+  qrWarningBoxKiosk: {
+    borderRadius: 10,
+    paddingVertical: 12,
+    paddingHorizontal: 18,
+  },
+  qrWarningTextKiosk: {
+    fontSize: 14.5,
+    lineHeight: 21,
+  },
+  pickupCardKiosk: {
+    flex: 1,
+    justifyContent: 'center',
+    borderRadius: 16,
+    paddingVertical: 28,
+    paddingHorizontal: 24,
+    gap: 8,
+  },
+  pickupTitleKiosk: {
+    fontSize: 18,
+  },
+  pickupDescKiosk: {
+    fontSize: 17,
+  },
+  footerKiosk: {
+    paddingTop: 8,
+  },
+  doneBtnKiosk: {
+    minHeight: 68,
+    borderRadius: 12,
+  },
+  doneBtnTextKiosk: {
+    fontSize: 20,
   },
 });
