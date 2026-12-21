@@ -1,8 +1,16 @@
 package com.lockerui;
 
 import java.io.File;
+import android.app.Activity;
+import android.app.ActivityManager;
+import android.app.admin.DevicePolicyManager;
+import android.content.ActivityNotFoundException;
+import android.content.ComponentName;
 import android.content.Context;
+import android.content.Intent;
 import android.content.SharedPreferences;
+import android.os.Build;
+import android.provider.Settings;
 import android.util.Log;
 import com.facebook.react.bridge.ReactApplicationContext;
 import com.facebook.react.bridge.ReactContextBaseJavaModule;
@@ -287,5 +295,221 @@ public class LockerModule extends ReactContextBaseJavaModule {
     public void getKioskPairingKey(Promise promise) {
         String key = BuildConfig.KIOSK_PAIRING_KEY != null ? BuildConfig.KIOSK_PAIRING_KEY : "";
         promise.resolve(key);
+    }
+
+    /**
+     * Reports current kiosk lock status (Device Owner / Lock Task Mode),
+     * saved screen brightness %, and current Airplane Mode state for Admin -> System tab.
+     */
+    @ReactMethod
+    public void getSystemControlStatus(Promise promise) {
+        try {
+            ReactApplicationContext ctx = getReactApplicationContext();
+            DevicePolicyManager dpm = (DevicePolicyManager) ctx.getSystemService(Context.DEVICE_POLICY_SERVICE);
+            ActivityManager am = (ActivityManager) ctx.getSystemService(Context.ACTIVITY_SERVICE);
+
+            boolean isDeviceOwner = dpm != null && dpm.isDeviceOwnerApp(ctx.getPackageName());
+            boolean isLockTaskActive = false;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && am != null) {
+                isLockTaskActive = am.getLockTaskModeState() != ActivityManager.LOCK_TASK_MODE_NONE;
+            }
+
+            SharedPreferences prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+            int savedBrightness = prefs.getInt(MainActivity.KEY_SCREEN_BRIGHTNESS, -1);
+            int displayBrightness = savedBrightness;
+            if (displayBrightness < 0) {
+                try {
+                    int sysBrightness = Settings.System.getInt(ctx.getContentResolver(), Settings.System.SCREEN_BRIGHTNESS, 180);
+                    displayBrightness = Math.max(5, Math.min(100, Math.round((sysBrightness / 255.0f) * 100.0f)));
+                } catch (Exception ignored) {
+                    displayBrightness = 80;
+                }
+            }
+
+            boolean airplaneModeOn = Settings.Global.getInt(
+                ctx.getContentResolver(),
+                Settings.Global.AIRPLANE_MODE_ON,
+                0
+            ) != 0;
+
+            WritableMap map = Arguments.createMap();
+            map.putBoolean("isDeviceOwner", isDeviceOwner);
+            map.putBoolean("isLockTaskActive", isLockTaskActive);
+            map.putInt("brightness", displayBrightness);
+            map.putBoolean("usingAutoBrightness", savedBrightness < 0);
+            map.putBoolean("airplaneModeOn", airplaneModeOn);
+            promise.resolve(map);
+        } catch (Exception e) {
+            Log.e(TAG, "getSystemControlStatus failed: " + e.getMessage());
+            promise.reject("SYSTEM_STATUS_ERROR", e.getMessage());
+        }
+    }
+
+    /**
+     * Reboots the Android tablet cleanly via DevicePolicyManager.reboot() when Device Owner,
+     * or restarts the Smart Locker kiosk app process cleanly otherwise.
+     */
+    @ReactMethod
+    public void restartKiosk(Promise promise) {
+        try {
+            ReactApplicationContext ctx = getReactApplicationContext();
+            DevicePolicyManager dpm = (DevicePolicyManager) ctx.getSystemService(Context.DEVICE_POLICY_SERVICE);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && dpm != null && dpm.isDeviceOwnerApp(ctx.getPackageName())) {
+                ComponentName admin = KioskDeviceAdminReceiver.getComponentName(ctx);
+                WritableMap result = Arguments.createMap();
+                result.putString("mode", "device_reboot");
+                promise.resolve(result);
+                dpm.reboot(admin);
+                return;
+            }
+
+            // Standard mode fallback: restart the kiosk app cleanly
+            Activity activity = getCurrentActivity();
+            Intent launchIntent = ctx.getPackageManager().getLaunchIntentForPackage(ctx.getPackageName());
+            if (launchIntent == null) {
+                promise.reject("RESTART_ERROR", "Unable to resolve kiosk launch intent.");
+                return;
+            }
+            Intent restartIntent = Intent.makeRestartActivityTask(launchIntent.getComponent());
+            restartIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
+
+            WritableMap result = Arguments.createMap();
+            result.putString("mode", "app_restart");
+            promise.resolve(result);
+
+            ctx.startActivity(restartIntent);
+            if (activity != null) {
+                activity.runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        activity.finishAffinity();
+                        android.os.Process.killProcess(android.os.Process.myPid());
+                    }
+                });
+            }
+        } catch (Exception e) {
+            Log.e(TAG, "restartKiosk failed: " + e.getMessage());
+            promise.reject("RESTART_ERROR", e.getMessage());
+        }
+    }
+
+    /**
+     * Unlocks Kiosk Lock Task Mode and opens the Android tablet Home launcher screen.
+     * Re-opening the Smart Locker app automatically re-locks kiosk mode.
+     */
+    @ReactMethod
+    public void exitToTabletHome(Promise promise) {
+        Activity activity = getCurrentActivity();
+        if (activity == null) {
+            promise.reject("NO_ACTIVITY", "Kiosk activity is not active.");
+            return;
+        }
+        activity.runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    if (activity instanceof MainActivity) {
+                        ((MainActivity) activity).suspendKioskLockForAdmin();
+                    }
+                    Intent homeIntent = new Intent(Intent.ACTION_MAIN);
+                    homeIntent.addCategory(Intent.CATEGORY_HOME);
+                    homeIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    activity.startActivity(homeIntent);
+                    promise.resolve(true);
+                } catch (Exception e) {
+                    Log.e(TAG, "exitToTabletHome failed: " + e.getMessage());
+                    promise.reject("EXIT_HOME_ERROR", e.getMessage());
+                }
+            }
+        });
+    }
+
+    /**
+     * Suspends kiosk lock temporarily and redirects to Android Wi-Fi Settings.
+     */
+    @ReactMethod
+    public void openWifiSettings(Promise promise) {
+        launchAndroidSettings(Settings.ACTION_WIFI_SETTINGS, Settings.ACTION_SETTINGS, promise);
+    }
+
+    /**
+     * Suspends kiosk lock temporarily and redirects to Android Flight / Airplane Mode Settings.
+     */
+    @ReactMethod
+    public void openFlightModeSettings(Promise promise) {
+        launchAndroidSettings(Settings.ACTION_AIRPLANE_MODE_SETTINGS, Settings.ACTION_WIRELESS_SETTINGS, promise);
+    }
+
+    /**
+     * Suspends kiosk lock temporarily and redirects to Android Display / Brightness Settings.
+     */
+    @ReactMethod
+    public void openDisplaySettings(Promise promise) {
+        launchAndroidSettings(Settings.ACTION_DISPLAY_SETTINGS, Settings.ACTION_SETTINGS, promise);
+    }
+
+    /**
+     * Adjusts the kiosk window brightness immediately (5..100, or -1 for system default)
+     * and persists it in SharedPreferences so it stays set across app restarts.
+     */
+    @ReactMethod
+    public void setScreenBrightness(int percent, Promise promise) {
+        Activity activity = getCurrentActivity();
+        if (activity == null) {
+            promise.reject("NO_ACTIVITY", "Kiosk activity is not active.");
+            return;
+        }
+        final int cleanPercent = percent < 0 ? -1 : Math.max(5, Math.min(100, percent));
+        activity.runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    SharedPreferences prefs = getReactApplicationContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+                    prefs.edit().putInt(MainActivity.KEY_SCREEN_BRIGHTNESS, cleanPercent).apply();
+                    if (activity instanceof MainActivity) {
+                        ((MainActivity) activity).applyWindowBrightnessPercent(cleanPercent);
+                    }
+                    promise.resolve(cleanPercent);
+                } catch (Exception e) {
+                    Log.e(TAG, "setScreenBrightness failed: " + e.getMessage());
+                    promise.reject("BRIGHTNESS_ERROR", e.getMessage());
+                }
+            }
+        });
+    }
+
+    private void launchAndroidSettings(final String primaryAction, final String fallbackAction, final Promise promise) {
+        Activity activity = getCurrentActivity();
+        if (activity == null) {
+            promise.reject("NO_ACTIVITY", "Kiosk activity is not active.");
+            return;
+        }
+        activity.runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    if (activity instanceof MainActivity) {
+                        ((MainActivity) activity).suspendKioskLockForAdmin();
+                    }
+                    Intent intent = new Intent(primaryAction);
+                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    try {
+                        activity.startActivity(intent);
+                    } catch (ActivityNotFoundException notFound) {
+                        if (fallbackAction != null) {
+                            Intent fallback = new Intent(fallbackAction);
+                            fallback.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                            activity.startActivity(fallback);
+                        } else {
+                            throw notFound;
+                        }
+                    }
+                    promise.resolve(true);
+                } catch (Exception e) {
+                    Log.e(TAG, "launchAndroidSettings failed for " + primaryAction + ": " + e.getMessage());
+                    promise.reject("SETTINGS_LAUNCH_ERROR", e.getMessage());
+                }
+            }
+        });
     }
 }

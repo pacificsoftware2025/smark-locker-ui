@@ -197,3 +197,81 @@ export async function getNativeKioskPairingKey() {
   cachedNativePairingKey = '';
   return '';
 }
+
+/**
+ * Reads live Android kiosk system control status (Device Owner lock state, brightness, flight mode).
+ * Think of this like calling a GET /api/system/status route, except against our Android Java bridge.
+ */
+export async function getSystemControlStatus() {
+  if (LockerModule && typeof LockerModule.getSystemControlStatus === 'function') {
+    return await LockerModule.getSystemControlStatus();
+  }
+  return {
+    isNativeAndroid: false,
+    isDeviceOwner: false,
+    isLockTaskActive: false,
+    brightness: 80,
+    usingAutoBrightness: true,
+    airplaneModeOn: false,
+  };
+}
+
+/**
+ * Reboots the tablet (when Device Owner) or restarts the Smart Locker kiosk app cleanly.
+ */
+export async function restartKioskDevice() {
+  if (LockerModule && typeof LockerModule.restartKiosk === 'function') {
+    return await LockerModule.restartKiosk();
+  }
+  throw new Error('Restart is only available on the Android kiosk tablet.');
+}
+
+/**
+ * Unlocks Kiosk Lock Task Mode and exits to the Android tablet Home screen.
+ */
+export async function exitKioskToTabletHome() {
+  if (LockerModule && typeof LockerModule.exitToTabletHome === 'function') {
+    return await LockerModule.exitToTabletHome();
+  }
+  throw new Error('Exit to tablet Home is only available on the Android kiosk tablet.');
+}
+
+/**
+ * Redirects to Android Wi-Fi Settings (temporarily lifting kiosk lock while in Settings).
+ */
+export async function openTabletWifiSettings() {
+  if (LockerModule && typeof LockerModule.openWifiSettings === 'function') {
+    return await LockerModule.openWifiSettings();
+  }
+  throw new Error('WiFi Settings is only available on the Android kiosk tablet.');
+}
+
+/**
+ * Redirects to Android Flight / Airplane Mode Settings.
+ */
+export async function openTabletFlightModeSettings() {
+  if (LockerModule && typeof LockerModule.openFlightModeSettings === 'function') {
+    return await LockerModule.openFlightModeSettings();
+  }
+  throw new Error('Flight Mode Settings is only available on the Android kiosk tablet.');
+}
+
+/**
+ * Redirects to Android Display / Brightness Settings.
+ */
+export async function openTabletDisplaySettings() {
+  if (LockerModule && typeof LockerModule.openDisplaySettings === 'function') {
+    return await LockerModule.openDisplaySettings();
+  }
+  throw new Error('Display Settings is only available on the Android kiosk tablet.');
+}
+
+/**
+ * Sets kiosk screen brightness (5..100, or -1 for system Auto) and persists across reboots.
+ */
+export async function setTabletScreenBrightness(percent) {
+  if (LockerModule && typeof LockerModule.setScreenBrightness === 'function') {
+    return await LockerModule.setScreenBrightness(percent);
+  }
+  throw new Error('Brightness control is only available on the Android kiosk tablet.');
+}

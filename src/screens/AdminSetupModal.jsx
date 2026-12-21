@@ -13,7 +13,18 @@ import {
   useWindowDimensions,
 } from 'react-native';
 import { COLORS } from '../theme/colors';
-import { openLockerDoor, getSimulatedFaultDoor, setSimulatedFaultDoor } from '../native/LockerBridge';
+import {
+  openLockerDoor,
+  getSimulatedFaultDoor,
+  setSimulatedFaultDoor,
+  getSystemControlStatus,
+  restartKioskDevice,
+  exitKioskToTabletHome,
+  openTabletWifiSettings,
+  openTabletFlightModeSettings,
+  openTabletDisplaySettings,
+  setTabletScreenBrightness,
+} from '../native/LockerBridge';
 import { saveMachineConfig, resetMachineConfigToUnbound, generatePermanentLockerId, getTerminalHardwareId } from '../services/storage';
 import { syncStationConfig, pollPairingStatus, verifyMasterSetupPin } from '../services/api';
 import { LoggerService } from '../services/logger';
@@ -59,8 +70,20 @@ export function AdminSetupModal(props) {
   const [authError, setAuthError] = useState('');
   const [isVerifyingPin, setIsVerifyingPin] = useState(false);
 
-  // Active Navigation Tab: 'identity' | 'capacity' | 'relays' | 'logs'
+  // Active Navigation Tab: 'identity' | 'capacity' | 'relays' | 'logs' | 'system'
   const [activeTab, setActiveTab] = useState('identity');
+
+  // System Controls tab state (Android kiosk lock, brightness, flight mode, Wi-Fi, restart/exit)
+  const [systemStatus, setSystemStatus] = useState({
+    isDeviceOwner: false,
+    isLockTaskActive: false,
+    brightness: 80,
+    usingAutoBrightness: true,
+    airplaneModeOn: false,
+  });
+  const [systemBusyAction, setSystemBusyAction] = useState('');
+  const [systemActionFeedback, setSystemActionFeedback] = useState('');
+  const [systemActionIsError, setSystemActionIsError] = useState(false);
 
   // Configuration form fields
   const isCurrentlyUnprovisioned = !currentConfig.stationId || currentConfig.stationId === 'SETUP REQUIRED';
@@ -582,6 +605,149 @@ export function AdminSetupModal(props) {
     setTestStatusMessage('Sequential test stopped.');
   }
 
+  // Refresh live Android system status whenever the technician opens the System Controls tab.
+  // Like calling GET /api/system/status in Express, except read from our Java LockerModule bridge.
+  useEffect(function () {
+    if (!visible || viewState !== 'SETUP' || activeTab !== 'system') {
+      return undefined;
+    }
+    let mounted = true;
+    setSystemActionFeedback('');
+    setSystemActionIsError(false);
+
+    getSystemControlStatus()
+      .then(function (status) {
+        if (mounted && status) {
+          setSystemStatus({
+            isDeviceOwner: Boolean(status.isDeviceOwner),
+            isLockTaskActive: Boolean(status.isLockTaskActive),
+            brightness: typeof status.brightness === 'number' ? status.brightness : 80,
+            usingAutoBrightness: Boolean(status.usingAutoBrightness),
+            airplaneModeOn: Boolean(status.airplaneModeOn),
+          });
+        }
+      })
+      .catch(function (err) {
+        if (mounted) {
+          setSystemActionIsError(true);
+          setSystemActionFeedback((err && err.message) || 'Could not read tablet system status.');
+        }
+      });
+
+    return function () {
+      mounted = false;
+    };
+  }, [visible, viewState, activeTab]);
+
+  async function runSystemAction(actionKey, runner, successMessage) {
+    if (systemBusyAction !== '') {
+      return;
+    }
+    resetAdminIdleTimer();
+    setSystemBusyAction(actionKey);
+    setSystemActionFeedback('');
+    setSystemActionIsError(false);
+    try {
+      const result = await runner();
+      if (successMessage) {
+        setSystemActionFeedback(successMessage);
+      }
+      return result;
+    } catch (err) {
+      const errMsg = (err && err.message) || 'System action could not be completed.';
+      setSystemActionIsError(true);
+      setSystemActionFeedback(errMsg);
+      LoggerService.addLog('ERROR', 'SYSTEM', `System control '${actionKey}' failed: ${errMsg}`);
+      return null;
+    } finally {
+      setSystemBusyAction('');
+    }
+  }
+
+  function handleSystemRestartPress() {
+    resetAdminIdleTimer();
+    const restartPrompt = systemStatus.isDeviceOwner
+      ? 'This will reboot the locker tablet immediately. Continue?'
+      : 'This will restart the Smart Locker kiosk app immediately. Continue?';
+
+    Alert.alert('Restart Kiosk', restartPrompt, [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: 'Restart',
+        style: 'destructive',
+        onPress: function () {
+          LoggerService.addLog('WARN', 'SYSTEM', 'Technician triggered kiosk restart.');
+          runSystemAction('restart', restartKioskDevice, 'Restarting kiosk...');
+        },
+      },
+    ]);
+  }
+
+  function handleSystemExitPress() {
+    resetAdminIdleTimer();
+    Alert.alert(
+      'Exit to Tablet Home',
+      'This will unlock kiosk mode and return to the Android tablet Home screen. Re-opening Smart Locker will automatically re-lock kiosk mode.',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Exit to Home',
+          onPress: function () {
+            LoggerService.addLog('WARN', 'SYSTEM', 'Technician exited kiosk to Android tablet Home screen.');
+            runSystemAction('exit', exitKioskToTabletHome, 'Switched to tablet Home screen.');
+          },
+        },
+      ]
+    );
+  }
+
+  function handleOpenWifiPress() {
+    LoggerService.addLog('INFO', 'SYSTEM', 'Technician opened Android WiFi Settings.');
+    runSystemAction('wifi', openTabletWifiSettings, 'Opened Android WiFi Settings.');
+  }
+
+  function handleOpenFlightModePress() {
+    LoggerService.addLog('INFO', 'SYSTEM', 'Technician opened Android Flight Mode Settings.');
+    runSystemAction('flight', openTabletFlightModeSettings, 'Opened Android Flight Mode Settings.');
+  }
+
+  function handleOpenDisplaySettingsPress() {
+    LoggerService.addLog('INFO', 'SYSTEM', 'Technician opened Android Display Settings.');
+    runSystemAction('display', openTabletDisplaySettings, 'Opened Android Display Settings.');
+  }
+
+  async function handleSetBrightness(targetPercent) {
+    const label = targetPercent < 0 ? 'Auto (System Default)' : `${targetPercent}%`;
+    const saved = await runSystemAction(
+      'brightness',
+      function () {
+        return setTabletScreenBrightness(targetPercent);
+      },
+      `Screen brightness set to ${label}.`
+    );
+    if (saved !== null && saved !== undefined) {
+      setSystemStatus(function (prev) {
+        return {
+          ...prev,
+          brightness: saved < 0 ? prev.brightness : saved,
+          usingAutoBrightness: saved < 0,
+        };
+      });
+    }
+  }
+
+  function handleStepBrightness(delta) {
+    const base = typeof systemStatus.brightness === 'number' ? systemStatus.brightness : 80;
+    let next = base + delta;
+    if (next < 10) {
+      next = 10;
+    }
+    if (next > 100) {
+      next = 100;
+    }
+    handleSetBrightness(next);
+  }
+
   // Filtered Logs
   const filteredLogs = systemLogs.filter((entry) => {
     if (logFilter === 'ALL') return true;
@@ -819,6 +985,23 @@ export function AdminSetupModal(props) {
                         )}
                       </View>
                     </TouchableOpacity>
+
+                    <TouchableOpacity
+                      style={[
+                        styles.mobileNavItem,
+                        activeTab === 'system' && styles.mobileNavItemActive,
+                      ]}
+                      onPress={() => setActiveTab('system')}
+                    >
+                      <Text
+                        style={[
+                          styles.mobileNavItemText,
+                          activeTab === 'system' && styles.mobileNavItemTextActive,
+                        ]}
+                      >
+                        System Settings
+                      </Text>
+                    </TouchableOpacity>
                   </ScrollView>
                 </View>
               ) : (
@@ -898,6 +1081,23 @@ export function AdminSetupModal(props) {
                         )}
                       </View>
                     </TouchableOpacity>
+
+                    <TouchableOpacity
+                      style={[
+                        styles.navItem,
+                        activeTab === 'system' && styles.navItemActive,
+                      ]}
+                      onPress={() => setActiveTab('system')}
+                    >
+                      <Text
+                        style={[
+                          styles.navItemText,
+                          activeTab === 'system' && styles.navItemTextActive,
+                        ]}
+                      >
+                        System Settings
+                      </Text>
+                    </TouchableOpacity>
                   </View>
 
                   <View style={styles.sessionCard}>
@@ -923,6 +1123,7 @@ export function AdminSetupModal(props) {
                     {activeTab === 'capacity' && 'Capacity & Compartment Door Sizes'}
                     {activeTab === 'relays' && 'Relay Actuation Diagnostics'}
                     {activeTab === 'logs' && 'System Telemetry & Error Logs'}
+                    {activeTab === 'system' && 'Tablet System Settings'}
                   </Text>
                 </View>
 
@@ -1472,6 +1673,253 @@ export function AdminSetupModal(props) {
                   </View>
                 )}
 
+                {/* ----------------------------------------------------- */}
+                {/* TAB 5: TABLET SYSTEM SETTINGS (KIOSK CONTROLS)        */}
+                {/* ----------------------------------------------------- */}
+                {activeTab === 'system' && (
+                  <View style={styles.settingsGroup}>
+                    {/* Kiosk Lock Mode Status Banner */}
+                    <View
+                      style={[
+                        styles.sysStatusBanner,
+                        systemStatus.isDeviceOwner && systemStatus.isLockTaskActive
+                          ? styles.sysStatusBannerLocked
+                          : styles.sysStatusBannerStandard,
+                      ]}
+                    >
+                      <View style={styles.sysStatusHeaderRow}>
+                        <Text style={styles.sysStatusTitle}>
+                          {systemStatus.isDeviceOwner && systemStatus.isLockTaskActive
+                            ? 'Kiosk Lock: Strict Mode Active (Device Owner)'
+                            : 'Kiosk Lock: Immersive Full-Screen Mode'}
+                        </Text>
+                      </View>
+                      <Text style={styles.sysStatusSub}>
+                        {systemStatus.isDeviceOwner && systemStatus.isLockTaskActive
+                          ? 'Notification shade, Home, Back, and Task Manager are locked out until a technician exits from this panel.'
+                          : 'System bars are hidden and Back is blocked. To completely disable swipe-down notifications and Home/Recents hardware lock, run the 1-time ADB Device Owner command over USB.'}
+                      </Text>
+                    </View>
+
+                    {systemActionFeedback !== '' && (
+                      <View
+                        style={[
+                          styles.sysFeedbackBox,
+                          systemActionIsError ? styles.sysFeedbackError : styles.sysFeedbackOk,
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.sysFeedbackText,
+                            systemActionIsError ? styles.sysFeedbackTextError : styles.sysFeedbackTextOk,
+                          ]}
+                        >
+                          {systemActionFeedback}
+                        </Text>
+                      </View>
+                    )}
+
+                    {/* Top 3 Quick Action Controls: Restart, Exit, Flight Mode */}
+                    <View style={styles.sysQuickGrid}>
+                      <TouchableOpacity
+                        style={[
+                          styles.sysQuickCard,
+                          systemBusyAction !== '' && styles.sysBtnDisabled,
+                        ]}
+                        onPress={handleSystemRestartPress}
+                        disabled={systemBusyAction !== ''}
+                        activeOpacity={0.8}
+                      >
+                        <View style={[styles.sysQuickBadge, styles.sysQuickBadgeWarn]}>
+                          <Text style={[styles.sysQuickBadgeText, styles.sysQuickBadgeTextWarn]}>
+                            RST
+                          </Text>
+                        </View>
+                        <Text style={styles.sysQuickTitle}>Restart</Text>
+                        <Text style={styles.sysQuickSub}>
+                          {systemStatus.isDeviceOwner ? 'Reboot tablet' : 'Restart kiosk app'}
+                        </Text>
+                      </TouchableOpacity>
+
+                      <TouchableOpacity
+                        style={[
+                          styles.sysQuickCard,
+                          systemBusyAction !== '' && styles.sysBtnDisabled,
+                        ]}
+                        onPress={handleSystemExitPress}
+                        disabled={systemBusyAction !== ''}
+                        activeOpacity={0.8}
+                      >
+                        <View style={[styles.sysQuickBadge, styles.sysQuickBadgeExit]}>
+                          <Text style={[styles.sysQuickBadgeText, styles.sysQuickBadgeTextExit]}>
+                            HOME
+                          </Text>
+                        </View>
+                        <Text style={styles.sysQuickTitle}>Exit</Text>
+                        <Text style={styles.sysQuickSub}>Tablet home screen</Text>
+                      </TouchableOpacity>
+
+                      <TouchableOpacity
+                        style={[
+                          styles.sysQuickCard,
+                          systemStatus.airplaneModeOn && styles.sysQuickCardActive,
+                          systemBusyAction !== '' && styles.sysBtnDisabled,
+                        ]}
+                        onPress={handleOpenFlightModePress}
+                        disabled={systemBusyAction !== ''}
+                        activeOpacity={0.8}
+                      >
+                        <View style={styles.sysQuickBadge}>
+                          <Text style={styles.sysQuickBadgeText}>
+                            {systemStatus.airplaneModeOn ? 'ON' : 'OFF'}
+                          </Text>
+                        </View>
+                        <Text style={styles.sysQuickTitle}>Flight Mode</Text>
+                        <Text style={styles.sysQuickSub}>Open radio settings</Text>
+                      </TouchableOpacity>
+                    </View>
+
+                    {/* WiFi Settings Redirect */}
+                    <View style={styles.sysSectionCard}>
+                      <View style={styles.sysSectionHead}>
+                        <View>
+                          <Text style={styles.sysSectionTitle}>Network &amp; Connectivity</Text>
+                          <Text style={styles.sysSectionSub}>
+                            Temporarily unlocks kiosk mode to connect or change Wi-Fi networks.
+                          </Text>
+                        </View>
+                      </View>
+                      <TouchableOpacity
+                        style={[
+                          styles.sysPrimaryActionBtn,
+                          systemBusyAction !== '' && styles.sysBtnDisabled,
+                        ]}
+                        onPress={handleOpenWifiPress}
+                        disabled={systemBusyAction !== ''}
+                        activeOpacity={0.85}
+                      >
+                        <Text style={styles.sysPrimaryActionBtnText}>Open WiFi Settings</Text>
+                      </TouchableOpacity>
+                    </View>
+
+                    {/* Brightness Control Card */}
+                    <View style={styles.sysSectionCard}>
+                      <View style={styles.sysSectionHead}>
+                        <View>
+                          <Text style={styles.sysSectionTitle}>Screen Brightness</Text>
+                          <Text style={styles.sysSectionSub}>
+                            Adjusts kiosk screen brightness immediately and saves across restarts.
+                          </Text>
+                        </View>
+                        <View style={styles.sysBrightnessReadout}>
+                          <Text style={styles.sysBrightnessReadoutText}>
+                            {systemStatus.usingAutoBrightness
+                              ? 'AUTO'
+                              : `${systemStatus.brightness}%`}
+                          </Text>
+                        </View>
+                      </View>
+
+                      <View style={styles.sysBrightnessStepRow}>
+                        <TouchableOpacity
+                          style={[
+                            styles.sysStepBtn,
+                            systemBusyAction !== '' && styles.sysBtnDisabled,
+                          ]}
+                          onPress={() => handleStepBrightness(-10)}
+                          disabled={systemBusyAction !== ''}
+                          activeOpacity={0.8}
+                        >
+                          <Text style={styles.sysStepBtnText}>- 10%</Text>
+                        </TouchableOpacity>
+
+                        <View style={styles.sysBrightnessTrack}>
+                          <View
+                            style={[
+                              styles.sysBrightnessFill,
+                              {
+                                width: `${Math.max(5, Math.min(100, Number(systemStatus.brightness) || 80))}%`,
+                              },
+                            ]}
+                          />
+                        </View>
+
+                        <TouchableOpacity
+                          style={[
+                            styles.sysStepBtn,
+                            systemBusyAction !== '' && styles.sysBtnDisabled,
+                          ]}
+                          onPress={() => handleStepBrightness(10)}
+                          disabled={systemBusyAction !== ''}
+                          activeOpacity={0.8}
+                        >
+                          <Text style={styles.sysStepBtnText}>+ 10%</Text>
+                        </TouchableOpacity>
+                      </View>
+
+                      <View style={styles.sysPresetRow}>
+                        {[20, 40, 60, 80, 100].map(function (pct) {
+                          const isSelected = !systemStatus.usingAutoBrightness && systemStatus.brightness === pct;
+                          return (
+                            <TouchableOpacity
+                              key={pct}
+                              style={[
+                                styles.sysPresetBtn,
+                                isSelected && styles.sysPresetBtnActive,
+                              ]}
+                              onPress={() => handleSetBrightness(pct)}
+                              disabled={systemBusyAction !== ''}
+                              activeOpacity={0.8}
+                            >
+                              <Text
+                                style={[
+                                  styles.sysPresetBtnText,
+                                  isSelected && styles.sysPresetBtnTextActive,
+                                ]}
+                              >
+                                {pct}%
+                              </Text>
+                            </TouchableOpacity>
+                          );
+                        })}
+
+                        <TouchableOpacity
+                          style={[
+                            styles.sysPresetBtn,
+                            systemStatus.usingAutoBrightness && styles.sysPresetBtnActive,
+                          ]}
+                          onPress={() => handleSetBrightness(-1)}
+                          disabled={systemBusyAction !== ''}
+                          activeOpacity={0.8}
+                        >
+                          <Text
+                            style={[
+                              styles.sysPresetBtnText,
+                              systemStatus.usingAutoBrightness && styles.sysPresetBtnTextActive,
+                            ]}
+                          >
+                            Auto
+                          </Text>
+                        </TouchableOpacity>
+                      </View>
+
+                      <TouchableOpacity
+                        style={[
+                          styles.sysSecondaryActionBtn,
+                          systemBusyAction !== '' && styles.sysBtnDisabled,
+                        ]}
+                        onPress={handleOpenDisplaySettingsPress}
+                        disabled={systemBusyAction !== ''}
+                        activeOpacity={0.85}
+                      >
+                        <Text style={styles.sysSecondaryActionBtnText}>
+                          Open Android Display Settings
+                        </Text>
+                      </TouchableOpacity>
+                    </View>
+                  </View>
+                )}
+
               </ScrollView>
             </View>
           )}
@@ -1479,7 +1927,7 @@ export function AdminSetupModal(props) {
           {/* ========================================================= */}
           {/* BOTTOM BAR: PRIMARY ACTION BUTTON                         */}
           {/* ========================================================= */}
-          {viewState === 'SETUP' && (
+          {viewState === 'SETUP' && activeTab !== 'system' && (
             <View style={[styles.bottomBar, isMobile && styles.bottomBarMobile]}>
               <TouchableOpacity
                 style={[
@@ -2716,5 +3164,256 @@ const styles = StyleSheet.create({
     fontWeight: '800',
     color: COLORS.white,
     letterSpacing: 0.3,
+  },
+  // System Controls Tab Styles
+  sysStatusBanner: {
+    padding: 12,
+    borderRadius: 6,
+    borderWidth: 1,
+    gap: 4,
+  },
+  sysStatusBannerLocked: {
+    backgroundColor: COLORS.emeraldSubtle,
+    borderColor: COLORS.emeraldBorder,
+  },
+  sysStatusBannerStandard: {
+    backgroundColor: '#f8fafc',
+    borderColor: COLORS.slate200,
+  },
+  sysStatusHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  sysStatusTitle: {
+    fontFamily: FONT_FAMILY,
+    fontSize: 13,
+    fontWeight: '800',
+    color: COLORS.slate900,
+  },
+  sysStatusSub: {
+    fontFamily: FONT_FAMILY,
+    fontSize: 11,
+    fontWeight: '500',
+    color: COLORS.slate600,
+    lineHeight: 16,
+  },
+  sysFeedbackBox: {
+    paddingVertical: 9,
+    paddingHorizontal: 12,
+    borderRadius: 6,
+    borderWidth: 1,
+  },
+  sysFeedbackOk: {
+    backgroundColor: COLORS.emeraldSubtle,
+    borderColor: COLORS.emeraldBorder,
+  },
+  sysFeedbackError: {
+    backgroundColor: '#fef2f2',
+    borderColor: '#fecaca',
+  },
+  sysFeedbackText: {
+    fontFamily: FONT_FAMILY,
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  sysFeedbackTextOk: {
+    color: COLORS.emeraldDark,
+  },
+  sysFeedbackTextError: {
+    color: '#dc2626',
+  },
+  sysQuickGrid: {
+    flexDirection: 'row',
+    gap: 10,
+  },
+  sysQuickCard: {
+    flex: 1,
+    paddingVertical: 14,
+    paddingHorizontal: 10,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: COLORS.slate200,
+    backgroundColor: COLORS.white,
+    alignItems: 'center',
+    gap: 6,
+  },
+  sysQuickCardActive: {
+    borderColor: COLORS.orange,
+    backgroundColor: COLORS.orangeSubtle,
+  },
+  sysQuickBadge: {
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 999,
+    backgroundColor: COLORS.slate100,
+    borderWidth: 1,
+    borderColor: COLORS.slate200,
+  },
+  sysQuickBadgeWarn: {
+    backgroundColor: '#fff7ed',
+    borderColor: '#fed7aa',
+  },
+  sysQuickBadgeExit: {
+    backgroundColor: '#eff6ff',
+    borderColor: '#bfdbfe',
+  },
+  sysQuickBadgeText: {
+    fontFamily: MONO_FONT,
+    fontSize: 11,
+    fontWeight: '800',
+    color: COLORS.slate700,
+  },
+  sysQuickBadgeTextWarn: {
+    color: COLORS.orange,
+  },
+  sysQuickBadgeTextExit: {
+    color: '#1d4ed8',
+  },
+  sysQuickTitle: {
+    fontFamily: FONT_FAMILY,
+    fontSize: 13,
+    fontWeight: '800',
+    color: COLORS.slate900,
+    textAlign: 'center',
+  },
+  sysQuickSub: {
+    fontFamily: FONT_FAMILY,
+    fontSize: 11,
+    fontWeight: '500',
+    color: COLORS.slate500,
+    textAlign: 'center',
+  },
+  sysSectionCard: {
+    padding: 14,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: COLORS.slate200,
+    backgroundColor: COLORS.white,
+    gap: 12,
+  },
+  sysSectionHead: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+  },
+  sysSectionTitle: {
+    fontFamily: FONT_FAMILY,
+    fontSize: 13,
+    fontWeight: '800',
+    color: COLORS.slate900,
+  },
+  sysSectionSub: {
+    fontFamily: FONT_FAMILY,
+    fontSize: 11,
+    fontWeight: '500',
+    color: COLORS.slate500,
+    marginTop: 2,
+  },
+  sysPrimaryActionBtn: {
+    height: 46,
+    borderRadius: 6,
+    backgroundColor: COLORS.orange,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  sysPrimaryActionBtnText: {
+    fontFamily: FONT_FAMILY,
+    fontSize: 13,
+    fontWeight: '800',
+    color: COLORS.white,
+  },
+  sysSecondaryActionBtn: {
+    height: 42,
+    borderRadius: 6,
+    borderWidth: 1,
+    borderColor: COLORS.slate200,
+    backgroundColor: '#f8fafc',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  sysSecondaryActionBtnText: {
+    fontFamily: FONT_FAMILY,
+    fontSize: 12,
+    fontWeight: '700',
+    color: COLORS.slate700,
+  },
+  sysBrightnessReadout: {
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 6,
+    backgroundColor: COLORS.slate900,
+  },
+  sysBrightnessReadoutText: {
+    fontFamily: MONO_FONT,
+    fontSize: 12,
+    fontWeight: '800',
+    color: COLORS.white,
+  },
+  sysBrightnessStepRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  sysStepBtn: {
+    paddingHorizontal: 12,
+    height: 38,
+    borderRadius: 6,
+    borderWidth: 1,
+    borderColor: COLORS.slate200,
+    backgroundColor: '#f8fafc',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  sysStepBtnText: {
+    fontFamily: FONT_FAMILY,
+    fontSize: 12,
+    fontWeight: '800',
+    color: COLORS.slate800,
+  },
+  sysBrightnessTrack: {
+    flex: 1,
+    height: 10,
+    borderRadius: 999,
+    backgroundColor: COLORS.slate100,
+    overflow: 'hidden',
+  },
+  sysBrightnessFill: {
+    height: '100%',
+    borderRadius: 999,
+    backgroundColor: COLORS.orange,
+  },
+  sysPresetRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  sysPresetBtn: {
+    flexGrow: 1,
+    minWidth: 54,
+    height: 36,
+    borderRadius: 6,
+    borderWidth: 1,
+    borderColor: COLORS.slate200,
+    backgroundColor: COLORS.white,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  sysPresetBtnActive: {
+    borderColor: COLORS.orange,
+    backgroundColor: COLORS.orange,
+  },
+  sysPresetBtnText: {
+    fontFamily: FONT_FAMILY,
+    fontSize: 12,
+    fontWeight: '700',
+    color: COLORS.slate700,
+  },
+  sysPresetBtnTextActive: {
+    color: COLORS.white,
+  },
+  sysBtnDisabled: {
+    opacity: 0.55,
   },
 });
