@@ -4,12 +4,12 @@ import {
   Text, 
   TouchableOpacity, 
   TextInput, 
-  Modal, 
   ScrollView, 
   StyleSheet,
   ActivityIndicator,
   Alert,
   Platform,
+  useWindowDimensions,
 } from 'react-native';
 import { COLORS } from '../theme';
 import { LOAD_SIZES } from '../constants/laundry';
@@ -43,6 +43,10 @@ export function ServicePreferenceModal(props) {
   const assignedBox = props.assignedBox || '';
   const sizeAvailability = props.sizeAvailability || { small: 0, medium: 0, large: 0 };
   const initialPreferences = props.initialPreferences || {};
+
+  // Detect tall portrait kiosk tablets (same responsive threshold as HomeScreen/FaceScan)
+  const { width: screenWidth, height: screenHeight } = useWindowDimensions();
+  const isKioskPortrait = screenWidth >= 540 && screenHeight >= 800;
 
   // Helper to verify if compartments exist for a size
   function isSizeAvailable(sizeName) {
@@ -281,73 +285,101 @@ export function ServicePreferenceModal(props) {
     onSaveAndUnlock(orderPreferences);
   }
 
-  return (
-    <Modal
-      visible={visible}
-      animationType="slide"
-      transparent={true}
-      onRequestClose={onClose}
-    >
-      <View
-        style={styles.modalOverlay}
-        onTouchStart={onUserInteraction}
-        onMouseDown={onUserInteraction}
-      >
-        <View style={styles.modalCard}>
-          
-          {/* ----------------------------------------------------------- */}
-          {/* MODAL HEADER: Station Pill, Box Pill, Close Button          */}
-          {/* ----------------------------------------------------------- */}
-          <View style={styles.header}>
-            <View style={styles.headerLeft}>
-              <View style={styles.badgeRow}>
-                <View style={styles.stationBadge}>
-                  <View style={styles.livePulseDot} />
-                  <Text style={styles.stationText}>Online</Text>
-                </View>
-                
-                <View style={styles.boxBadge}>
-                  <Text style={styles.boxText}>{selectedSize} Compartment</Text>
-                </View>
-              </View>
+  if (!visible) {
+    return null;
+  }
 
-              <Text style={styles.modalTitle}>Select Service & Drop Off</Text>
-              <Text style={styles.modalSub}>
-                Configure wash preferences before door unlocks.
+  const hasAnyAvailableLocker =
+    isSizeAvailable('small') || isSizeAvailable('medium') || isSizeAvailable('large');
+  const isSelectedSizeFull = !isSizeAvailable(selectedSize);
+  const isContinueDisabled =
+    isLoadingPricing ||
+    serviceOptions.length === 0 ||
+    !selectedService ||
+    !hasAnyAvailableLocker ||
+    isSelectedSizeFull;
+
+  let continueButtonLabel = 'Continue to Order Summary';
+  if (!hasAnyAvailableLocker) {
+    continueButtonLabel = 'No Available Lockers';
+  } else if (isSelectedSizeFull) {
+    continueButtonLabel = 'Selected Size Full';
+  }
+
+  return (
+    <View
+      style={styles.pageContainer}
+      onTouchStart={onUserInteraction}
+      onMouseDown={onUserInteraction}
+    >
+      {/* ----------------------------------------------------------- */}
+      {/* FULL-PAGE HEADER: Station Pill, Box Pill, Close Button      */}
+      {/* ----------------------------------------------------------- */}
+      <View style={[styles.header, isKioskPortrait && styles.headerKiosk]}>
+        <View style={styles.headerLeft}>
+          <View style={styles.badgeRow}>
+            <View style={[styles.stationBadge, isKioskPortrait && styles.stationBadgeKiosk]}>
+              <View style={[styles.livePulseDot, isKioskPortrait && styles.livePulseDotKiosk]} />
+              <Text style={[styles.stationText, isKioskPortrait && styles.stationTextKiosk]}>Online</Text>
+            </View>
+            
+            <View style={[styles.boxBadge, isKioskPortrait && styles.boxBadgeKiosk]}>
+              <Text style={[styles.boxText, isKioskPortrait && styles.boxTextKiosk]}>
+                {selectedSize} Compartment
               </Text>
             </View>
-
-            <TouchableOpacity
-              activeOpacity={0.7}
-              onPress={onClose}
-              disabled={isUnlocking}
-              style={styles.closeBtn}
-              accessibilityLabel="Close modal"
-            >
-              <Text style={styles.closeBtnText}>✕</Text>
-            </TouchableOpacity>
           </View>
 
-          {/* ----------------------------------------------------------- */}
-          {/* SCROLLABLE FORM BODY                                        */}
-          {/* ----------------------------------------------------------- */}
-          <ScrollView 
-            showsVerticalScrollIndicator={false}
-            contentContainerStyle={styles.scrollContent}
-          >
+          <Text style={[styles.modalTitle, isKioskPortrait && styles.modalTitleKiosk]}>
+            Select Service & Drop Off
+          </Text>
+          <Text style={[styles.modalSub, isKioskPortrait && styles.modalSubKiosk]}>
+            Configure wash preferences before door unlocks.
+          </Text>
+        </View>
+
+        <TouchableOpacity
+          activeOpacity={0.7}
+          onPress={onClose}
+          disabled={isUnlocking}
+          style={[styles.closeBtn, isKioskPortrait && styles.closeBtnKiosk]}
+          accessibilityLabel="Cancel and return home"
+        >
+          <Text style={[styles.closeBtnText, isKioskPortrait && styles.closeBtnTextKiosk]}>✕</Text>
+        </TouchableOpacity>
+      </View>
+
+      {/* ----------------------------------------------------------- */}
+      {/* FULL-HEIGHT SCROLLABLE FORM BODY                            */}
+      {/* ----------------------------------------------------------- */}
+      <ScrollView 
+        style={styles.scrollArea}
+        showsVerticalScrollIndicator={false}
+        keyboardShouldPersistTaps="handled"
+        contentContainerStyle={[
+          styles.scrollContent,
+          isKioskPortrait && styles.scrollContentKiosk,
+        ]}
+      >
             
             {/* 1. LAUNDRY SERVICE TIER */}
-            <View style={styles.sectionBlock}>
+            <View style={[styles.sectionBlock, isKioskPortrait && styles.sectionBlockKiosk]}>
               <View style={styles.labelRow}>
-                <Text style={styles.sectionLabel}>LAUNDRY SERVICE TIER</Text>
-                <Text style={styles.weighedTag}>Weighed at Laundry Shop</Text>
+                <Text style={[styles.sectionLabel, isKioskPortrait && styles.sectionLabelKiosk]}>
+                  LAUNDRY SERVICE TIER
+                </Text>
+                <Text style={[styles.weighedTag, isKioskPortrait && styles.weighedTagKiosk]}>
+                  Weighed at Laundry Shop
+                </Text>
               </View>
 
-              <View style={styles.serviceStack}>
+              <View style={[styles.serviceStack, isKioskPortrait && styles.serviceStackKiosk]}>
                 {isLoadingPricing ? (
                   <View style={styles.loadingServicesBox}>
                     <ActivityIndicator size="small" color={COLORS.orange} />
-                    <Text style={styles.loadingServicesText}>Loading laundry services...</Text>
+                    <Text style={[styles.loadingServicesText, isKioskPortrait && styles.loadingServicesTextKiosk]}>
+                      Loading laundry services...
+                    </Text>
                   </View>
                 ) : serviceOptions.length === 0 ? (
                   <View style={styles.emptyServicesCard}>
@@ -366,26 +398,51 @@ export function ServicePreferenceModal(props) {
                         onPress={function () { setSelectedService(service.label); }}
                         style={[
                           styles.serviceTile,
+                          isKioskPortrait && styles.serviceTileKiosk,
                           isSelected && styles.serviceTileSelected,
                         ]}
                       >
                         <View style={styles.tileLeft}>
-                          <View style={[styles.radioCircle, isSelected && styles.radioCircleActive]}>
+                          <View
+                            style={[
+                              styles.radioCircle,
+                              isKioskPortrait && styles.radioCircleKiosk,
+                              isSelected && styles.radioCircleActive,
+                            ]}
+                          >
                             {isSelected && <Text style={styles.radioCheckmark}>✓</Text>}
                           </View>
                           <View style={styles.tileInfo}>
-                            <Text style={styles.tileName}>{service.label}</Text>
+                            <Text style={[styles.tileName, isKioskPortrait && styles.tileNameKiosk]}>
+                              {service.label}
+                            </Text>
                             {Boolean(service.description) && (
-                              <Text style={styles.tileDesc}>{service.description}</Text>
+                              <Text style={[styles.tileDesc, isKioskPortrait && styles.tileDescKiosk]}>
+                                {service.description}
+                              </Text>
                             )}
                             {Boolean(service.maxKgLabel) && (
-                              <Text style={styles.tileLimit}>{service.maxKgLabel}</Text>
+                              <Text style={[styles.tileLimit, isKioskPortrait && styles.tileLimitKiosk]}>
+                                {service.maxKgLabel}
+                              </Text>
                             )}
                           </View>
                         </View>
 
-                        <View style={[styles.priceChip, isSelected && styles.priceChipSelected]}>
-                          <Text style={[styles.priceText, isSelected && styles.priceTextSelected]}>
+                        <View
+                          style={[
+                            styles.priceChip,
+                            isKioskPortrait && styles.priceChipKiosk,
+                            isSelected && styles.priceChipSelected,
+                          ]}
+                        >
+                          <Text
+                            style={[
+                              styles.priceText,
+                              isKioskPortrait && styles.priceTextKiosk,
+                              isSelected && styles.priceTextSelected,
+                            ]}
+                          >
                             {service.basePrice}
                           </Text>
                         </View>
@@ -396,8 +453,8 @@ export function ServicePreferenceModal(props) {
               </View>
 
               {serviceOptions.some(function (svc) { return svc.maxKg > 0; }) && (
-                <View style={styles.weightRateNoteBox}>
-                  <Text style={styles.weightRateNoteText}>
+                <View style={[styles.weightRateNoteBox, isKioskPortrait && styles.weightRateNoteBoxKiosk]}>
+                  <Text style={[styles.weightRateNoteText, isKioskPortrait && styles.weightRateNoteTextKiosk]}>
                     Final load count is confirmed when weighed at the laundry shop. Extra weight beyond the max kg is billed as an additional load.
                   </Text>
                 </View>
@@ -405,9 +462,11 @@ export function ServicePreferenceModal(props) {
             </View>
 
             {/* 2. SELECT LOCKER COMPARTMENT SIZE */}
-            <View style={styles.sectionBlock}>
-              <Text style={styles.sectionLabel}>SELECT LOCKER COMPARTMENT SIZE</Text>
-              <View style={styles.sizeGrid}>
+            <View style={[styles.sectionBlock, isKioskPortrait && styles.sectionBlockKiosk]}>
+              <Text style={[styles.sectionLabel, isKioskPortrait && styles.sectionLabelKiosk]}>
+                SELECT LOCKER COMPARTMENT SIZE
+              </Text>
+              <View style={[styles.sizeGrid, isKioskPortrait && styles.sizeGridKiosk]}>
                 {loadSizeOptions.map(function (size) {
                   const isSizeActive = selectedSize === size.label;
                   const available = isSizeAvailable(size.label);
@@ -429,13 +488,15 @@ export function ServicePreferenceModal(props) {
                       }}
                       style={[
                         styles.sizeBtn,
+                        isKioskPortrait && styles.sizeBtnKiosk,
                         isSizeActive && styles.sizeBtnActive,
                         !available && styles.sizeBtnDisabled,
                       ]}
                     >
                       <View style={styles.sizeTitleRow}>
                         <Text style={[
-                          styles.sizeLabel, 
+                          styles.sizeLabel,
+                          isKioskPortrait && styles.sizeLabelKiosk,
                           isSizeActive && styles.sizeLabelActive,
                           !available && styles.sizeLabelDisabled
                         ]}>
@@ -459,20 +520,26 @@ export function ServicePreferenceModal(props) {
             </View>
 
             {/* 2B. ADD-ONS (DYNAMIC FROM OPERATOR SERVICE & PRICING) */}
-            <View style={styles.sectionBlock}>
-              <Text style={styles.sectionLabel}>ADD-ONS</Text>
+            <View style={[styles.sectionBlock, isKioskPortrait && styles.sectionBlockKiosk]}>
+              <Text style={[styles.sectionLabel, isKioskPortrait && styles.sectionLabelKiosk]}>
+                ADD-ONS
+              </Text>
               {isLoadingPricing && (
                 <View style={styles.addonEmptyBox}>
-                  <Text style={styles.addonEmptyText}>Loading add-ons...</Text>
+                  <Text style={[styles.addonEmptyText, isKioskPortrait && styles.addonEmptyTextKiosk]}>
+                    Loading add-ons...
+                  </Text>
                 </View>
               )}
               {!isLoadingPricing && addonOptions.length === 0 && (
                 <View style={styles.addonEmptyBox}>
-                  <Text style={styles.addonEmptyText}>No add-ons available</Text>
+                  <Text style={[styles.addonEmptyText, isKioskPortrait && styles.addonEmptyTextKiosk]}>
+                    No add-ons available
+                  </Text>
                 </View>
               )}
               {!isLoadingPricing && addonOptions.length > 0 && (
-                <View style={styles.addonsList}>
+                <View style={[styles.addonsList, isKioskPortrait && styles.addonsListKiosk]}>
                   {addonOptions.map(function (addon) {
                     const qty = addon.autoApply ? 1 : Number(addonQuantities[addon.id] || 0);
                     const isSelected = qty > 0;
@@ -488,6 +555,7 @@ export function ServicePreferenceModal(props) {
                         key={addon.id}
                         style={[
                           styles.addonTile,
+                          isKioskPortrait && styles.addonTileKiosk,
                           isSelected && styles.addonTileSelected,
                         ]}
                       >
@@ -500,11 +568,17 @@ export function ServicePreferenceModal(props) {
                           }}
                           style={styles.addonTileInfo}
                         >
-                          <Text style={[styles.addonTileName, isSelected && styles.addonTileNameSelected]}>
+                          <Text
+                            style={[
+                              styles.addonTileName,
+                              isKioskPortrait && styles.addonTileNameKiosk,
+                              isSelected && styles.addonTileNameSelected,
+                            ]}
+                          >
                             {addon.label}
                           </Text>
                           {Boolean(addon.category) && (
-                            <Text style={styles.addonCategoryText}>
+                            <Text style={[styles.addonCategoryText, isKioskPortrait && styles.addonCategoryTextKiosk]}>
                               {addon.category} • ₱{addon.price} each
                             </Text>
                           )}
@@ -515,9 +589,11 @@ export function ServicePreferenceModal(props) {
                             <TouchableOpacity
                               activeOpacity={0.75}
                               onPress={function () { handleAddonStep(addon.id, -1); }}
-                              style={styles.addonQtyBtn}
+                              style={[styles.addonQtyBtn, isKioskPortrait && styles.addonQtyBtnKiosk]}
                             >
-                              <Text style={styles.addonQtyBtnText}>-</Text>
+                              <Text style={[styles.addonQtyBtnText, isKioskPortrait && styles.addonQtyBtnTextKiosk]}>
+                                -
+                              </Text>
                             </TouchableOpacity>
 
                             <TextInput
@@ -527,21 +603,35 @@ export function ServicePreferenceModal(props) {
                               }}
                               keyboardType="numeric"
                               maxLength={2}
-                              style={styles.addonQtyInput}
+                              style={[styles.addonQtyInput, isKioskPortrait && styles.addonQtyInputKiosk]}
                             />
 
                             <TouchableOpacity
                               activeOpacity={0.75}
                               onPress={function () { handleAddonStep(addon.id, 1); }}
-                              style={styles.addonQtyBtn}
+                              style={[styles.addonQtyBtn, isKioskPortrait && styles.addonQtyBtnKiosk]}
                             >
-                              <Text style={styles.addonQtyBtnText}>+</Text>
+                              <Text style={[styles.addonQtyBtnText, isKioskPortrait && styles.addonQtyBtnTextKiosk]}>
+                                +
+                              </Text>
                             </TouchableOpacity>
                           </View>
                         )}
 
-                        <View style={[styles.priceChip, isSelected && styles.priceChipSelected]}>
-                          <Text style={[styles.priceText, isSelected && styles.priceTextSelected]}>
+                        <View
+                          style={[
+                            styles.priceChip,
+                            isKioskPortrait && styles.priceChipKiosk,
+                            isSelected && styles.priceChipSelected,
+                          ]}
+                        >
+                          <Text
+                            style={[
+                              styles.priceText,
+                              isKioskPortrait && styles.priceTextKiosk,
+                              isSelected && styles.priceTextSelected,
+                            ]}
+                          >
                             {priceLabel}
                           </Text>
                         </View>
@@ -553,19 +643,23 @@ export function ServicePreferenceModal(props) {
             </View>
 
             {/* 3. WATER TEMPERATURE */}
-            <View style={styles.sectionBlock}>
-              <Text style={styles.sectionLabel}>WATER TEMPERATURE</Text>
+            <View style={[styles.sectionBlock, isKioskPortrait && styles.sectionBlockKiosk]}>
+              <Text style={[styles.sectionLabel, isKioskPortrait && styles.sectionLabelKiosk]}>
+                WATER TEMPERATURE
+              </Text>
               <View style={styles.segmentedGroup}>
                 <TouchableOpacity
                   activeOpacity={0.8}
                   onPress={function () { setTemperature('Cold'); }}
                   style={[
                     styles.segmentBtn,
+                    isKioskPortrait && styles.segmentBtnKiosk,
                     temperature === 'Cold' && styles.segmentBtnSlateActive,
                   ]}
                 >
                   <Text style={[
                     styles.segmentText,
+                    isKioskPortrait && styles.segmentTextKiosk,
                     temperature === 'Cold' && styles.segmentTextActive,
                   ]}>
                     Cold
@@ -577,11 +671,13 @@ export function ServicePreferenceModal(props) {
                   onPress={function () { setTemperature('Warm'); }}
                   style={[
                     styles.segmentBtn,
+                    isKioskPortrait && styles.segmentBtnKiosk,
                     temperature === 'Warm' && styles.segmentBtnOrangeActive,
                   ]}
                 >
                   <Text style={[
                     styles.segmentText,
+                    isKioskPortrait && styles.segmentTextKiosk,
                     temperature === 'Warm' && styles.segmentTextActive,
                   ]}>
                     Warm
@@ -591,8 +687,10 @@ export function ServicePreferenceModal(props) {
             </View>
 
             {/* 4. SPECIAL INSTRUCTIONS */}
-            <View style={styles.sectionBlock}>
-              <Text style={styles.sectionLabel}>SPECIAL INSTRUCTIONS</Text>
+            <View style={[styles.sectionBlock, isKioskPortrait && styles.sectionBlockKiosk]}>
+              <Text style={[styles.sectionLabel, isKioskPortrait && styles.sectionLabelKiosk]}>
+                SPECIAL INSTRUCTIONS
+              </Text>
               <TextInput
                 value={specialInstructions}
                 onChangeText={setSpecialInstructions}
@@ -600,95 +698,77 @@ export function ServicePreferenceModal(props) {
                 numberOfLines={3}
                 placeholder="Special instructions (e.g. delicate fabrics, separate whites, baby hypoallergenic detergent)..."
                 placeholderTextColor={COLORS.slate400}
-                style={styles.instructionInput}
+                style={[styles.instructionInput, isKioskPortrait && styles.instructionInputKiosk]}
               />
             </View>
 
             {/* 5. PRICING NOTICE BANNER */}
-            <View style={styles.noticeCard}>
+            <View style={[styles.noticeCard, isKioskPortrait && styles.noticeCardKiosk]}>
               <View style={styles.noticeDot} />
               <View style={styles.noticeTextCol}>
-                <Text style={styles.noticeTitle}>No payment due right now</Text>
-                <Text style={styles.noticeSub}>
+                <Text style={[styles.noticeTitle, isKioskPortrait && styles.noticeTitleKiosk]}>
+                  No payment due right now
+                </Text>
+                <Text style={[styles.noticeSub, isKioskPortrait && styles.noticeSubKiosk]}>
                   Final invoice will be calculated and sent after verified scale weighing at the laundry shop.
                 </Text>
               </View>
             </View>
 
-          </ScrollView>
+      </ScrollView>
 
-          {/* ----------------------------------------------------------- */}
-          {/* PRIMARY UNLOCK CTA BUTTON (Min 56px height)                 */}
-          {/* ----------------------------------------------------------- */}
-          {(() => {
-            const hasAnyAvailableLocker =
-              isSizeAvailable('small') || isSizeAvailable('medium') || isSizeAvailable('large');
-            const isSelectedSizeFull = !isSizeAvailable(selectedSize);
-            const isContinueDisabled =
-              isLoadingPricing ||
-              serviceOptions.length === 0 ||
-              !selectedService ||
-              !hasAnyAvailableLocker ||
-              isSelectedSizeFull;
-
-            return (
-              <View style={styles.modalFooter}>
-                <TouchableOpacity
-                  activeOpacity={0.85}
-                  onPress={handleUnlockPress}
-                  disabled={isContinueDisabled}
-                  style={[
-                    styles.unlockBtn,
-                    isContinueDisabled && styles.unlockBtnDisabled,
-                  ]}
-                >
-                  <View style={styles.unlockingRow}>
-                    <Text style={styles.unlockBtnText}>
-                      {!hasAnyAvailableLocker
-                        ? 'No Available Lockers'
-                        : isSelectedSizeFull
-                          ? 'Selected Size Full'
-                          : 'Continue to Order Summary'}
-                    </Text>
-                    {!isContinueDisabled && <Text style={styles.unlockBtnArrow}>→</Text>}
-                  </View>
-                </TouchableOpacity>
-              </View>
-            );
-          })()}
-
-        </View>
+      {/* ----------------------------------------------------------- */}
+      {/* FIXED BOTTOM CTA FOOTER                                     */}
+      {/* ----------------------------------------------------------- */}
+      <View style={[styles.modalFooter, isKioskPortrait && styles.modalFooterKiosk]}>
+        <TouchableOpacity
+          activeOpacity={0.85}
+          onPress={handleUnlockPress}
+          disabled={isContinueDisabled}
+          style={[
+            styles.unlockBtn,
+            isKioskPortrait && styles.unlockBtnKiosk,
+            isContinueDisabled && styles.unlockBtnDisabled,
+          ]}
+        >
+          <View style={styles.unlockingRow}>
+            <Text style={[styles.unlockBtnText, isKioskPortrait && styles.unlockBtnTextKiosk]}>
+              {continueButtonLabel}
+            </Text>
+            {!isContinueDisabled && <Text style={styles.unlockBtnArrow}>→</Text>}
+          </View>
+        </TouchableOpacity>
       </View>
-    </Modal>
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
-  modalOverlay: {
+  pageContainer: {
     flex: 1,
-    backgroundColor: 'rgba(15, 23, 42, 0.72)',
-    justifyContent: 'flex-end',
-    alignItems: 'center',
-  },
-  modalCard: {
     width: '100%',
-    maxWidth: 500,
     backgroundColor: COLORS.white,
-    borderTopLeftRadius: 28,
-    borderTopRightRadius: 28,
-    maxHeight: '92%',
-    paddingHorizontal: 20,
-    paddingTop: 20,
-    paddingBottom: 28,
-    alignSelf: 'center',
+    justifyContent: 'space-between',
   },
   header: {
     flexDirection: 'row',
     alignItems: 'flex-start',
     justifyContent: 'space-between',
+    paddingHorizontal: 22,
+    paddingTop: 18,
     paddingBottom: 14,
+    backgroundColor: COLORS.white,
     borderBottomWidth: 1,
     borderBottomColor: COLORS.slate200,
+  },
+  headerKiosk: {
+    paddingHorizontal: 30,
+    paddingTop: 24,
+    paddingBottom: 18,
+  },
+  scrollArea: {
+    flex: 1,
+    backgroundColor: '#f8fafc',
   },
   headerLeft: {
     flex: 1,
@@ -767,11 +847,20 @@ const styles = StyleSheet.create({
     color: COLORS.slate700,
   },
   scrollContent: {
-    paddingVertical: 16,
-    gap: 16,
+    paddingHorizontal: 22,
+    paddingVertical: 18,
+    gap: 18,
+  },
+  scrollContentKiosk: {
+    paddingHorizontal: 30,
+    paddingVertical: 22,
+    gap: 22,
   },
   sectionBlock: {
     gap: 8,
+  },
+  sectionBlockKiosk: {
+    gap: 10,
   },
   labelRow: {
     flexDirection: 'row',
@@ -1171,9 +1260,17 @@ const styles = StyleSheet.create({
     lineHeight: 16,
   },
   modalFooter: {
-    paddingTop: 12,
+    paddingHorizontal: 22,
+    paddingTop: 14,
+    paddingBottom: 20,
+    backgroundColor: COLORS.white,
     borderTopWidth: 1,
     borderTopColor: COLORS.slate200,
+  },
+  modalFooterKiosk: {
+    paddingHorizontal: 30,
+    paddingTop: 16,
+    paddingBottom: 24,
   },
   unlockBtn: {
     minHeight: 58,
@@ -1229,5 +1326,164 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     color: '#475569',
     lineHeight: 17,
+  },
+
+  // Balanced Portrait Kiosk Tablet Scale (readable without oversizing)
+  stationBadgeKiosk: {
+    paddingHorizontal: 12,
+    paddingVertical: 5,
+  },
+  livePulseDotKiosk: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+  },
+  stationTextKiosk: {
+    fontSize: 13,
+  },
+  boxBadgeKiosk: {
+    paddingHorizontal: 12,
+    paddingVertical: 5,
+  },
+  boxTextKiosk: {
+    fontSize: 13,
+  },
+  modalTitleKiosk: {
+    fontSize: 26,
+  },
+  modalSubKiosk: {
+    fontSize: 15,
+  },
+  closeBtnKiosk: {
+    width: 48,
+    height: 48,
+    borderRadius: 8,
+  },
+  closeBtnTextKiosk: {
+    fontSize: 20,
+  },
+  sectionLabelKiosk: {
+    fontSize: 13,
+    letterSpacing: 0.6,
+  },
+  weighedTagKiosk: {
+    fontSize: 13,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+  },
+  serviceStackKiosk: {
+    gap: 12,
+  },
+  loadingServicesTextKiosk: {
+    fontSize: 15,
+  },
+  serviceTileKiosk: {
+    minHeight: 76,
+    borderRadius: 8,
+    paddingHorizontal: 18,
+    paddingVertical: 14,
+  },
+  radioCircleKiosk: {
+    width: 26,
+    height: 26,
+    borderRadius: 5,
+  },
+  tileNameKiosk: {
+    fontSize: 17,
+  },
+  tileDescKiosk: {
+    fontSize: 14,
+    lineHeight: 19,
+  },
+  tileLimitKiosk: {
+    fontSize: 13,
+  },
+  priceChipKiosk: {
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 6,
+  },
+  priceTextKiosk: {
+    fontSize: 16,
+  },
+  weightRateNoteBoxKiosk: {
+    paddingVertical: 10,
+    paddingHorizontal: 14,
+  },
+  weightRateNoteTextKiosk: {
+    fontSize: 14,
+    lineHeight: 20,
+  },
+  sizeGridKiosk: {
+    gap: 14,
+  },
+  sizeBtnKiosk: {
+    minHeight: 68,
+    borderRadius: 8,
+  },
+  sizeLabelKiosk: {
+    fontSize: 17,
+  },
+  addonsListKiosk: {
+    gap: 10,
+  },
+  addonTileKiosk: {
+    borderRadius: 8,
+    paddingHorizontal: 16,
+    paddingVertical: 13,
+  },
+  addonTileNameKiosk: {
+    fontSize: 16,
+  },
+  addonCategoryTextKiosk: {
+    fontSize: 13,
+  },
+  addonQtyBtnKiosk: {
+    width: 38,
+    height: 38,
+  },
+  addonQtyBtnTextKiosk: {
+    fontSize: 18,
+  },
+  addonQtyInputKiosk: {
+    width: 40,
+    height: 38,
+    fontSize: 15,
+  },
+  addonEmptyTextKiosk: {
+    fontSize: 14,
+  },
+  segmentBtnKiosk: {
+    minHeight: 54,
+    borderRadius: 6,
+  },
+  segmentTextKiosk: {
+    fontSize: 16,
+  },
+  instructionInputKiosk: {
+    minHeight: 96,
+    borderRadius: 8,
+    paddingHorizontal: 16,
+    paddingVertical: 12,
+    fontSize: 16,
+    backgroundColor: COLORS.white,
+  },
+  noticeCardKiosk: {
+    padding: 16,
+    borderRadius: 8,
+  },
+  noticeTitleKiosk: {
+    fontSize: 15,
+  },
+  noticeSubKiosk: {
+    fontSize: 14,
+    lineHeight: 20,
+  },
+  unlockBtnKiosk: {
+    minHeight: 64,
+    borderRadius: 8,
+  },
+  unlockBtnTextKiosk: {
+    fontSize: 18,
   },
 });

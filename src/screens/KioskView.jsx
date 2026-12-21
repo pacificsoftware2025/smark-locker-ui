@@ -866,28 +866,18 @@ export function KioskView() {
           />
         )}
 
-        {/* STEP 2B: LAUNDRY PREFERENCE MODAL */}
+        {/* STEP 2B: FULL-PAGE LAUNDRY PREFERENCES SCREEN */}
         {currentStep === 'DROPOFF_PREFERENCE' && (
-          <View style={styles.fill}>
-            <HomeScreen
-              stationId={stationId}
-              isStationFull={stationAvailability.isStationFull}
-              isStationBound={machineConfig.bindingStatus === 'BOUND_ACTIVE'}
-              onStartDropoff={handleStartDropoff}
-              onStartPickup={handleStartPickup}
-              onOpenAdmin={() => setIsAdminModalVisible(true)}
-            />
-            <ServicePreferenceModal
-              visible={true}
-              onClose={handleResetToHome}
-              onUserInteraction={handleUserScreenInteraction}
-              stationId={stationId}
-              assignedBox={sessionOrder.assignedBox || ''}
-              sizeAvailability={stationAvailability.sizeAvailability}
-              initialPreferences={sessionOrder}
-              onSaveAndUnlock={handlePreferenceComplete}
-            />
-          </View>
+          <ServicePreferenceModal
+            visible={true}
+            onClose={handleResetToHome}
+            onUserInteraction={handleUserScreenInteraction}
+            stationId={stationId}
+            assignedBox={sessionOrder.assignedBox || ''}
+            sizeAvailability={stationAvailability.sizeAvailability}
+            initialPreferences={sessionOrder}
+            onSaveAndUnlock={handlePreferenceComplete}
+          />
         )}
 
         {/* STEP 2C: PRE-UNLOCK ORDER SUMMARY SCREEN */}

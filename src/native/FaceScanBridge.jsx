@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import * as ReactNative from 'react-native';
 import {
   NativeModules,
@@ -24,7 +24,51 @@ if (
   }
 }
 
+// Dev-only web preview flag: TRUE only during `npm run web` on localhost.
+// Strictly FALSE in production web builds (`npm run build:web`) and Android APKs.
+export function isWebFaceScanPreviewMode() {
+  const isDevBuild = typeof __DEV__ !== 'undefined' && __DEV__ === true;
+  const isLocalHost =
+    typeof window !== 'undefined' &&
+    window.location &&
+    (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1');
+  return Boolean(Platform.OS === 'web' && isDevBuild && isLocalHost);
+}
+
+// In-memory listener & timer state used ONLY during local Chrome UI preview
+const webPreviewListeners = new Set();
+let webPreviewTimers = [];
+let webPreviewRejectActive = null;
+
+function emitWebPreviewStatus(status, message) {
+  webPreviewListeners.forEach(function (listener) {
+    try {
+      listener({ status: status, message: message });
+    } catch (err) {
+      // ignore listener errors in dev preview
+    }
+  });
+}
+
+function clearWebPreviewSession(shouldRejectCancelled) {
+  for (let i = 0; i < webPreviewTimers.length; i += 1) {
+    clearTimeout(webPreviewTimers[i]);
+  }
+  webPreviewTimers = [];
+
+  if (shouldRejectCancelled && webPreviewRejectActive) {
+    const rejectFn = webPreviewRejectActive;
+    webPreviewRejectActive = null;
+    rejectFn(new Error('SCAN_CANCELLED'));
+  } else {
+    webPreviewRejectActive = null;
+  }
+}
+
 export function isNativeFaceScanSupported() {
+  if (isWebFaceScanPreviewMode()) {
+    return true;
+  }
   return Boolean(
     Platform.OS === 'android' &&
       NativeFaceScanPreview &&
@@ -34,6 +78,9 @@ export function isNativeFaceScanSupported() {
 }
 
 export async function getFaceCameraStatus() {
+  if (isWebFaceScanPreviewMode()) {
+    return { ready: true, label: 'Web Dev Preview' };
+  }
   if (FaceScanModule && typeof FaceScanModule.getCameraStatus === 'function') {
     return await FaceScanModule.getCameraStatus();
   }
@@ -50,6 +97,10 @@ export async function switchFaceCamera() {
 // Cancels an active auto-scan session cleanly when leaving the screen or switching to PIN/Manual.
 // Think of this like calling AbortController.abort() on a pending fetch() in Vanilla JS.
 export async function cancelFaceScan() {
+  if (isWebFaceScanPreviewMode()) {
+    clearWebPreviewSession(true);
+    return true;
+  }
   if (FaceScanModule && typeof FaceScanModule.cancelFaceScan === 'function') {
     try {
       return await FaceScanModule.cancelFaceScan();
@@ -63,11 +114,21 @@ export async function cancelFaceScan() {
 // Subscribes to live native face detection updates ('NO_FACE', 'ALIGN_FACE', 'PLEASE_BLINK', etc.).
 // Works like window.addEventListener('FaceScanStatus', handler) and returns a cleanup function.
 export function subscribeFaceScanStatus(onStatusChange) {
+  if (typeof onStatusChange !== 'function') {
+    return function () {};
+  }
+
+  if (isWebFaceScanPreviewMode()) {
+    webPreviewListeners.add(onStatusChange);
+    return function () {
+      webPreviewListeners.delete(onStatusChange);
+    };
+  }
+
   if (
     Platform.OS !== 'android' ||
     !DeviceEventEmitter ||
-    typeof DeviceEventEmitter.addListener !== 'function' ||
-    typeof onStatusChange !== 'function'
+    typeof DeviceEventEmitter.addListener !== 'function'
   ) {
     return function () {};
   }
@@ -86,21 +147,138 @@ export function subscribeFaceScanStatus(onStatusChange) {
 }
 
 // Calls the Android native Camera2/UVC + ML Kit + MobileFaceNet bridge.
-// Never fabricates deterministic fallback biometric vectors.
+// On localhost dev web preview only, steps through the live prompt states so you can inspect
+// the full-page UI and post-scan Contact/Privacy modal without generating fake biometrics.
 export async function captureFaceEmbedding() {
   if (FaceScanModule && typeof FaceScanModule.captureFaceEmbedding === 'function') {
     return await FaceScanModule.captureFaceEmbedding();
   }
-  const isDevMode = typeof __DEV__ !== 'undefined' && __DEV__;
-  if (!isDevMode) {
-    throw new Error('Face scan biometric capture is unavailable without native kiosk hardware.');
+
+  if (isWebFaceScanPreviewMode()) {
+    clearWebPreviewSession(true);
+    return await new Promise(function (resolve, reject) {
+      webPreviewRejectActive = reject;
+      emitWebPreviewStatus('NO_FACE', 'Position your face in the frame');
+
+      webPreviewTimers.push(
+        setTimeout(function () {
+          emitWebPreviewStatus('PLEASE_BLINK', 'Please blink once');
+        }, 1200)
+      );
+
+      webPreviewTimers.push(
+        setTimeout(function () {
+          emitWebPreviewStatus('CAPTURING', 'Hold still — capturing...');
+        }, 3200)
+      );
+
+      webPreviewTimers.push(
+        setTimeout(function () {
+          emitWebPreviewStatus('SUCCESS', 'Face captured!');
+          clearWebPreviewSession(false);
+          // embedding is strictly null so NO fake biometric template is ever saved to PostgreSQL
+          resolve({
+            embedding: null,
+            isWebPreview: true,
+            cameraMode: 'Web Dev Preview',
+          });
+        }, 4200)
+      );
+    });
   }
-  throw new Error('Face scan requires the Android kiosk native camera module.');
+
+  throw new Error('Face scan biometric capture is unavailable without native kiosk hardware.');
+}
+
+// Dev-only live webcam preview element for Chrome (`localhost:5173`)
+function WebDevCameraPreview({ style }) {
+  const videoRef = useRef(null);
+  const [cameraError, setCameraError] = useState('');
+
+  useEffect(function () {
+    let activeStream = null;
+    let isMounted = true;
+
+    async function startWebcam() {
+      if (
+        typeof navigator === 'undefined' ||
+        !navigator.mediaDevices ||
+        typeof navigator.mediaDevices.getUserMedia !== 'function'
+      ) {
+        if (isMounted) {
+          setCameraError('No PC webcam available (UI Preview Mode)');
+        }
+        return;
+      }
+
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: 'user' },
+          audio: false,
+        });
+        if (!isMounted) {
+          stream.getTracks().forEach(function (track) {
+            track.stop();
+          });
+          return;
+        }
+        activeStream = stream;
+        if (videoRef.current) {
+          videoRef.current.srcObject = stream;
+        }
+      } catch (err) {
+        if (isMounted) {
+          setCameraError('PC webcam permission denied or unavailable (UI Preview Mode)');
+        }
+      }
+    }
+
+    startWebcam();
+
+    return function () {
+      isMounted = false;
+      if (activeStream) {
+        activeStream.getTracks().forEach(function (track) {
+          track.stop();
+        });
+      }
+    };
+  }, []);
+
+  if (cameraError !== '') {
+    return (
+      <View style={[styles.webFallback, style]}>
+        <Text style={styles.webFallbackTitle}>Web Dev Camera Preview</Text>
+        <Text style={styles.webFallbackSub}>{cameraError}</Text>
+      </View>
+    );
+  }
+
+  return (
+    <View style={[styles.webVideoWrap, style]}>
+      <video
+        ref={videoRef}
+        autoPlay
+        playsInline
+        muted
+        style={{
+          width: '100%',
+          height: '100%',
+          objectFit: 'cover',
+          transform: 'scaleX(-1)',
+        }}
+      />
+    </View>
+  );
 }
 
 export function FaceScanCameraPreview({ style }) {
   if (NativeFaceScanPreview) {
     return <NativeFaceScanPreview style={[styles.nativePreview, style]} />;
+  }
+
+  if (isWebFaceScanPreviewMode()) {
+    return <WebDevCameraPreview style={style} />;
   }
 
   return (
@@ -117,6 +295,12 @@ const styles = StyleSheet.create({
   nativePreview: {
     width: '100%',
     height: '100%',
+  },
+  webVideoWrap: {
+    width: '100%',
+    height: '100%',
+    backgroundColor: COLORS.slate900,
+    overflow: 'hidden',
   },
   webFallback: {
     width: '100%',

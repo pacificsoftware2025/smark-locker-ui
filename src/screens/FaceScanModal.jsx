@@ -150,7 +150,9 @@ export function FaceScanModal(props) {
         const res = await captureFaceEmbedding();
         if (isCancelled) return;
 
-        if (!res || !Array.isArray(res.embedding) || res.embedding.length < 32) {
+        // In localhost dev web preview, allow opening the Contact + Privacy modal without fake vectors
+        const isWebPreview = Boolean(res && res.isWebPreview === true);
+        if (!isWebPreview && (!res || !Array.isArray(res.embedding) || res.embedding.length < 32)) {
           setScanError('Could not capture a clear face. Please tap Try Again.');
           return;
         }
@@ -158,7 +160,7 @@ export function FaceScanModal(props) {
         notifyInteraction();
         setScanStatus('SUCCESS');
         setScanPrompt('Face captured!');
-        setCapturedEmbedding(res.embedding);
+        setCapturedEmbedding(isWebPreview ? null : res.embedding);
         setStep('contact');
       } catch (err) {
         if (isCancelled) return;

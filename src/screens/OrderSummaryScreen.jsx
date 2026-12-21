@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React from 'react';
 import {
   View,
   Text,
@@ -7,6 +7,7 @@ import {
   ScrollView,
   ActivityIndicator,
   Platform,
+  useWindowDimensions,
 } from 'react-native';
 import { COLORS, FONTS } from '../theme';
 import { ENV } from '../config/env';
@@ -34,6 +35,10 @@ export function OrderSummaryScreen(props) {
   const onCancel = props.onCancel;
   const isSubmitting = Boolean(props.isSubmitting);
 
+  // Balanced portrait kiosk sizing (clearly readable at arm's length without oversizing)
+  const { width: screenWidth, height: screenHeight } = useWindowDimensions();
+  const isKioskPortrait = screenWidth >= 540 && screenHeight >= 800;
+
   const customerName = orderData.customerName || 'Customer';
   const customerEmail = orderData.email || orderData.customerEmail || '';
 
@@ -58,19 +63,23 @@ export function OrderSummaryScreen(props) {
       {/* ------------------------------------------------------------- */}
       {/* 1. TOP BAR: Station Indicator & Exit Action                   */}
       {/* ------------------------------------------------------------- */}
-      <View style={styles.topBar}>
+      <View style={[styles.topBar, isKioskPortrait && styles.topBarKiosk]}>
         <View style={styles.stationBadge}>
-          <View style={styles.livePulseDot} />
-          <Text style={styles.stationText}>Smart Locker</Text>
+          <View style={[styles.livePulseDot, isKioskPortrait && styles.livePulseDotKiosk]} />
+          <Text style={[styles.stationText, isKioskPortrait && styles.stationTextKiosk]}>
+            Smart Locker
+          </Text>
         </View>
 
         <TouchableOpacity
           activeOpacity={0.7}
           onPress={onCancel}
-          style={styles.cancelBtn}
+          style={[styles.cancelBtn, isKioskPortrait && styles.cancelBtnKiosk]}
           disabled={isSubmitting}
         >
-          <Text style={styles.cancelBtnText}>Cancel</Text>
+          <Text style={[styles.cancelBtnText, isKioskPortrait && styles.cancelBtnTextKiosk]}>
+            Cancel
+          </Text>
         </TouchableOpacity>
       </View>
 
@@ -79,61 +88,96 @@ export function OrderSummaryScreen(props) {
       {/* ------------------------------------------------------------- */}
       <ScrollView
         style={styles.scrollArea}
-        contentContainerStyle={styles.scrollContent}
+        contentContainerStyle={[
+          styles.scrollContent,
+          isKioskPortrait && styles.scrollContentKiosk,
+        ]}
         showsVerticalScrollIndicator={false}
       >
         {/* Headline */}
-        <View style={styles.headerBlock}>
-          <Text style={styles.headline}>Review Order Summary</Text>
-          <Text style={styles.subline}>
+        <View style={[styles.headerBlock, isKioskPortrait && styles.headerBlockKiosk]}>
+          <Text style={[styles.headline, isKioskPortrait && styles.headlineKiosk]}>
+            Review Order Summary
+          </Text>
+          <Text style={[styles.subline, isKioskPortrait && styles.sublineKiosk]}>
             Please verify your laundry preferences before opening the locker compartment.
           </Text>
         </View>
 
         {/* Customer Information Card */}
-        <View style={styles.card}>
-          <View style={styles.cardHeader}>
-            <Text style={styles.cardTitle}>Customer Information</Text>
+        <View style={[styles.card, isKioskPortrait && styles.cardKiosk]}>
+          <View style={[styles.cardHeader, isKioskPortrait && styles.cardHeaderKiosk]}>
+            <Text style={[styles.cardTitle, isKioskPortrait && styles.cardTitleKiosk]}>
+              Customer Information
+            </Text>
           </View>
-          <View style={styles.cardRow}>
-            <Text style={styles.label}>Full Name</Text>
-            <Text style={styles.value}>{customerName}</Text>
+          <View style={[styles.cardRow, isKioskPortrait && styles.cardRowKiosk]}>
+            <Text style={[styles.label, isKioskPortrait && styles.labelKiosk]}>Full Name</Text>
+            <Text style={[styles.value, isKioskPortrait && styles.valueKiosk]}>{customerName}</Text>
           </View>
-          <View style={[styles.cardRow, !customerEmail && styles.noBorder]}>
-            <Text style={styles.label}>Mobile Number</Text>
-            <Text style={styles.valueHighlight}>{formattedPhone}</Text>
+          <View
+            style={[
+              styles.cardRow,
+              isKioskPortrait && styles.cardRowKiosk,
+              !customerEmail && styles.noBorder,
+            ]}
+          >
+            <Text style={[styles.label, isKioskPortrait && styles.labelKiosk]}>Mobile Number</Text>
+            <Text style={[styles.valueHighlight, isKioskPortrait && styles.valueHighlightKiosk]}>
+              {formattedPhone}
+            </Text>
           </View>
           {Boolean(customerEmail) && (
-            <View style={[styles.cardRow, styles.noBorder]}>
-              <Text style={styles.label}>Email Address</Text>
-              <Text style={styles.value}>{customerEmail}</Text>
+            <View
+              style={[
+                styles.cardRow,
+                isKioskPortrait && styles.cardRowKiosk,
+                styles.noBorder,
+              ]}
+            >
+              <Text style={[styles.label, isKioskPortrait && styles.labelKiosk]}>Email Address</Text>
+              <Text style={[styles.value, isKioskPortrait && styles.valueKiosk]}>{customerEmail}</Text>
             </View>
           )}
         </View>
 
         {/* Laundry Service & Wash Preferences Card */}
-        <View style={styles.card}>
-          <View style={styles.cardHeader}>
-            <Text style={styles.cardTitle}>Selected Laundry Service</Text>
-            <View style={styles.badgeOrange}>
-              <Text style={styles.badgeOrangeText}>{serviceTier}</Text>
+        <View style={[styles.card, isKioskPortrait && styles.cardKiosk]}>
+          <View style={[styles.cardHeader, isKioskPortrait && styles.cardHeaderKiosk]}>
+            <Text style={[styles.cardTitle, isKioskPortrait && styles.cardTitleKiosk]}>
+              Selected Laundry Service
+            </Text>
+            <View style={[styles.badgeOrange, isKioskPortrait && styles.badgeOrangeKiosk]}>
+              <Text style={[styles.badgeOrangeText, isKioskPortrait && styles.badgeOrangeTextKiosk]}>
+                {serviceTier}
+              </Text>
             </View>
           </View>
 
-          <View style={styles.cardRow}>
-            <Text style={styles.label}>Compartment / Load Size</Text>
-            <Text style={styles.valueBold}>{serviceSize}</Text>
+          <View style={[styles.cardRow, isKioskPortrait && styles.cardRowKiosk]}>
+            <Text style={[styles.label, isKioskPortrait && styles.labelKiosk]}>
+              Compartment / Load Size
+            </Text>
+            <Text style={[styles.valueBold, isKioskPortrait && styles.valueBoldKiosk]}>
+              {serviceSize}
+            </Text>
           </View>
 
-          <View style={styles.cardRow}>
-            <Text style={styles.label}>Water Temperature</Text>
-            <Text style={styles.value}>{temperature} Wash</Text>
+          <View style={[styles.cardRow, isKioskPortrait && styles.cardRowKiosk]}>
+            <Text style={[styles.label, isKioskPortrait && styles.labelKiosk]}>
+              Water Temperature
+            </Text>
+            <Text style={[styles.value, isKioskPortrait && styles.valueKiosk]}>
+              {temperature} Wash
+            </Text>
           </View>
 
           {Array.isArray(orderData.selectedAddons) && orderData.selectedAddons.length > 0 && (
-            <View style={styles.cardRow}>
-              <Text style={styles.label}>Selected Add-ons</Text>
-              <Text style={styles.value}>
+            <View style={[styles.cardRow, isKioskPortrait && styles.cardRowKiosk]}>
+              <Text style={[styles.label, isKioskPortrait && styles.labelKiosk]}>
+                Selected Add-ons
+              </Text>
+              <Text style={[styles.value, isKioskPortrait && styles.valueKiosk, styles.valueWrapRight]}>
                 {orderData.selectedAddons.map(function (a) {
                   const qty = Number(a.quantity || 1);
                   return qty + 'x ' + a.label;
@@ -142,19 +186,31 @@ export function OrderSummaryScreen(props) {
             </View>
           )}
 
-          <View style={[styles.cardRow, styles.noBorder]}>
-            <Text style={styles.label}>Special Instructions</Text>
-            <Text style={styles.valueItalic}>{specialInstructions}</Text>
+          <View
+            style={[
+              styles.cardRow,
+              isKioskPortrait && styles.cardRowKiosk,
+              styles.noBorder,
+            ]}
+          >
+            <Text style={[styles.label, isKioskPortrait && styles.labelKiosk]}>
+              Special Instructions
+            </Text>
+            <Text style={[styles.valueItalic, isKioskPortrait && styles.valueItalicKiosk]}>
+              {specialInstructions}
+            </Text>
           </View>
         </View>
 
         {/* Facility Notice Card */}
-        <View style={styles.noticeCard}>
+        <View style={[styles.noticeCard, isKioskPortrait && styles.noticeCardKiosk]}>
           <View style={styles.noticeHeader}>
             <View style={styles.noticeDot} />
-            <Text style={styles.noticeTitle}>Billing & Drop-off Notice</Text>
+            <Text style={[styles.noticeTitle, isKioskPortrait && styles.noticeTitleKiosk]}>
+              Billing & Drop-off Notice
+            </Text>
           </View>
-          <Text style={styles.noticeText}>
+          <Text style={[styles.noticeText, isKioskPortrait && styles.noticeTextKiosk]}>
             Your laundry bag will be weighed and billed accurately upon arrival at our central facility. An SMS with your tracking receipt and claim PIN will be transmitted to {formattedPhone}.{Boolean(customerEmail) ? ` Order status updates will also be emailed to ${customerEmail}.` : ''}
           </Text>
         </View>
@@ -163,22 +219,30 @@ export function OrderSummaryScreen(props) {
       {/* ------------------------------------------------------------- */}
       {/* 3. FIXED BOTTOM ACTIONS (CTA BUTTONS)                         */}
       {/* ------------------------------------------------------------- */}
-      <View style={styles.footer}>
+      <View style={[styles.footer, isKioskPortrait && styles.footerKiosk]}>
         <TouchableOpacity
           activeOpacity={0.85}
           onPress={onConfirmAndUnlock}
           disabled={isSubmitting}
-          style={[styles.confirmBtn, isSubmitting && styles.confirmBtnDisabled]}
+          style={[
+            styles.confirmBtn,
+            isKioskPortrait && styles.confirmBtnKiosk,
+            isSubmitting && styles.confirmBtnDisabled,
+          ]}
         >
           {isSubmitting ? (
             <View style={styles.btnRow}>
               <ActivityIndicator color={COLORS.white} size="small" />
-              <Text style={styles.confirmBtnText}>Allocating & Opening Locker Door...</Text>
+              <Text style={[styles.confirmBtnText, isKioskPortrait && styles.confirmBtnTextKiosk]}>
+                Allocating & Opening Locker Door...
+              </Text>
             </View>
           ) : (
             <View style={styles.btnRow}>
-              <Text style={styles.confirmBtnText}>Open Locker Door & Deposit</Text>
-              <Text style={styles.btnArrow}>→</Text>
+              <Text style={[styles.confirmBtnText, isKioskPortrait && styles.confirmBtnTextKiosk]}>
+                Open Locker Door & Deposit
+              </Text>
+              <Text style={[styles.btnArrow, isKioskPortrait && styles.btnArrowKiosk]}>→</Text>
             </View>
           )}
         </TouchableOpacity>
@@ -187,9 +251,11 @@ export function OrderSummaryScreen(props) {
           activeOpacity={0.7}
           onPress={onEditPreferences}
           disabled={isSubmitting}
-          style={styles.editBtn}
+          style={[styles.editBtn, isKioskPortrait && styles.editBtnKiosk]}
         >
-          <Text style={styles.editBtnText}>← Change Preferences</Text>
+          <Text style={[styles.editBtnText, isKioskPortrait && styles.editBtnTextKiosk]}>
+            ← Change Preferences
+          </Text>
         </TouchableOpacity>
       </View>
     </View>
@@ -457,5 +523,120 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: '600',
     color: '#64748b',
+  },
+  valueWrapRight: {
+    maxWidth: '58%',
+    textAlign: 'right',
+  },
+
+  // Balanced Portrait Kiosk Tablet Scale (readable without oversizing)
+  topBarKiosk: {
+    paddingHorizontal: 30,
+    paddingTop: 24,
+    paddingBottom: 16,
+  },
+  livePulseDotKiosk: {
+    width: 10,
+    height: 10,
+    borderRadius: 5,
+  },
+  stationTextKiosk: {
+    fontSize: 16,
+  },
+  cancelBtnKiosk: {
+    paddingHorizontal: 16,
+    paddingVertical: 9,
+    borderRadius: 6,
+  },
+  cancelBtnTextKiosk: {
+    fontSize: 15,
+  },
+  scrollContentKiosk: {
+    paddingHorizontal: 30,
+    paddingVertical: 24,
+    gap: 20,
+  },
+  headerBlockKiosk: {
+    marginBottom: 6,
+  },
+  headlineKiosk: {
+    fontSize: 30,
+    marginBottom: 8,
+  },
+  sublineKiosk: {
+    fontSize: 16,
+    lineHeight: 23,
+  },
+  cardKiosk: {
+    borderRadius: 10,
+    padding: 24,
+  },
+  cardHeaderKiosk: {
+    paddingBottom: 14,
+    marginBottom: 14,
+  },
+  cardTitleKiosk: {
+    fontSize: 16,
+    letterSpacing: 0.6,
+  },
+  badgeOrangeKiosk: {
+    paddingHorizontal: 12,
+    paddingVertical: 5,
+    borderRadius: 8,
+  },
+  badgeOrangeTextKiosk: {
+    fontSize: 14,
+  },
+  cardRowKiosk: {
+    paddingVertical: 14,
+  },
+  labelKiosk: {
+    fontSize: 16,
+  },
+  valueKiosk: {
+    fontSize: 17,
+  },
+  valueBoldKiosk: {
+    fontSize: 17,
+  },
+  valueHighlightKiosk: {
+    fontSize: 17,
+  },
+  valueItalicKiosk: {
+    fontSize: 15,
+    lineHeight: 21,
+  },
+  noticeCardKiosk: {
+    borderRadius: 10,
+    padding: 20,
+  },
+  noticeTitleKiosk: {
+    fontSize: 15,
+  },
+  noticeTextKiosk: {
+    fontSize: 15,
+    lineHeight: 22,
+  },
+  footerKiosk: {
+    paddingHorizontal: 30,
+    paddingTop: 16,
+    paddingBottom: 26,
+    gap: 12,
+  },
+  confirmBtnKiosk: {
+    minHeight: 64,
+    borderRadius: 8,
+  },
+  confirmBtnTextKiosk: {
+    fontSize: 19,
+  },
+  btnArrowKiosk: {
+    fontSize: 21,
+  },
+  editBtnKiosk: {
+    paddingVertical: 12,
+  },
+  editBtnTextKiosk: {
+    fontSize: 16,
   },
 });

@@ -112,6 +112,13 @@ export function PickupScreen(props) {
         const res = await captureFaceEmbedding();
         if (isCancelled) return;
 
+        if (res && res.isWebPreview === true) {
+          setScanError(
+            'Web Dev Preview: Face Scan UI verified. Real face matching runs only on the Android kiosk APK — tap Use Claim PIN Instead to test pickup on web.'
+          );
+          return;
+        }
+
         if (!res || !Array.isArray(res.embedding) || res.embedding.length < 32) {
           setScanError('Could not capture a clear face. Please tap Scan Again.');
           return;
