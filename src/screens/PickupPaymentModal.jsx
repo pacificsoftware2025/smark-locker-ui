@@ -171,7 +171,7 @@ export function PickupPaymentModal(props) {
 
       if (!response || !response.success) {
         setErrorMessage(
-          (response && response.message) || 'Unable to generate V5Pay QRPH payment code.'
+          (response && response.message) || 'Unable to generate QRPH payment code.'
         );
         setPaymentState('FAILED');
         return;
@@ -201,7 +201,7 @@ export function PickupPaymentModal(props) {
       }
 
       setErrorMessage(
-        data.error || 'V5Pay gateway did not return a QRPH code. Please try again.'
+        data.error || 'Payment gateway did not return a QRPH code. Please try again.'
       );
       setPaymentState('FAILED');
     } finally {
@@ -507,7 +507,7 @@ export function PickupPaymentModal(props) {
           >
             <ActivityIndicator size="large" color={COLORS.orange} />
             <Text style={[styles.loadingTitle, isKioskPortrait && styles.loadingTitleKiosk]}>
-              Generating V5Pay QRPH Code...
+              Generating QRPH Code...
             </Text>
             <Text style={[styles.loadingSub, isKioskPortrait && styles.loadingSubKiosk]}>
               Please wait a moment while we prepare checkout.
@@ -564,7 +564,7 @@ export function PickupPaymentModal(props) {
           <View style={[styles.stateBox, isKioskPortrait && styles.stateBoxKiosk]}>
             <Text style={[styles.stateBoxTitle, isKioskPortrait && styles.stateBoxTitleKiosk]}>QR Code Expired</Text>
             <Text style={[styles.stateBoxSub, isKioskPortrait && styles.stateBoxSubKiosk]}>
-              This V5Pay QRPH session has expired. Tap below to generate a fresh QR code.
+              This QRPH payment session has expired. Tap below to generate a fresh QR code.
             </Text>
             <TouchableOpacity
               style={[
@@ -623,9 +623,7 @@ export function PickupPaymentModal(props) {
             {/* TOP HEADER */}
             <View style={[styles.header, isKioskPortrait && styles.headerKiosk]}>
               <View style={[styles.brandRow, isKioskPortrait && styles.brandRowKiosk]}>
-                <View style={[styles.qrphBadge, isKioskPortrait && styles.qrphBadgeKiosk]}>
-                  <Text style={[styles.qrphBadgeText, isKioskPortrait && styles.qrphBadgeTextKiosk]}>V5PAY QRPH</Text>
-                </View>
+                <View />
                 <Text style={[styles.boxPillText, isKioskPortrait && styles.boxPillTextKiosk]}>LOCKER #{assignedBox}</Text>
               </View>
 

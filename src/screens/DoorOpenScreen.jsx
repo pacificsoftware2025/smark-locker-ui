@@ -25,6 +25,7 @@ export function DoorOpenScreen(props) {
   const assignedBox = props.assignedBox ? String(props.assignedBox).padStart(2, '0') : '--';
   const orderId = props.orderId || '';
   const trackingToken = props.trackingToken || '';
+  const customerName = props.customerName ? String(props.customerName).trim() : '';
   const flowType = props.flowType || 'dropoff';
   const onFinish = props.onFinish;
 
@@ -283,12 +284,74 @@ export function DoorOpenScreen(props) {
 
         {!showQrOnPage && Boolean(orderId) && (
           <View style={[styles.pickupCard, isKioskPortrait && styles.pickupCardKiosk]}>
-            <Text style={[styles.pickupTitle, isKioskPortrait && styles.pickupTitleKiosk]}>
-              PICKUP COMPLETE
-            </Text>
-            <Text style={[styles.pickupDesc, isKioskPortrait && styles.pickupDescKiosk]}>
-              Thank you for using Grab &apos;n Go Laundry Locker.
-            </Text>
+            <View style={[styles.pickupCheckRing, isKioskPortrait && styles.pickupCheckRingKiosk]}>
+              <View style={[styles.pickupCheckCircle, isKioskPortrait && styles.pickupCheckCircleKiosk]}>
+                <Text style={[styles.pickupCheckSymbol, isKioskPortrait && styles.pickupCheckSymbolKiosk]}>
+                  ✓
+                </Text>
+              </View>
+            </View>
+
+            <View style={styles.pickupHeaderGroup}>
+              <Text style={[styles.pickupTitle, isKioskPortrait && styles.pickupTitleKiosk]}>
+                PICKUP COMPLETE
+              </Text>
+              <Text style={[styles.pickupDesc, isKioskPortrait && styles.pickupDescKiosk]}>
+                {customerName && customerName !== 'Customer'
+                  ? `Thank you, ${customerName}! Your clean laundry is ready to collect.`
+                  : "Thank you for using Grab 'n Go Laundry Locker."}
+              </Text>
+            </View>
+
+            <View style={[styles.pickupReceiptBox, isKioskPortrait && styles.pickupReceiptBoxKiosk]}>
+              <View style={styles.pickupReceiptRow}>
+                <Text style={[styles.pickupReceiptLabel, isKioskPortrait && styles.pickupReceiptLabelKiosk]}>
+                  ORDER NUMBER
+                </Text>
+                <Text style={[styles.pickupReceiptValue, isKioskPortrait && styles.pickupReceiptValueKiosk]}>
+                  {orderId}
+                </Text>
+              </View>
+
+              <View style={styles.pickupReceiptDivider} />
+
+              <View style={styles.pickupReceiptRow}>
+                <Text style={[styles.pickupReceiptLabel, isKioskPortrait && styles.pickupReceiptLabelKiosk]}>
+                  COMPARTMENT
+                </Text>
+                <Text style={[styles.pickupReceiptValue, isKioskPortrait && styles.pickupReceiptValueKiosk]}>
+                  Box #{assignedBox} (Unlocked)
+                </Text>
+              </View>
+
+              <View style={styles.pickupReceiptDivider} />
+
+              <View style={styles.pickupReceiptRow}>
+                <Text style={[styles.pickupReceiptLabel, isKioskPortrait && styles.pickupReceiptLabelKiosk]}>
+                  PAYMENT STATUS
+                </Text>
+                <Text style={[styles.pickupReceiptPaid, isKioskPortrait && styles.pickupReceiptValueKiosk]}>
+                  Paid &amp; Verified
+                </Text>
+              </View>
+
+              <View style={styles.pickupReceiptDivider} />
+
+              <View style={styles.pickupReceiptRow}>
+                <Text style={[styles.pickupReceiptLabel, isKioskPortrait && styles.pickupReceiptLabelKiosk]}>
+                  PRIVACY
+                </Text>
+                <Text style={[styles.pickupReceiptValue, isKioskPortrait && styles.pickupReceiptValueKiosk]}>
+                  Temporary scan data cleared
+                </Text>
+              </View>
+            </View>
+
+            <View style={[styles.pickupReminderBox, isKioskPortrait && styles.pickupReminderBoxKiosk]}>
+              <Text style={[styles.pickupReminderText, isKioskPortrait && styles.pickupReminderTextKiosk]}>
+                Please check inside Box #{assignedBox} so nothing is left behind, then push the door shut until it clicks.
+              </Text>
+            </View>
           </View>
         )}
       </ScrollView>
@@ -577,24 +640,113 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: COLORS.emeraldBorder,
     borderRadius: 12,
-    paddingVertical: 18,
+    paddingVertical: 20,
     paddingHorizontal: 18,
     alignItems: 'center',
-    gap: 4,
+    gap: 14,
+  },
+  pickupCheckRing: {
+    width: 76,
+    height: 76,
+    borderRadius: 38,
+    backgroundColor: 'rgba(16, 185, 129, 0.14)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  pickupCheckCircle: {
+    width: 58,
+    height: 58,
+    borderRadius: 29,
+    backgroundColor: COLORS.emerald,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  pickupCheckSymbol: {
+    fontFamily: FONTS.family,
+    fontSize: 30,
+    fontWeight: '900',
+    color: COLORS.white,
+  },
+  pickupHeaderGroup: {
+    alignItems: 'center',
+    gap: 6,
   },
   pickupTitle: {
     fontFamily: FONTS.family,
-    fontSize: 12,
-    fontWeight: '800',
+    fontSize: 20,
+    fontWeight: '900',
     color: COLORS.emeraldDark,
     letterSpacing: 0.8,
+    textAlign: 'center',
   },
   pickupDesc: {
     fontFamily: FONTS.family,
-    fontSize: 13,
+    fontSize: 14,
     fontWeight: '600',
     color: COLORS.slate700,
     textAlign: 'center',
+    lineHeight: 20,
+  },
+  pickupReceiptBox: {
+    width: '100%',
+    backgroundColor: COLORS.white,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: '#bbf7d0',
+    paddingVertical: 14,
+    paddingHorizontal: 16,
+    gap: 10,
+  },
+  pickupReceiptRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 12,
+  },
+  pickupReceiptDivider: {
+    height: 1,
+    backgroundColor: COLORS.slate100,
+    width: '100%',
+  },
+  pickupReceiptLabel: {
+    fontFamily: FONTS.family,
+    fontSize: 11,
+    fontWeight: '800',
+    color: COLORS.slate500,
+    letterSpacing: 0.6,
+  },
+  pickupReceiptValue: {
+    fontFamily: FONTS.family,
+    fontSize: 13,
+    fontWeight: '800',
+    color: COLORS.slate900,
+    textAlign: 'right',
+    flexShrink: 1,
+  },
+  pickupReceiptPaid: {
+    fontFamily: FONTS.family,
+    fontSize: 13,
+    fontWeight: '900',
+    color: COLORS.emeraldDark,
+    textAlign: 'right',
+    flexShrink: 1,
+  },
+  pickupReminderBox: {
+    width: '100%',
+    backgroundColor: 'rgba(255, 255, 255, 0.78)',
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: '#a7f3d0',
+    paddingVertical: 12,
+    paddingHorizontal: 14,
+  },
+  pickupReminderText: {
+    fontFamily: FONTS.family,
+    fontSize: 12.5,
+    fontWeight: '700',
+    color: COLORS.slate700,
+    textAlign: 'center',
+    lineHeight: 18,
   },
 
   // Bottom CTA Button
@@ -763,16 +915,54 @@ const styles = StyleSheet.create({
   pickupCardKiosk: {
     flex: 1,
     justifyContent: 'center',
-    borderRadius: 16,
-    paddingVertical: 28,
-    paddingHorizontal: 24,
-    gap: 8,
+    borderRadius: 18,
+    paddingVertical: 32,
+    paddingHorizontal: 28,
+    gap: 22,
+  },
+  pickupCheckRingKiosk: {
+    width: 112,
+    height: 112,
+    borderRadius: 56,
+  },
+  pickupCheckCircleKiosk: {
+    width: 86,
+    height: 86,
+    borderRadius: 43,
+  },
+  pickupCheckSymbolKiosk: {
+    fontSize: 46,
   },
   pickupTitleKiosk: {
-    fontSize: 18,
+    fontSize: 30,
+    letterSpacing: 1.0,
   },
   pickupDescKiosk: {
+    fontSize: 19,
+    lineHeight: 27,
+    paddingHorizontal: 12,
+  },
+  pickupReceiptBoxKiosk: {
+    borderRadius: 14,
+    paddingVertical: 20,
+    paddingHorizontal: 22,
+    gap: 14,
+  },
+  pickupReceiptLabelKiosk: {
+    fontSize: 14,
+    letterSpacing: 0.7,
+  },
+  pickupReceiptValueKiosk: {
     fontSize: 17,
+  },
+  pickupReminderBoxKiosk: {
+    borderRadius: 12,
+    paddingVertical: 16,
+    paddingHorizontal: 20,
+  },
+  pickupReminderTextKiosk: {
+    fontSize: 16,
+    lineHeight: 23,
   },
   footerKiosk: {
     paddingTop: 8,

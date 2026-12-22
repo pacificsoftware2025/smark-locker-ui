@@ -51,28 +51,42 @@ const FONT_FAMILY = Platform.select({
 // Defined once outside the component so React never recreates the array on re-renders.
 // `phase` (0 or 0.16..0.84) spreads bubbles across the full screen height immediately on load.
 const LAUNDRY_BUBBLES = [
-  { id: 'b1', leftPct: '3%', size: 84, driver: 0, phase: 0.22, swayPx: 18, tone: 'bright' },
-  { id: 'b2', leftPct: '10%', size: 28, driver: 2, phase: 0.50, swayPx: -12, tone: 'soft' },
-  { id: 'b3', leftPct: '16%', size: 38, driver: 1, phase: 0.68, swayPx: -14, tone: 'soft' },
-  { id: 'b4', leftPct: '21%', size: 24, driver: 3, phase: 0.16, swayPx: 10, tone: 'bright' },
-  { id: 'b5', leftPct: '26%', size: 58, driver: 2, phase: 0.42, swayPx: 16, tone: 'warm' },
-  { id: 'b6', leftPct: '32%', size: 32, driver: 0, phase: 0.76, swayPx: -12, tone: 'warm' },
-  { id: 'b7', leftPct: '38%', size: 28, driver: 3, phase: 0.80, swayPx: -12, tone: 'bright' },
-  { id: 'b8', leftPct: '44%', size: 42, driver: 2, phase: 0.26, swayPx: 14, tone: 'bright' },
-  { id: 'b9', leftPct: '47%', size: 96, driver: 1, phase: 0.18, swayPx: 22, tone: 'soft' },
-  { id: 'b10', leftPct: '53%', size: 30, driver: 3, phase: 0.64, swayPx: 12, tone: 'warm' },
-  { id: 'b11', leftPct: '59%', size: 48, driver: 0, phase: 0.56, swayPx: -18, tone: 'warm' },
-  { id: 'b12', leftPct: '64%', size: 30, driver: 1, phase: 0.84, swayPx: 12, tone: 'soft' },
-  { id: 'b13', leftPct: '70%', size: 74, driver: 3, phase: 0.32, swayPx: 20, tone: 'bright' },
-  { id: 'b14', leftPct: '75%', size: 26, driver: 2, phase: 0.54, swayPx: -10, tone: 'soft' },
-  { id: 'b15', leftPct: '82%', size: 42, driver: 2, phase: 0.74, swayPx: -14, tone: 'warm' },
-  { id: 'b16', leftPct: '88%', size: 92, driver: 0, phase: 0.48, swayPx: -20, tone: 'soft' },
-  { id: 'b17', leftPct: '92%', size: 32, driver: 1, phase: 0.30, swayPx: -12, tone: 'bright' },
-  { id: 'b18', leftPct: '11%', size: 52, driver: 3, phase: 0.0, swayPx: 14, tone: 'warm' },
-  { id: 'b19', leftPct: '34%', size: 68, driver: 2, phase: 0.62, swayPx: -16, tone: 'bright' },
+  { id: 'b1', leftPct: '2%', size: 84, driver: 0, phase: 0.22, swayPx: 18, tone: 'bright' },
+  { id: 'b2', leftPct: '6%', size: 34, driver: 1, phase: 0.82, swayPx: 12, tone: 'bright' },
+  { id: 'b3', leftPct: '9%', size: 28, driver: 2, phase: 0.50, swayPx: -12, tone: 'soft' },
+  { id: 'b4', leftPct: '11%', size: 52, driver: 3, phase: 0.0, swayPx: 14, tone: 'warm' },
+  { id: 'b5', leftPct: '14%', size: 22, driver: 0, phase: 0.36, swayPx: -10, tone: 'bright' },
+  { id: 'b6', leftPct: '16%', size: 38, driver: 1, phase: 0.68, swayPx: -14, tone: 'soft' },
+  { id: 'b7', leftPct: '19%', size: 64, driver: 2, phase: 0.18, swayPx: 16, tone: 'warm' },
+  { id: 'b8', leftPct: '21%', size: 24, driver: 3, phase: 0.58, swayPx: 10, tone: 'bright' },
+  { id: 'b9', leftPct: '25%', size: 58, driver: 2, phase: 0.42, swayPx: 16, tone: 'warm' },
+  { id: 'b10', leftPct: '28%', size: 30, driver: 1, phase: 0.84, swayPx: -12, tone: 'soft' },
+  { id: 'b11', leftPct: '32%', size: 32, driver: 0, phase: 0.76, swayPx: -12, tone: 'warm' },
+  { id: 'b12', leftPct: '34%', size: 68, driver: 2, phase: 0.62, swayPx: -16, tone: 'bright' },
+  { id: 'b13', leftPct: '37%', size: 24, driver: 1, phase: 0.28, swayPx: 12, tone: 'soft' },
+  { id: 'b14', leftPct: '39%', size: 28, driver: 3, phase: 0.80, swayPx: -12, tone: 'bright' },
+  { id: 'b15', leftPct: '42%', size: 54, driver: 0, phase: 0.46, swayPx: 15, tone: 'warm' },
+  { id: 'b16', leftPct: '44%', size: 42, driver: 2, phase: 0.26, swayPx: 14, tone: 'bright' },
+  { id: 'b17', leftPct: '47%', size: 96, driver: 1, phase: 0.18, swayPx: 22, tone: 'soft' },
+  { id: 'b18', leftPct: '50%', size: 26, driver: 3, phase: 0.72, swayPx: -10, tone: 'bright' },
+  { id: 'b19', leftPct: '53%', size: 30, driver: 3, phase: 0.64, swayPx: 12, tone: 'warm' },
   { id: 'b20', leftPct: '56%', size: 62, driver: 1, phase: 0.38, swayPx: 16, tone: 'soft' },
-  { id: 'b21', leftPct: '77%', size: 60, driver: 0, phase: 0.0, swayPx: -16, tone: 'warm' },
-  { id: 'b22', leftPct: '6%', size: 34, driver: 1, phase: 0.82, swayPx: 12, tone: 'bright' },
+  { id: 'b21', leftPct: '59%', size: 48, driver: 0, phase: 0.56, swayPx: -18, tone: 'warm' },
+  { id: 'b22', leftPct: '62%', size: 22, driver: 2, phase: 0.20, swayPx: 11, tone: 'bright' },
+  { id: 'b23', leftPct: '64%', size: 30, driver: 1, phase: 0.84, swayPx: 12, tone: 'soft' },
+  { id: 'b24', leftPct: '67%', size: 56, driver: 0, phase: 0.70, swayPx: -15, tone: 'warm' },
+  { id: 'b25', leftPct: '70%', size: 74, driver: 3, phase: 0.32, swayPx: 20, tone: 'bright' },
+  { id: 'b26', leftPct: '73%', size: 34, driver: 1, phase: 0.16, swayPx: -12, tone: 'soft' },
+  { id: 'b27', leftPct: '75%', size: 26, driver: 2, phase: 0.54, swayPx: -10, tone: 'soft' },
+  { id: 'b28', leftPct: '77%', size: 60, driver: 0, phase: 0.0, swayPx: -16, tone: 'warm' },
+  { id: 'b29', leftPct: '80%', size: 28, driver: 3, phase: 0.44, swayPx: 12, tone: 'bright' },
+  { id: 'b30', leftPct: '82%', size: 42, driver: 2, phase: 0.74, swayPx: -14, tone: 'warm' },
+  { id: 'b31', leftPct: '85%', size: 50, driver: 1, phase: 0.60, swayPx: 14, tone: 'bright' },
+  { id: 'b32', leftPct: '88%', size: 92, driver: 0, phase: 0.48, swayPx: -20, tone: 'soft' },
+  { id: 'b33', leftPct: '91%', size: 26, driver: 2, phase: 0.24, swayPx: -11, tone: 'warm' },
+  { id: 'b34', leftPct: '93%', size: 34, driver: 1, phase: 0.30, swayPx: -12, tone: 'bright' },
+  { id: 'b35', leftPct: '13%', size: 46, driver: 2, phase: 0.78, swayPx: 15, tone: 'soft' },
+  { id: 'b36', leftPct: '52%', size: 78, driver: 0, phase: 0.0, swayPx: -18, tone: 'soft' },
 ];
 
 // Computes seamless upward floating + gentle horizontal sway for a single soap bubble.
@@ -279,29 +293,11 @@ export function HomeScreen(props) {
     lastTapRef.current = now;
   }
 
-  function promptSetupRequired() {
-    if (!isStationBound && isConfigured) {
-      Alert.alert(
-        'Remote Pairing Required',
-        `Station ${stationId} is set up locally but has not been paired yet. Please assign and bind this locker in the Super Admin Portal.`,
-        [{ text: 'OK' }]
-      );
-      return;
-    }
-    Alert.alert(
-      'Machine Setup Required',
-      'This locker station has not been provisioned yet. Please contact a technician or tap "Open Setup" to configure.',
-      [
-        { text: 'Open Setup', onPress: () => { if (onOpenAdmin) onOpenAdmin(); } },
-        { text: 'Cancel', style: 'cancel' },
-      ]
-    );
-  }
-
   // Drop-off validation handler
+  // When the locker is not yet assigned/bound to an operator, both cards are disabled
+  // so customers never trigger a raw system Alert popup (technicians tap the logo or top badge).
   function handleDropoffPress() {
     if (isUnprovisioned) {
-      promptSetupRequired();
       return;
     }
     if (isStationFull) {
@@ -320,7 +316,6 @@ export function HomeScreen(props) {
   // Pick-up validation handler
   function handlePickupPress() {
     if (isUnprovisioned) {
-      promptSetupRequired();
       return;
     }
     if (onStartPickup) {
@@ -565,7 +560,8 @@ export function HomeScreen(props) {
           
           {/* CARD 1: DROP OFF LAUNDRY (Safety Orange Theme) */}
           <TouchableOpacity
-            activeOpacity={isStationFull || isUnprovisioned ? 0.7 : 0.88}
+            activeOpacity={isStationFull ? 0.7 : 0.88}
+            disabled={isUnprovisioned}
             onPress={handleDropoffPress}
             style={[
               styles.actionCard,
@@ -672,7 +668,8 @@ export function HomeScreen(props) {
 
           {/* CARD 2: PICK UP LAUNDRY (Emerald Green Theme) */}
           <TouchableOpacity
-            activeOpacity={isUnprovisioned ? 0.7 : 0.88}
+            activeOpacity={0.88}
+            disabled={isUnprovisioned}
             onPress={handlePickupPress}
             style={[
               styles.actionCard,
