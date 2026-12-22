@@ -47,6 +47,88 @@ const FONT_FAMILY = Platform.select({
   default: 'sans-serif',
 });
 
+// Floating soap-bubble layout for the laundry kiosk backdrop.
+// Defined once outside the component so React never recreates the array on re-renders.
+// `phase` (0 or 0.16..0.84) spreads bubbles across the full screen height immediately on load.
+const LAUNDRY_BUBBLES = [
+  { id: 'b1', leftPct: '3%', size: 84, driver: 0, phase: 0.22, swayPx: 18, tone: 'bright' },
+  { id: 'b2', leftPct: '10%', size: 28, driver: 2, phase: 0.50, swayPx: -12, tone: 'soft' },
+  { id: 'b3', leftPct: '16%', size: 38, driver: 1, phase: 0.68, swayPx: -14, tone: 'soft' },
+  { id: 'b4', leftPct: '21%', size: 24, driver: 3, phase: 0.16, swayPx: 10, tone: 'bright' },
+  { id: 'b5', leftPct: '26%', size: 58, driver: 2, phase: 0.42, swayPx: 16, tone: 'warm' },
+  { id: 'b6', leftPct: '32%', size: 32, driver: 0, phase: 0.76, swayPx: -12, tone: 'warm' },
+  { id: 'b7', leftPct: '38%', size: 28, driver: 3, phase: 0.80, swayPx: -12, tone: 'bright' },
+  { id: 'b8', leftPct: '44%', size: 42, driver: 2, phase: 0.26, swayPx: 14, tone: 'bright' },
+  { id: 'b9', leftPct: '47%', size: 96, driver: 1, phase: 0.18, swayPx: 22, tone: 'soft' },
+  { id: 'b10', leftPct: '53%', size: 30, driver: 3, phase: 0.64, swayPx: 12, tone: 'warm' },
+  { id: 'b11', leftPct: '59%', size: 48, driver: 0, phase: 0.56, swayPx: -18, tone: 'warm' },
+  { id: 'b12', leftPct: '64%', size: 30, driver: 1, phase: 0.84, swayPx: 12, tone: 'soft' },
+  { id: 'b13', leftPct: '70%', size: 74, driver: 3, phase: 0.32, swayPx: 20, tone: 'bright' },
+  { id: 'b14', leftPct: '75%', size: 26, driver: 2, phase: 0.54, swayPx: -10, tone: 'soft' },
+  { id: 'b15', leftPct: '82%', size: 42, driver: 2, phase: 0.74, swayPx: -14, tone: 'warm' },
+  { id: 'b16', leftPct: '88%', size: 92, driver: 0, phase: 0.48, swayPx: -20, tone: 'soft' },
+  { id: 'b17', leftPct: '92%', size: 32, driver: 1, phase: 0.30, swayPx: -12, tone: 'bright' },
+  { id: 'b18', leftPct: '11%', size: 52, driver: 3, phase: 0.0, swayPx: 14, tone: 'warm' },
+  { id: 'b19', leftPct: '34%', size: 68, driver: 2, phase: 0.62, swayPx: -16, tone: 'bright' },
+  { id: 'b20', leftPct: '56%', size: 62, driver: 1, phase: 0.38, swayPx: 16, tone: 'soft' },
+  { id: 'b21', leftPct: '77%', size: 60, driver: 0, phase: 0.0, swayPx: -16, tone: 'warm' },
+  { id: 'b22', leftPct: '6%', size: 34, driver: 1, phase: 0.82, swayPx: 12, tone: 'bright' },
+];
+
+// Computes seamless upward floating + gentle horizontal sway for a single soap bubble.
+// In Vanilla JS analogy: like a CSS @keyframes floatUp animation that wraps invisibly at opacity 0.
+function buildBubbleAnimatedStyle(driverAnim, screenHeight, phase, size, swayPx) {
+  const topY = -(size + 32);
+  const bottomY = screenHeight + 32;
+  const span = bottomY - topY;
+
+  const translateX = driverAnim.interpolate({
+    inputRange: [0, 0.25, 0.5, 0.75, 1],
+    outputRange: [0, swayPx, 0, -swayPx, 0],
+  });
+
+  if (phase === 0) {
+    return {
+      opacity: driverAnim.interpolate({
+        inputRange: [0, 0.1, 0.86, 1],
+        outputRange: [0, 1, 1, 0],
+      }),
+      transform: [
+        {
+          translateY: driverAnim.interpolate({
+            inputRange: [0, 1],
+            outputRange: [bottomY, topY],
+          }),
+        },
+        { translateX },
+      ],
+    };
+  }
+
+  const startY = bottomY - phase * span;
+  const wrapT = 1 - phase;
+  const fadeOutStart = wrapT - 0.08;
+  const wrapBefore = wrapT - 0.005;
+  const wrapAfter = wrapT + 0.005;
+  const fadeInEnd = wrapT + 0.08;
+
+  return {
+    opacity: driverAnim.interpolate({
+      inputRange: [0, fadeOutStart, wrapBefore, wrapAfter, fadeInEnd, 1],
+      outputRange: [1, 1, 0, 0, 1, 1],
+    }),
+    transform: [
+      {
+        translateY: driverAnim.interpolate({
+          inputRange: [0, wrapBefore, wrapAfter, 1],
+          outputRange: [startY, topY, bottomY, startY],
+        }),
+      },
+      { translateX },
+    ],
+  };
+}
+
 export function HomeScreen(props) {
   const onStartDropoff = props.onStartDropoff;
   const onStartPickup = props.onStartPickup;
@@ -87,46 +169,32 @@ export function HomeScreen(props) {
 
   // Animated.Value works like a smooth CSS @keyframes driver in Vanilla JS,
   // running on Android's native GPU thread (60fps) without re-rendering React state.
-  const wavePrimaryAnim = useRef(new Animated.Value(0)).current;
-  const waveSecondaryAnim = useRef(new Animated.Value(0)).current;
+  const bubbleLoopA = useRef(new Animated.Value(0)).current;
+  const bubbleLoopB = useRef(new Animated.Value(0)).current;
+  const bubbleLoopC = useRef(new Animated.Value(0)).current;
+  const bubbleLoopD = useRef(new Animated.Value(0)).current;
   const onlinePulseAnim = useRef(new Animated.Value(0)).current;
 
   useEffect(function () {
     const useNative = Platform.OS !== 'web';
 
-    const waveOneLoop = Animated.loop(
-      Animated.sequence([
-        Animated.timing(wavePrimaryAnim, {
+    function startFloatLoop(animValue, durationMs) {
+      const loop = Animated.loop(
+        Animated.timing(animValue, {
           toValue: 1,
-          duration: 3600,
-          easing: Easing.inOut(Easing.sin),
+          duration: durationMs,
+          easing: Easing.linear,
           useNativeDriver: useNative,
-        }),
-        Animated.timing(wavePrimaryAnim, {
-          toValue: 0,
-          duration: 3600,
-          easing: Easing.inOut(Easing.sin),
-          useNativeDriver: useNative,
-        }),
-      ])
-    );
+        })
+      );
+      loop.start();
+      return loop;
+    }
 
-    const waveTwoLoop = Animated.loop(
-      Animated.sequence([
-        Animated.timing(waveSecondaryAnim, {
-          toValue: 1,
-          duration: 4600,
-          easing: Easing.inOut(Easing.sin),
-          useNativeDriver: useNative,
-        }),
-        Animated.timing(waveSecondaryAnim, {
-          toValue: 0,
-          duration: 4600,
-          easing: Easing.inOut(Easing.sin),
-          useNativeDriver: useNative,
-        }),
-      ])
-    );
+    const loopA = startFloatLoop(bubbleLoopA, 9500);
+    const loopB = startFloatLoop(bubbleLoopB, 12000);
+    const loopC = startFloatLoop(bubbleLoopC, 14500);
+    const loopD = startFloatLoop(bubbleLoopD, 17000);
 
     const pulseLoop = Animated.loop(
       Animated.sequence([
@@ -145,142 +213,19 @@ export function HomeScreen(props) {
       ])
     );
 
-    waveOneLoop.start();
-    waveTwoLoop.start();
     pulseLoop.start();
 
     return function () {
-      waveOneLoop.stop();
-      waveTwoLoop.stop();
+      loopA.stop();
+      loopB.stop();
+      loopC.stop();
+      loopD.stop();
       pulseLoop.stop();
     };
-  }, [wavePrimaryAnim, waveSecondaryAnim, onlinePulseAnim]);
+  }, [bubbleLoopA, bubbleLoopB, bubbleLoopC, bubbleLoopD, onlinePulseAnim]);
 
-  // Responsive wave dome geometry scaled to current screen dimensions so the wave motion
-  // is unmistakably visible across the top, middle, and bottom of bright kiosk tablets.
-  const topWaveWidth = Math.max(640, Math.round(screenWidth * 1.95));
-  const topWaveHeight = Math.max(460, Math.round(screenWidth * 1.25));
-  const topWaveDrop = Math.round(screenHeight * 0.22);
-  const midRibbonWidth = Math.max(580, Math.round(screenWidth * 1.7));
-  const midRibbonHeight = Math.max(240, Math.round(screenHeight * 0.24));
-  const bottomWaveWidth = Math.max(760, Math.round(screenWidth * 2.25));
-  const bottomWaveHeight = Math.max(600, Math.round(screenWidth * 1.6));
-  const bottomWaveRise = Math.round(screenHeight * 0.34);
-
-  const topWaveTransform = {
-    transform: [
-      {
-        translateX: wavePrimaryAnim.interpolate({
-          inputRange: [0, 1],
-          outputRange: [-65, 65],
-        }),
-      },
-      {
-        translateY: wavePrimaryAnim.interpolate({
-          inputRange: [0, 1],
-          outputRange: [-14, 18],
-        }),
-      },
-      {
-        rotate: wavePrimaryAnim.interpolate({
-          inputRange: [0, 1],
-          outputRange: ['-5deg', '5deg'],
-        }),
-      },
-    ],
-  };
-
-  const midWaveTransform = {
-    transform: [
-      {
-        translateX: waveSecondaryAnim.interpolate({
-          inputRange: [0, 1],
-          outputRange: [70, -70],
-        }),
-      },
-      {
-        translateY: waveSecondaryAnim.interpolate({
-          inputRange: [0, 1],
-          outputRange: [20, -20],
-        }),
-      },
-      {
-        rotate: waveSecondaryAnim.interpolate({
-          inputRange: [0, 1],
-          outputRange: ['-7deg', '5deg'],
-        }),
-      },
-    ],
-  };
-
-  const bottomBackWaveTransform = {
-    transform: [
-      {
-        translateX: wavePrimaryAnim.interpolate({
-          inputRange: [0, 1],
-          outputRange: [-78, 78],
-        }),
-      },
-      {
-        translateY: wavePrimaryAnim.interpolate({
-          inputRange: [0, 1],
-          outputRange: [14, -22],
-        }),
-      },
-      {
-        rotate: wavePrimaryAnim.interpolate({
-          inputRange: [0, 1],
-          outputRange: ['-6deg', '6deg'],
-        }),
-      },
-    ],
-  };
-
-  const bottomFrontWaveTransform = {
-    transform: [
-      {
-        translateX: waveSecondaryAnim.interpolate({
-          inputRange: [0, 1],
-          outputRange: [82, -82],
-        }),
-      },
-      {
-        translateY: waveSecondaryAnim.interpolate({
-          inputRange: [0, 1],
-          outputRange: [-16, 18],
-        }),
-      },
-      {
-        rotate: waveSecondaryAnim.interpolate({
-          inputRange: [0, 1],
-          outputRange: ['6deg', '-6deg'],
-        }),
-      },
-    ],
-  };
-
-  const bottomCrestWaveTransform = {
-    transform: [
-      {
-        translateX: wavePrimaryAnim.interpolate({
-          inputRange: [0, 1],
-          outputRange: [54, -54],
-        }),
-      },
-      {
-        translateY: wavePrimaryAnim.interpolate({
-          inputRange: [0, 1],
-          outputRange: [-10, 14],
-        }),
-      },
-      {
-        rotate: wavePrimaryAnim.interpolate({
-          inputRange: [0, 1],
-          outputRange: ['4deg', '-4deg'],
-        }),
-      },
-    ],
-  };
+  const bubbleDrivers = [bubbleLoopA, bubbleLoopB, bubbleLoopC, bubbleLoopD];
+  const bubbleScale = isKioskPortrait ? 1.18 : 1.0;
 
   const onlinePulseStyle = {
     opacity: onlinePulseAnim.interpolate({
@@ -404,82 +349,75 @@ export function HomeScreen(props) {
 
   return (
     <SafeAreaView style={styles.safeArea}>
-      {/* Living Ambient Wave Backdrop (GPU-animated, clearly visible and non-interactive) */}
+      {/* Living Laundry Soap-Bubble Backdrop (GPU-animated, warm light orange, non-interactive) */}
       <View pointerEvents="none" style={styles.ambientLayer}>
-        {/* Upper sweeping warm orange wave */}
-        <Animated.View
-          style={[
-            styles.ambientOrbOrange,
-            {
-              width: topWaveWidth,
-              height: topWaveHeight,
-              borderRadius: Math.round(topWaveWidth * 0.45),
-              top: -(topWaveHeight - topWaveDrop),
-              left: -Math.round((topWaveWidth - screenWidth) * 0.45),
-            },
-            topWaveTransform,
-          ]}
-        />
+        {/* Soft warm orange top & bottom ambient glow so the canvas stays bright and branded */}
+        <View style={styles.ambientGlowTop} />
+        <View style={styles.ambientGlowBottom} />
 
-        {/* Mid flowing emerald ribbon peeking cleanly across the middle canvas */}
-        <Animated.View
-          style={[
-            styles.ambientOrbEmerald,
-            {
-              width: midRibbonWidth,
-              height: midRibbonHeight,
-              borderRadius: Math.round(midRibbonHeight * 0.9),
-              top: Math.round(screenHeight * 0.46),
-              left: -Math.round((midRibbonWidth - screenWidth) * 0.5),
-            },
-            midWaveTransform,
-          ]}
-        />
+        {/* Rising glossy soap bubbles representing fresh laundry wash & rinse */}
+        {LAUNDRY_BUBBLES.map(function (bubble) {
+          const diameter = Math.round(bubble.size * bubbleScale);
+          const driverAnim = bubbleDrivers[bubble.driver];
+          const animStyle = buildBubbleAnimatedStyle(
+            driverAnim,
+            screenHeight,
+            bubble.phase,
+            diameter,
+            bubble.swayPx
+          );
 
-        {/* Bottom rolling orange wave crest */}
-        <Animated.View
-          style={[
-            styles.ambientWaveBack,
-            {
-              width: bottomWaveWidth,
-              height: bottomWaveHeight,
-              borderRadius: Math.round(bottomWaveWidth * 0.42),
-              bottom: -(bottomWaveHeight - bottomWaveRise),
-              left: -Math.round((bottomWaveWidth - screenWidth) * 0.52),
-            },
-            bottomBackWaveTransform,
-          ]}
-        />
+          let toneStyle = styles.bubbleToneWarm;
+          if (bubble.tone === 'bright') {
+            toneStyle = styles.bubbleToneBright;
+          } else if (bubble.tone === 'soft') {
+            toneStyle = styles.bubbleToneSoft;
+          }
 
-        {/* Bottom rolling emerald counter-wave crest */}
-        <Animated.View
-          style={[
-            styles.ambientWaveFront,
-            {
-              width: bottomWaveWidth,
-              height: bottomWaveHeight,
-              borderRadius: Math.round(bottomWaveWidth * 0.40),
-              bottom: -(bottomWaveHeight - Math.round(bottomWaveRise * 0.80)),
-              right: -Math.round((bottomWaveWidth - screenWidth) * 0.48),
-            },
-            bottomFrontWaveTransform,
-          ]}
-        />
-
-        {/* Lower foreground amber swell */}
-        <Animated.View
-          style={[
-            styles.ambientWaveCrest,
-            {
-              width: bottomWaveWidth,
-              height: bottomWaveHeight,
-              borderRadius: Math.round(bottomWaveWidth * 0.44),
-              bottom: -(bottomWaveHeight - Math.round(bottomWaveRise * 0.52)),
-              left: -Math.round((bottomWaveWidth - screenWidth) * 0.46),
-            },
-            bottomCrestWaveTransform,
-          ]}
-        />
+          return (
+            <Animated.View
+              key={bubble.id}
+              style={[
+                styles.soapBubble,
+                toneStyle,
+                {
+                  left: bubble.leftPct,
+                  width: diameter,
+                  height: diameter,
+                  borderRadius: Math.round(diameter / 2),
+                },
+                animStyle,
+              ]}
+            >
+              {/* Glossy top-left specular shine that makes each circle read as a real soap bubble */}
+              <View
+                style={[
+                  styles.bubbleShineMain,
+                  {
+                    width: Math.max(6, Math.round(diameter * 0.30)),
+                    height: Math.max(4, Math.round(diameter * 0.17)),
+                    borderRadius: Math.round(diameter * 0.15),
+                    top: Math.round(diameter * 0.15),
+                    left: Math.round(diameter * 0.18),
+                  },
+                ]}
+              />
+              {/* Tiny secondary sparkle dot */}
+              <View
+                style={[
+                  styles.bubbleShineDot,
+                  {
+                    width: Math.max(3, Math.round(diameter * 0.11)),
+                    height: Math.max(3, Math.round(diameter * 0.11)),
+                    borderRadius: Math.round(diameter * 0.06),
+                    top: Math.round(diameter * 0.37),
+                    left: Math.round(diameter * 0.14),
+                  },
+                ]}
+              />
+            </Animated.View>
+          );
+        })}
       </View>
 
       <ScrollView
@@ -975,7 +913,7 @@ export function HomeScreen(props) {
           {/* 5. FOOTER / QUIET STATUS BAR */}
           <View style={[styles.footerBar, isKioskPortrait && styles.footerBarKiosk]}>
             <Text style={[styles.footerText, isKioskPortrait && styles.footerTextKiosk]}>
-              Powered by <Text style={{ fontWeight: '800', color: COLORS.slate700 }}>Grab n Go Bar</Text>
+              Powered by <Text style={styles.footerBrandText}>Grab n Go Bar</Text>
             </Text>
           </View>
         </View>
@@ -988,7 +926,7 @@ export function HomeScreen(props) {
 const styles = StyleSheet.create({
   safeArea: {
     flex: 1,
-    backgroundColor: '#fff9f5',
+    backgroundColor: '#fffaf5',
     position: 'relative',
     overflow: 'hidden',
   },
@@ -997,36 +935,52 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
     zIndex: 0,
   },
-  ambientOrbOrange: {
+  ambientGlowTop: {
     position: 'absolute',
+    top: -180,
+    right: -120,
+    width: 460,
+    height: 460,
+    borderRadius: 230,
+    backgroundColor: 'rgba(253, 186, 116, 0.22)',
+  },
+  ambientGlowBottom: {
+    position: 'absolute',
+    bottom: -200,
+    left: -130,
+    width: 520,
+    height: 520,
+    borderRadius: 260,
+    backgroundColor: 'rgba(251, 146, 60, 0.16)',
+  },
+  soapBubble: {
+    position: 'absolute',
+    top: 0,
+    overflow: 'hidden',
+  },
+  bubbleToneBright: {
     backgroundColor: 'rgba(251, 146, 60, 0.22)',
-    borderBottomWidth: 2,
-    borderColor: 'rgba(234, 88, 12, 0.24)',
+    borderWidth: 1.5,
+    borderColor: 'rgba(249, 115, 22, 0.38)',
   },
-  ambientOrbEmerald: {
-    position: 'absolute',
-    backgroundColor: 'rgba(16, 185, 129, 0.16)',
-    borderTopWidth: 2,
-    borderBottomWidth: 2,
-    borderColor: 'rgba(5, 150, 105, 0.22)',
+  bubbleToneWarm: {
+    backgroundColor: 'rgba(253, 186, 116, 0.24)',
+    borderWidth: 1.5,
+    borderColor: 'rgba(251, 146, 60, 0.34)',
   },
-  ambientWaveBack: {
-    position: 'absolute',
-    backgroundColor: 'rgba(234, 88, 12, 0.18)',
-    borderTopWidth: 2.5,
-    borderColor: 'rgba(234, 88, 12, 0.34)',
+  bubbleToneSoft: {
+    backgroundColor: 'rgba(254, 215, 170, 0.28)',
+    borderWidth: 1.5,
+    borderColor: 'rgba(251, 146, 60, 0.28)',
   },
-  ambientWaveFront: {
+  bubbleShineMain: {
     position: 'absolute',
-    backgroundColor: 'rgba(5, 150, 105, 0.17)',
-    borderTopWidth: 2.5,
-    borderColor: 'rgba(16, 185, 129, 0.34)',
+    backgroundColor: 'rgba(255, 255, 255, 0.86)',
+    transform: [{ rotate: '-32deg' }],
   },
-  ambientWaveCrest: {
+  bubbleShineDot: {
     position: 'absolute',
-    backgroundColor: 'rgba(251, 146, 60, 0.20)',
-    borderTopWidth: 2,
-    borderColor: 'rgba(255, 255, 255, 0.55)',
+    backgroundColor: 'rgba(255, 255, 255, 0.72)',
   },
   scrollView: {
     flex: 1,
@@ -1078,8 +1032,8 @@ const styles = StyleSheet.create({
   clockText: {
     fontFamily: FONT_FAMILY,
     fontSize: 16,
-    fontWeight: '700',
-    color: '#334155',
+    fontWeight: '800',
+    color: '#0f172a',
   },
   stationBadge: {
     flexDirection: 'row',
@@ -1117,7 +1071,7 @@ const styles = StyleSheet.create({
     fontFamily: FONT_FAMILY,
     fontSize: 12,
     fontWeight: '800',
-    color: '#475569',
+    color: '#1e293b',
     letterSpacing: 0.3,
   },
   infoBtn: {
@@ -1134,7 +1088,7 @@ const styles = StyleSheet.create({
     fontFamily: FONT_FAMILY,
     fontSize: 15,
     fontWeight: '800',
-    color: '#64748b',
+    color: '#1e293b',
   },
 
   // -------------------------------------------------------------
@@ -1159,8 +1113,11 @@ const styles = StyleSheet.create({
   subHeadline: {
     fontFamily: FONT_FAMILY,
     fontSize: 13,
-    fontWeight: '500',
-    color: '#64748b',
+    fontWeight: '600',
+    color: '#1e293b',
+    textShadowColor: 'rgba(255, 250, 245, 0.92)',
+    textShadowOffset: { width: 0, height: 0 },
+    textShadowRadius: 6,
   },
 
   // -------------------------------------------------------------
@@ -1377,8 +1334,11 @@ const styles = StyleSheet.create({
   guideSubtitle: {
     fontFamily: FONT_FAMILY,
     fontSize: 12,
-    fontWeight: '500',
-    color: '#64748b',
+    fontWeight: '600',
+    color: '#1e293b',
+    textShadowColor: 'rgba(255, 250, 245, 0.92)',
+    textShadowOffset: { width: 0, height: 0 },
+    textShadowRadius: 6,
   },
   stepsRow: {
     flexDirection: 'row',
@@ -1457,10 +1417,18 @@ const styles = StyleSheet.create({
   footerText: {
     fontFamily: FONT_FAMILY,
     fontSize: 12,
-    fontWeight: '600',
-    color: '#94a3b8',
+    fontWeight: '500',
+    color: '#475569',
     letterSpacing: 0.3,
     textAlign: 'center',
+    textShadowColor: 'rgba(255, 250, 245, 0.92)',
+    textShadowOffset: { width: 0, height: 0 },
+    textShadowRadius: 6,
+  },
+  footerBrandText: {
+    fontFamily: FONT_FAMILY,
+    fontWeight: '900',
+    color: '#0f172a',
   },
   footerTextKiosk: {
     fontSize: 14,
