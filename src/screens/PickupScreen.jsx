@@ -5,6 +5,7 @@ import {
   TouchableOpacity,
   StyleSheet,
   ActivityIndicator,
+  ScrollView,
   useWindowDimensions,
 } from 'react-native';
 import { COLORS, FONTS } from '../theme';
@@ -444,7 +445,12 @@ export function PickupScreen(props) {
           )}
         </View>
       ) : (
-        <View style={styles.body}>
+        <ScrollView
+          style={styles.bodyScroll}
+          contentContainerStyle={styles.body}
+          showsVerticalScrollIndicator={false}
+          keyboardShouldPersistTaps="handled"
+        >
           <View style={styles.titleGroup}>
             <Text style={[styles.mainTitle, isKioskPortrait && styles.mainTitleKiosk]}>
               Enter Claim PIN
@@ -533,7 +539,7 @@ export function PickupScreen(props) {
               </Text>
             </TouchableOpacity>
           </View>
-        </View>
+        </ScrollView>
       )}
 
       {/* ------------------------------------------------------------- */}
@@ -858,7 +864,13 @@ const styles = StyleSheet.create({
   faceFooterHintKiosk: {
     fontSize: 17,
   },
+  bodyScroll: {
+    flex: 1,
+    width: '100%',
+  },
   body: {
+    flexGrow: 1,
+    justifyContent: 'center',
     alignItems: 'center',
     paddingVertical: 12,
     gap: 18,

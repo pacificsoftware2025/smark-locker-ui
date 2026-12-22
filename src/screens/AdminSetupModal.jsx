@@ -7,6 +7,7 @@ import {
   StyleSheet,
   Modal,
   ScrollView,
+  KeyboardAvoidingView,
   ActivityIndicator,
   Alert,
   AppState,
@@ -938,11 +939,17 @@ export function AdminSetupModal(props) {
 
   return (
     <Modal visible={visible} transparent={true} animationType="fade" onRequestClose={onClose}>
-      <View
-        style={[styles.overlay, isMobile && styles.overlayMobile]}
-        onTouchStart={resetAdminIdleTimer}
-        onMouseDown={resetAdminIdleTimer}
+      {/* Separate Android Dialog window: KeyboardAvoidingView keeps setup inputs and Save CTA
+          visible above the on-screen keyboard on portrait kiosk tablets. */}
+      <KeyboardAvoidingView
+        behavior={Platform.OS === 'web' ? undefined : 'padding'}
+        style={{ flex: 1, width: '100%' }}
       >
+        <View
+          style={[styles.overlay, isMobile && styles.overlayMobile]}
+          onTouchStart={resetAdminIdleTimer}
+          onMouseDown={resetAdminIdleTimer}
+        >
         <View
           style={[
             styles.card,
@@ -2142,7 +2149,8 @@ export function AdminSetupModal(props) {
           )}
 
         </View>
-      </View>
+        </View>
+      </KeyboardAvoidingView>
     </Modal>
   );
 }

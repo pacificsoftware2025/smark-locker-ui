@@ -5,6 +5,7 @@ import {
   TouchableOpacity,
   StyleSheet,
   Image,
+  ScrollView,
   useWindowDimensions,
 } from 'react-native';
 import { COLORS, FONTS } from '../theme';
@@ -40,14 +41,23 @@ export function DoorOpenScreen(props) {
 
   let qrSize = 168;
   if (isKioskPortrait) {
-    const rawQr = Math.round(Math.min(screenWidth * 0.48, screenHeight * 0.29));
-    qrSize = Math.max(275, Math.min(370, rawQr));
+    const rawQr = Math.round(Math.min(screenWidth * 0.48, screenHeight * 0.28));
+    if (screenHeight < 1050) {
+      // Shorter portrait tablets (540x960 or 600x1024 dp): comfortable 210-260 dp QR
+      // so the Done button and steps never clip vertically.
+      qrSize = Math.max(210, Math.min(260, rawQr));
+    } else {
+      // Taller portrait kiosks (1280+ dp): generous 275-360 dp QR for easy standing scan.
+      qrSize = Math.max(275, Math.min(360, rawQr));
+    }
   }
 
   // Tracks whether the magnetic door sensor observed the door open before closing
   // (Prevents premature auto-advance when running on a phone/emulator without sensors)
   const hasObservedDoorOpenRef = useRef(false);
   const hasTriggeredPostCloseRef = useRef(false);
+  // Prevents overlapping RS485 serial reads if a sensor check takes longer than 1 second
+  const sensorPollInFlightRef = useRef(false);
 
   let trackingUrl = ENV.smartLockerWebUrl;
   if (orderId) {
@@ -104,7 +114,12 @@ export function DoorOpenScreen(props) {
     }
 
     let isCancelled = false;
+    sensorPollInFlightRef.current = false;
     const sensorTimer = setInterval(async function () {
+      if (isCancelled || sensorPollInFlightRef.current) {
+        return;
+      }
+      sensorPollInFlightRef.current = true;
       try {
         const isOpen = await isLockerBoxOpen(1, boxNumber);
         if (isCancelled) return;
@@ -121,11 +136,14 @@ export function DoorOpenScreen(props) {
         }
       } catch (err) {
         // Ignore transient sensor read errors; manual CTA remains available
+      } finally {
+        sensorPollInFlightRef.current = false;
       }
     }, 1000);
 
     return function () {
       isCancelled = true;
+      sensorPollInFlightRef.current = false;
       clearInterval(sensorTimer);
     };
   }, [flowType, orderId, assignedBox, onFinish]);
@@ -164,8 +182,12 @@ export function DoorOpenScreen(props) {
         </View>
       </View>
 
-      {/* 2. Main Kiosk Content */}
-      <View style={[styles.mainContent, isKioskPortrait && styles.mainContentKiosk]}>
+      {/* 2. Main Kiosk Content (Scrollable so shorter 800-1024 dp tablets never clip QR or Done CTA) */}
+      <ScrollView
+        style={styles.mainScroll}
+        contentContainerStyle={[styles.mainContent, isKioskPortrait && styles.mainContentKiosk]}
+        showsVerticalScrollIndicator={false}
+      >
         {/* Bold Dark-Slate Hero Banner */}
         <View style={[styles.heroBanner, isKioskPortrait && styles.heroBannerKiosk]}>
           <View style={styles.heroTopRow}>
@@ -269,7 +291,7 @@ export function DoorOpenScreen(props) {
             </Text>
           </View>
         )}
-      </View>
+      </ScrollView>
 
       {/* 3. Primary Theme CTA Button */}
       <View style={[styles.footer, isKioskPortrait && styles.footerKiosk]}>
@@ -335,8 +357,12 @@ const styles = StyleSheet.create({
   },
 
   // Main Content
-  mainContent: {
+  mainScroll: {
     flex: 1,
+    width: '100%',
+  },
+  mainContent: {
+    flexGrow: 1,
     justifyContent: 'center',
     width: '100%',
     gap: 14,

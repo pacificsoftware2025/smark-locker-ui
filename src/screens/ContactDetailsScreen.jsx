@@ -34,6 +34,7 @@ const FONT_FAMILY = Platform.select({
 export function ContactDetailsScreen(props) {
   const onCancel = props.onCancel;
   const onNext = props.onNext;
+  const onUserInteraction = props.onUserInteraction;
   const initialData = props.initialData || {};
 
   // Detect tall portrait kiosk tablets so form inputs and typography fill the screen cleanly
@@ -456,7 +457,11 @@ export function ContactDetailsScreen(props) {
         animationType="fade"
         onRequestClose={function () { setShowPrivacyModal(false); }}
       >
-        <View style={styles.modalOverlay}>
+        <View
+          style={styles.modalOverlay}
+          onTouchStart={onUserInteraction}
+          onMouseDown={onUserInteraction}
+        >
           <View style={[styles.modalCard, isKioskPortrait && styles.modalCardKiosk]}>
             <View style={styles.modalHeader}>
               <Text style={[styles.modalTitle, isKioskPortrait && styles.modalTitleKiosk]}>

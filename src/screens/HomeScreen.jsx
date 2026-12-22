@@ -66,6 +66,7 @@ export function HomeScreen(props) {
   const { width: screenWidth, height: screenHeight } = useWindowDimensions();
   const isCompact = screenWidth < 540;
   const isKioskPortrait = !isCompact && screenHeight >= 800;
+  const isNarrowPortraitTablet = isKioskPortrait && screenWidth < 680;
   const isLargeKiosk = !isCompact && screenWidth >= 900 && screenHeight >= 1400;
 
   // Dynamic portrait kiosk proportions so the 2 main action buttons always dominate the screen
@@ -688,6 +689,7 @@ export function HomeScreen(props) {
                   styles.cardTitle,
                   isCompact && styles.cardTitleCompact,
                   isKioskPortrait && styles.cardTitleKiosk,
+                  isNarrowPortraitTablet && styles.cardTitleNarrowKiosk,
                   isLargeKiosk && styles.cardTitleLargeKiosk,
                 ]}
               >
@@ -798,6 +800,7 @@ export function HomeScreen(props) {
                   styles.cardTitle,
                   isCompact && styles.cardTitleCompact,
                   isKioskPortrait && styles.cardTitleKiosk,
+                  isNarrowPortraitTablet && styles.cardTitleNarrowKiosk,
                   isLargeKiosk && styles.cardTitleLargeKiosk,
                 ]}
               >
@@ -1597,6 +1600,11 @@ const styles = StyleSheet.create({
     fontSize: 38,
     lineHeight: 44,
     letterSpacing: -0.6,
+  },
+  cardTitleNarrowKiosk: {
+    fontSize: 30,
+    lineHeight: 36,
+    letterSpacing: -0.5,
   },
   cardTitleLargeKiosk: {
     fontSize: 48,

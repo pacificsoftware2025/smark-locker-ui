@@ -7,6 +7,8 @@ import {
   StyleSheet,
   Modal,
   ScrollView,
+  KeyboardAvoidingView,
+  Platform,
   useWindowDimensions,
 } from 'react-native';
 import { FONTS } from '../theme';
@@ -129,13 +131,19 @@ export function IncomingPairingModal(props) {
 
   return (
     <Modal visible={visible} transparent={true} animationType="fade" onRequestClose={onDecline}>
-      <View style={styles.overlay}>
-        <ScrollView
-          style={styles.modalScrollWrap}
-          contentContainerStyle={styles.modalScrollContent}
-          keyboardShouldPersistTaps="handled"
-          showsVerticalScrollIndicator={false}
-        >
+      {/* Separate Android Dialog window: KeyboardAvoidingView keeps the 6-digit code input
+          and Approve/Decline buttons visible above the soft keyboard. */}
+      <KeyboardAvoidingView
+        behavior={Platform.OS === 'web' ? undefined : 'padding'}
+        style={{ flex: 1, width: '100%' }}
+      >
+        <View style={styles.overlay}>
+          <ScrollView
+            style={styles.modalScrollWrap}
+            contentContainerStyle={styles.modalScrollContent}
+            keyboardShouldPersistTaps="handled"
+            showsVerticalScrollIndicator={false}
+          >
           <View style={[styles.card, isKioskPortrait && styles.cardKiosk]}>
             
             {/* TOP ACCENT HEADER */}
@@ -275,8 +283,9 @@ export function IncomingPairingModal(props) {
             </View>
 
           </View>
-        </ScrollView>
-      </View>
+          </ScrollView>
+        </View>
+      </KeyboardAvoidingView>
     </Modal>
   );
 }

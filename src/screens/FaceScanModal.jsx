@@ -7,6 +7,7 @@ import {
   TouchableOpacity,
   ActivityIndicator,
   ScrollView,
+  KeyboardAvoidingView,
   StyleSheet,
   Platform,
   useWindowDimensions,
@@ -466,13 +467,19 @@ export function FaceScanModal(props) {
         animationType="fade"
         onRequestClose={handleRescanFromContactModal}
       >
-        <View style={styles.modalOverlay} onTouchStart={notifyInteraction}>
-          <ScrollView
-            style={styles.modalScrollWrap}
-            contentContainerStyle={styles.modalScrollContent}
-            keyboardShouldPersistTaps="handled"
-            showsVerticalScrollIndicator={false}
-          >
+        {/* React Native <Modal> renders in a separate Android Dialog window, so wrap with
+            KeyboardAvoidingView to keep the phone input and submit button above the keyboard. */}
+        <KeyboardAvoidingView
+          behavior={Platform.OS === 'web' ? undefined : 'padding'}
+          style={{ flex: 1, width: '100%' }}
+        >
+          <View style={styles.modalOverlay} onTouchStart={notifyInteraction}>
+            <ScrollView
+              style={styles.modalScrollWrap}
+              contentContainerStyle={styles.modalScrollContent}
+              keyboardShouldPersistTaps="handled"
+              showsVerticalScrollIndicator={false}
+            >
           <View style={[styles.modalCard, isKioskPortrait && styles.modalCardKiosk]}>
             <View style={styles.modalHeaderRow}>
               <View style={styles.verifiedBadge}>
@@ -615,8 +622,9 @@ export function FaceScanModal(props) {
               </TouchableOpacity>
             </View>
           </View>
-          </ScrollView>
-        </View>
+            </ScrollView>
+          </View>
+        </KeyboardAvoidingView>
       </Modal>
 
       {/* RA 10173 Full Privacy Policy Modal */}

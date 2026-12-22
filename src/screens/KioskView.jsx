@@ -879,6 +879,7 @@ export function KioskView() {
           <ContactDetailsScreen
             onCancel={handleResetToHome}
             onNext={handleContactComplete}
+            onUserInteraction={handleUserScreenInteraction}
             initialData={sessionOrder}
           />
         )}
