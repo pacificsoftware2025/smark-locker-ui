@@ -9,6 +9,7 @@ import {
   ScrollView,
   ActivityIndicator,
   Alert,
+  AppState,
   Platform,
   useWindowDimensions,
 } from 'react-native';
@@ -144,6 +145,31 @@ export function AdminSetupModal(props) {
   const [isCycleTesting, setIsCycleTesting] = useState(false);
   const cycleTestingRef = useRef(false);
   const adminIdleTimerRef = useRef(null);
+  // Track action timeouts in refs (like clearTimeout(timerId) in Vanilla JS) so closing
+  // or unmounting the modal immediately cancels any pending auto-close or door-reset timer.
+  const saveCloseTimerRef = useRef(null);
+  const testDoorResetTimerRef = useRef(null);
+  // Track previous open state & stationId so background polling updates to bindingStatus
+  // or operatorName never overwrite unsaved edits the technician is currently typing.
+  const prevVisibleRef = useRef(false);
+  const prevSyncedStationIdRef = useRef(null);
+
+  function clearAdminActionTimers() {
+    if (saveCloseTimerRef.current) {
+      clearTimeout(saveCloseTimerRef.current);
+      saveCloseTimerRef.current = null;
+    }
+    if (testDoorResetTimerRef.current) {
+      clearTimeout(testDoorResetTimerRef.current);
+      testDoorResetTimerRef.current = null;
+    }
+  }
+
+  useEffect(function () {
+    return function () {
+      clearAdminActionTimers();
+    };
+  }, []);
 
   // 120-second idle auto-lock so unattended technician portals lock & close cleanly
   function resetAdminIdleTimer() {
@@ -183,22 +209,37 @@ export function AdminSetupModal(props) {
     };
   }, [visible]);
 
-  // 1. Sync form inputs whenever the modal opens or parent machineConfig updates (e.g. after Unbind).
-  // When the modal closes (!visible), immediately stop any active Sequential Cycle Test
-  // and reset viewState back to 'AUTH' so reopening always requires the Master PIN again.
+  // 1. Sync editable form inputs ONLY when the modal opens (false -> true) or stationId changes
+  // (e.g. station deleted/reset), so background polling updates never wipe unsaved technician edits.
+  // When the modal closes (!visible), immediately stop any active Sequential Cycle Test, clear
+  // pending timers, and reset viewState back to 'AUTH' so reopening requires the Master PIN again.
   useEffect(
     function () {
       if (!visible) {
+        prevVisibleRef.current = false;
+        clearAdminActionTimers();
         cycleTestingRef.current = false;
         setIsCycleTesting(false);
         setTestingDoor(null);
         setTestStatusMessage('');
+        setIsSavedFeedback(false);
+        setSaveStatusText('');
         setViewState('AUTH');
         setPinInput('');
         setAuthError('');
         setActiveTab('identity');
         return;
       }
+
+      const justOpened = !prevVisibleRef.current;
+      const stationIdChanged = prevSyncedStationIdRef.current !== currentConfig.stationId;
+      prevVisibleRef.current = true;
+
+      if (!justOpened && !stationIdChanged) {
+        return;
+      }
+
+      prevSyncedStationIdRef.current = currentConfig.stationId;
 
       if (!currentConfig.stationId || currentConfig.stationId === 'SETUP REQUIRED') {
         // Station is unbound / unprovisioned: return input to "Tap 'Generate Locker ID'" state
@@ -236,15 +277,19 @@ export function AdminSetupModal(props) {
         setDoorSizes(currentConfig.doorSizes);
       }
     },
-    [
-      visible,
-      currentConfig.stationId,
-      currentConfig.bindingStatus,
-      currentConfig.stationName,
-      currentConfig.totalDoors,
-      currentConfig.locationTag,
-      currentConfig.operatorName,
-    ]
+    [visible, currentConfig.stationId]
+  );
+
+  // Keep live cloud binding badge & operator label fresh without resetting editable form inputs.
+  useEffect(
+    function () {
+      if (!visible) {
+        return;
+      }
+      setIsStationBound(currentConfig.bindingStatus === 'BOUND_ACTIVE');
+      setBoundOperatorName(currentConfig.operatorName || '');
+    },
+    [visible, currentConfig.bindingStatus, currentConfig.operatorName]
   );
 
   // 2. Poll live PostgreSQL binding status while Admin modal is open so remote Bind/Unbind updates live
@@ -562,16 +607,31 @@ export function AdminSetupModal(props) {
       onConfigUpdated(newConfig);
     }
 
-    setTimeout(() => {
+    if (saveCloseTimerRef.current) {
+      clearTimeout(saveCloseTimerRef.current);
+    }
+    saveCloseTimerRef.current = setTimeout(function () {
+      saveCloseTimerRef.current = null;
       setIsSavedFeedback(false);
       setSaveStatusText('');
-      onClose();
+      if (onClose) {
+        onClose();
+      }
     }, 1500);
   }
 
   // Direct Hardware Relay Test
   async function handleTestDoor(doorNumber) {
     if (testingDoor !== null || isCycleTesting) return;
+
+    const savedTotalDoors = Number(currentConfig.totalDoors || 16);
+    if (doorNumber > savedTotalDoors) {
+      setTestStatusMessage(
+        `Tap 'Save & Apply Locker Settings' first before testing doors above #${savedTotalDoors}.`
+      );
+      return;
+    }
+
     setTestingDoor(doorNumber);
     setTestStatusMessage(`Sending 0x04 unlock pulse to Lock Board 1, Door #${doorNumber}...`);
     LoggerService.addLog(
@@ -596,7 +656,11 @@ export function AdminSetupModal(props) {
         `Hardware error actuating Door #${doorNumber}: ${err.message}`
       );
     } finally {
-      setTimeout(() => {
+      if (testDoorResetTimerRef.current) {
+        clearTimeout(testDoorResetTimerRef.current);
+      }
+      testDoorResetTimerRef.current = setTimeout(function () {
+        testDoorResetTimerRef.current = null;
         setTestingDoor(null);
       }, 1200);
     }
@@ -605,6 +669,15 @@ export function AdminSetupModal(props) {
   // Sequential Cycle Test (Actuates each door one by one)
   async function handleSequentialCycleTest() {
     if (isCycleTesting || testingDoor !== null) return;
+
+    const savedTotalDoors = Number(currentConfig.totalDoors || 16);
+    if (totalDoors > savedTotalDoors) {
+      setTestStatusMessage(
+        `Tap 'Save & Apply Locker Settings' first before testing doors above #${savedTotalDoors}.`
+      );
+      return;
+    }
+
     setIsCycleTesting(true);
     cycleTestingRef.current = true;
     LoggerService.addLog(
@@ -667,8 +740,9 @@ export function AdminSetupModal(props) {
     setTestStatusMessage('Sequential test stopped.');
   }
 
-  // Refresh live Android system status whenever the technician opens the System Controls tab.
-  // Like calling GET /api/system/status in Express, except read from our Java LockerModule bridge.
+  // Refresh live Android system status whenever the technician opens the System Controls tab
+  // OR returns to the app from Android Wi-Fi / Flight Mode / Display Settings (via AppState).
+  // Like listening to window 'focus' in Vanilla JS and calling GET /api/system/status.
   useEffect(function () {
     if (!visible || viewState !== 'SETUP' || activeTab !== 'system') {
       return undefined;
@@ -677,27 +751,43 @@ export function AdminSetupModal(props) {
     setSystemActionFeedback('');
     setSystemActionIsError(false);
 
-    getSystemControlStatus()
-      .then(function (status) {
-        if (mounted && status) {
-          setSystemStatus({
-            isDeviceOwner: Boolean(status.isDeviceOwner),
-            isLockTaskActive: Boolean(status.isLockTaskActive),
-            brightness: typeof status.brightness === 'number' ? status.brightness : 80,
-            usingAutoBrightness: Boolean(status.usingAutoBrightness),
-            airplaneModeOn: Boolean(status.airplaneModeOn),
-          });
-        }
-      })
-      .catch(function (err) {
-        if (mounted) {
-          setSystemActionIsError(true);
-          setSystemActionFeedback((err && err.message) || 'Could not read tablet system status.');
-        }
-      });
+    function loadSystemStatus() {
+      getSystemControlStatus()
+        .then(function (status) {
+          if (mounted && status) {
+            setSystemStatus({
+              isDeviceOwner: Boolean(status.isDeviceOwner),
+              isLockTaskActive: Boolean(status.isLockTaskActive),
+              brightness: typeof status.brightness === 'number' ? status.brightness : 80,
+              usingAutoBrightness: Boolean(status.usingAutoBrightness),
+              airplaneModeOn: Boolean(status.airplaneModeOn),
+            });
+          }
+        })
+        .catch(function (err) {
+          if (mounted) {
+            setSystemActionIsError(true);
+            setSystemActionFeedback((err && err.message) || 'Could not read tablet system status.');
+          }
+        });
+    }
+
+    loadSystemStatus();
+
+    const appStateSubscription =
+      AppState && typeof AppState.addEventListener === 'function'
+        ? AppState.addEventListener('change', function (nextAppState) {
+            if (nextAppState === 'active') {
+              loadSystemStatus();
+            }
+          })
+        : null;
 
     return function () {
       mounted = false;
+      if (appStateSubscription && typeof appStateSubscription.remove === 'function') {
+        appStateSubscription.remove();
+      }
     };
   }, [visible, viewState, activeTab]);
 
@@ -788,6 +878,25 @@ export function AdminSetupModal(props) {
       `Screen brightness set to ${label}.`
     );
     if (saved !== null && saved !== undefined) {
+      if (saved < 0) {
+        // Re-read real Android system brightness after enabling Auto (-1) so the brightness bar
+        // reflects the live system value instead of keeping the previous manual slider percentage.
+        try {
+          const refreshed = await getSystemControlStatus();
+          if (refreshed) {
+            setSystemStatus({
+              isDeviceOwner: Boolean(refreshed.isDeviceOwner),
+              isLockTaskActive: Boolean(refreshed.isLockTaskActive),
+              brightness: typeof refreshed.brightness === 'number' ? refreshed.brightness : 80,
+              usingAutoBrightness: Boolean(refreshed.usingAutoBrightness),
+              airplaneModeOn: Boolean(refreshed.airplaneModeOn),
+            });
+            return;
+          }
+        } catch (refreshErr) {
+          // Fall back cleanly to marking Auto enabled below
+        }
+      }
       setSystemStatus(function (prev) {
         return {
           ...prev,
@@ -863,7 +972,12 @@ export function AdminSetupModal(props) {
           {/* VIEW 1: COMMERCIAL TECHNICIAN PIN AUTHENTICATION          */}
           {/* ========================================================= */}
           {viewState === 'AUTH' ? (
-            <View style={styles.authSingleLayout}>
+            <ScrollView
+              style={styles.authSingleLayout}
+              contentContainerStyle={styles.authScrollContent}
+              showsVerticalScrollIndicator={false}
+              keyboardShouldPersistTaps="handled"
+            >
               {/* Touch Numpad & Masked PIN Display */}
               <View style={[styles.authNumpadCol, isNarrowPhone && styles.authNumpadColCompact]}>
                 <View style={styles.numpadHeader}>
@@ -977,7 +1091,7 @@ export function AdminSetupModal(props) {
                 </TouchableOpacity>
               </View>
 
-            </View>
+            </ScrollView>
           ) : (
             /* ========================================================= */
             /* VIEW 2: TWO-COLUMN / RESPONSIVE SETTINGS PANEL            */
@@ -2135,6 +2249,10 @@ const styles = StyleSheet.create({
   authSingleLayout: {
     flex: 1,
     backgroundColor: COLORS.white,
+  },
+  authScrollContent: {
+    flexGrow: 1,
+    justifyContent: 'center',
   },
   authInfoCol: {
     width: 320,

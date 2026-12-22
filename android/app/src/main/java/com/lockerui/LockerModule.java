@@ -473,8 +473,12 @@ public class LockerModule extends ReactContextBaseJavaModule {
     }
 
     /**
-     * Adjusts the kiosk window brightness immediately (5..100, or -1 for system default)
+     * Adjusts the kiosk screen brightness immediately (5..100, or -1 for system Auto)
      * and persists it in SharedPreferences so it stays set across app restarts.
+     *
+     * When Device Owner or WRITE_SETTINGS permission is available, updates Android's real
+     * system brightness (Settings.System) first so brightness changes take effect immediately
+     * even while a React Native <Modal> Dialog (such as AdminSetupModal) is focused on top.
      */
     @ReactMethod
     public void setScreenBrightness(int percent, Promise promise) {
@@ -488,11 +492,26 @@ public class LockerModule extends ReactContextBaseJavaModule {
             @Override
             public void run() {
                 try {
-                    SharedPreferences prefs = getReactApplicationContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+                    ReactApplicationContext ctx = getReactApplicationContext();
+                    DevicePolicyManager dpm = (DevicePolicyManager) ctx.getSystemService(Context.DEVICE_POLICY_SERVICE);
+                    boolean isDeviceOwner = dpm != null && dpm.isDeviceOwnerApp(ctx.getPackageName());
+                    boolean canWriteSettings = Build.VERSION.SDK_INT < Build.VERSION_CODES.M
+                        || Settings.System.canWrite(ctx);
+
+                    if (isDeviceOwner || canWriteSettings) {
+                        try {
+                            applySystemBrightnessSetting(ctx, dpm, isDeviceOwner, canWriteSettings, cleanPercent);
+                        } catch (Exception sysErr) {
+                            Log.w(TAG, "System brightness write skipped (falling back to window brightness): " + sysErr.getMessage());
+                        }
+                    }
+
+                    SharedPreferences prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
                     prefs.edit().putInt(MainActivity.KEY_SCREEN_BRIGHTNESS, cleanPercent).apply();
                     if (activity instanceof MainActivity) {
                         ((MainActivity) activity).applyWindowBrightnessPercent(cleanPercent);
                     }
+                    // Resolve cleanPercent directly to stay 100% compatible with LockerBridge.js callers.
                     promise.resolve(cleanPercent);
                 } catch (Exception e) {
                     Log.e(TAG, "setScreenBrightness failed: " + e.getMessage());
@@ -500,6 +519,69 @@ public class LockerModule extends ReactContextBaseJavaModule {
                 }
             }
         });
+    }
+
+    /**
+     * Writes Android system brightness mode & level (0..255). Uses DevicePolicyManager on
+     * Android 9+ Device Owner kiosks, falling back cleanly to Settings.System.putInt when permitted.
+     */
+    private void applySystemBrightnessSetting(
+        ReactApplicationContext ctx,
+        DevicePolicyManager dpm,
+        boolean isDeviceOwner,
+        boolean canWriteSettings,
+        int cleanPercent
+    ) {
+        int brightness255 = Math.max(13, Math.min(255, Math.round((cleanPercent / 100.0f) * 255.0f)));
+        if (isDeviceOwner && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && dpm != null) {
+            try {
+                ComponentName admin = KioskDeviceAdminReceiver.getComponentName(ctx);
+                if (cleanPercent < 0) {
+                    dpm.setSystemSetting(
+                        admin,
+                        Settings.System.SCREEN_BRIGHTNESS_MODE,
+                        String.valueOf(Settings.System.SCREEN_BRIGHTNESS_MODE_AUTOMATIC)
+                    );
+                } else {
+                    dpm.setSystemSetting(
+                        admin,
+                        Settings.System.SCREEN_BRIGHTNESS_MODE,
+                        String.valueOf(Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL)
+                    );
+                    dpm.setSystemSetting(
+                        admin,
+                        Settings.System.SCREEN_BRIGHTNESS,
+                        String.valueOf(brightness255)
+                    );
+                }
+                return;
+            } catch (Exception dpmErr) {
+                if (!canWriteSettings) {
+                    throw dpmErr;
+                }
+            }
+        }
+
+        if (canWriteSettings || isDeviceOwner) {
+            if (cleanPercent < 0) {
+                Settings.System.putInt(
+                    ctx.getContentResolver(),
+                    Settings.System.SCREEN_BRIGHTNESS_MODE,
+                    Settings.System.SCREEN_BRIGHTNESS_MODE_AUTOMATIC
+                );
+            } else {
+                Settings.System.putInt(
+                    ctx.getContentResolver(),
+                    Settings.System.SCREEN_BRIGHTNESS_MODE,
+                    Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL
+                );
+                Settings.System.putInt(
+                    ctx.getContentResolver(),
+                    Settings.System.SCREEN_BRIGHTNESS,
+                    brightness255
+                );
+            }
+        }
     }
 
     private void launchAndroidSettings(final String primaryAction, final String fallbackAction, final Promise promise) {
