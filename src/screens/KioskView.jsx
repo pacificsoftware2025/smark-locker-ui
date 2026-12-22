@@ -297,6 +297,9 @@ export function KioskView() {
   // Cashless QRPH Payment Gate state
   const [isPaymentModalVisible, setIsPaymentModalVisible] = useState(false);
   const [pendingPaymentOrder, setPendingPaymentOrder] = useState(null);
+  // Incremented each time the customer closes/cancels PickupPaymentModal so PickupScreen
+  // resets its Face Scan matching state instead of staying frozen on "Verifying your order...".
+  const [paymentCancelKey, setPaymentCancelKey] = useState(0);
 
   // Order state accumulated across the customer session
   const [sessionOrder, setSessionOrder] = useState({
@@ -492,6 +495,7 @@ export function KioskView() {
     setIsPaymentModalVisible(false);
     setIsIdleAdVisible(false);
     setPendingPaymentOrder(null);
+    setPaymentCancelKey(0);
     setDoorErrorModal(null);
     setCurrentStep('HOME');
     setIsSubmittingOrder(false);
@@ -924,6 +928,8 @@ export function KioskView() {
             stationId={stationId}
             onCancel={handleResetToHome}
             onUnlockSuccess={handlePickupUnlocked}
+            onUserInteraction={handleUserScreenInteraction}
+            paymentCancelKey={paymentCancelKey}
           />
         )}
 
@@ -937,6 +943,9 @@ export function KioskView() {
             onClose={function () {
               setIsPaymentModalVisible(false);
               setPendingPaymentOrder(null);
+              setPaymentCancelKey(function (prev) {
+                return prev + 1;
+              });
             }}
             onPaymentSuccess={executeDoorUnlock}
           />

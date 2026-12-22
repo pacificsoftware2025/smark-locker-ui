@@ -27,6 +27,8 @@ import {
 export function PickupScreen(props) {
   const onCancel = props.onCancel;
   const onUnlockSuccess = props.onUnlockSuccess;
+  const onUserInteraction = props.onUserInteraction;
+  const paymentCancelKey = props.paymentCancelKey || 0;
   const stationId = props.stationId || '';
 
   const faceScanSupported = isNativeFaceScanSupported();
@@ -49,6 +51,13 @@ export function PickupScreen(props) {
   const [scanAttemptKey, setScanAttemptKey] = useState(0);
 
   const isAutoScanningRef = useRef(false);
+  // Keep latest onUserInteraction callback in a ref (like a mutable pointer in Vanilla JS)
+  // so subscribeFaceScanStatus does not unsubscribe/resubscribe every time KioskView re-renders.
+  const onUserInteractionRef = useRef(onUserInteraction);
+  onUserInteractionRef.current = onUserInteraction;
+  // Track the last paymentCancelKey handled by this mounted PickupScreen instance so a non-zero
+  // value left over from a previous customer never forces future pickups into PIN mode on mount.
+  const lastHandledCancelKeyRef = useRef(paymentCancelKey);
 
   // Poll camera readiness whenever Face Scan mode is active
   useEffect(function () {
@@ -84,14 +93,39 @@ export function PickupScreen(props) {
 
     const unsubscribe = subscribeFaceScanStatus(function (event) {
       if (isMatchingServer) return;
-      setScanStatus(event.status || 'NO_FACE');
-      setScanPrompt(event.message || 'Position your face in the frame');
+      const nextStatus = (event && event.status) || 'NO_FACE';
+      // Keep the 60s kiosk idle timer alive whenever a customer's face is actively in view
+      // (similar to calling resetIdleTimer() on mousemove/input in Vanilla JS).
+      if (nextStatus !== 'NO_FACE' && onUserInteractionRef.current) {
+        onUserInteractionRef.current();
+      }
+      setScanStatus(nextStatus);
+      setScanPrompt((event && event.message) || 'Position your face in the frame');
     });
 
     return function () {
       unsubscribe();
     };
   }, [faceScanSupported, pickupMode, isMatchingServer]);
+
+  // When the customer taps "Cancel / Enter Different PIN" (or the QR payment modal auto-closes),
+  // KioskView increments paymentCancelKey. Only react when paymentCancelKey actually changes
+  // while this screen is mounted, then reset Face Scan state and switch cleanly to PIN mode.
+  useEffect(function () {
+    if (paymentCancelKey === lastHandledCancelKeyRef.current) {
+      return;
+    }
+    lastHandledCancelKeyRef.current = paymentCancelKey;
+    cancelFaceScan();
+    isAutoScanningRef.current = false;
+    setIsMatchingServer(false);
+    setScanStatus('NO_FACE');
+    setScanPrompt('Position your face in the frame');
+    setScanError('');
+    setPin('');
+    setErrorMessage('');
+    setPickupMode('pin');
+  }, [paymentCancelKey]);
 
   // Automatically start face recognition as soon as the camera opens (no Scan button required).
   // Pauses if the server returns "no matching order" so it does not spam API requests in a loop.
@@ -127,6 +161,9 @@ export function PickupScreen(props) {
         setIsMatchingServer(true);
         setScanStatus('MATCHING');
         setScanPrompt('Verifying your order...');
+        if (onUserInteractionRef.current) {
+          onUserInteractionRef.current();
+        }
 
         const response = await verifyPickupFace(stationId, res.embedding);
         if (isCancelled) return;

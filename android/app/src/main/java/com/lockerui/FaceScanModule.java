@@ -10,7 +10,9 @@ import com.facebook.react.bridge.WritableMap;
 
 public class FaceScanModule extends ReactContextBaseJavaModule {
     private static final String MODULE_NAME = "FaceScanModule";
-    private static FaceScanPreviewView activePreviewView;
+    // Marked volatile so changes on the Android UI thread (mount/detach) are immediately visible
+    // to React Native's native-module background thread without stale reads.
+    private static volatile FaceScanPreviewView activePreviewView;
 
     public FaceScanModule(ReactApplicationContext reactContext) {
         super(reactContext);
@@ -33,45 +35,50 @@ public class FaceScanModule extends ReactContextBaseJavaModule {
 
     @ReactMethod
     public void getCameraStatus(Promise promise) {
+        // Snapshot the volatile field into a local variable so detaching mid-call cannot cause an NPE.
+        final FaceScanPreviewView view = activePreviewView;
         WritableMap map = Arguments.createMap();
-        if (activePreviewView == null) {
+        if (view == null) {
             map.putBoolean("ready", false);
             map.putString("label", "Preview not mounted");
         } else {
-            map.putBoolean("ready", activePreviewView.isReady());
-            map.putString("label", activePreviewView.getActiveCameraLabel());
+            map.putBoolean("ready", view.isReady());
+            map.putString("label", view.getActiveCameraLabel());
         }
         promise.resolve(map);
     }
 
     @ReactMethod
     public void switchCamera(Promise promise) {
-        if (activePreviewView == null) {
+        final FaceScanPreviewView view = activePreviewView;
+        if (view == null) {
             promise.reject("NO_PREVIEW", "Face scan camera view is not active.");
             return;
         }
-        activePreviewView.post(() -> {
-            activePreviewView.switchCameraMode();
+        view.post(() -> {
+            view.switchCameraMode();
             promise.resolve(true);
         });
     }
 
     @ReactMethod
     public void cancelFaceScan(Promise promise) {
-        if (activePreviewView != null) {
-            activePreviewView.cancelCapture();
+        final FaceScanPreviewView view = activePreviewView;
+        if (view != null) {
+            view.cancelCapture();
         }
         promise.resolve(true);
     }
 
     @ReactMethod
     public void captureFaceEmbedding(Promise promise) {
-        if (activePreviewView == null) {
+        final FaceScanPreviewView view = activePreviewView;
+        if (view == null) {
             promise.reject("NO_PREVIEW", "Face scan camera view is not active.");
             return;
         }
 
-        activePreviewView.captureAveragedEmbedding(new FaceScanPreviewView.EmbeddingResultCallback() {
+        view.captureAveragedEmbedding(new FaceScanPreviewView.EmbeddingResultCallback() {
             @Override
             public void onSuccess(float[] embedding, String cameraMode) {
                 WritableArray vec = Arguments.createArray();

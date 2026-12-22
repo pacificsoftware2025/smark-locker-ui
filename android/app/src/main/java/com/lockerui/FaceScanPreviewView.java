@@ -154,6 +154,7 @@ public class FaceScanPreviewView extends FrameLayout implements TextureView.Surf
     private int currentCameraIdx = 0;
     private CameraDevice cameraDevice;
     private CameraCaptureSession captureSession;
+    private Surface camera2PreviewSurface = null;
     private ImageReader imageReader;
     private HandlerThread cameraThread;
     private Handler cameraHandler;
@@ -164,18 +165,20 @@ public class FaceScanPreviewView extends FrameLayout implements TextureView.Surf
     private volatile float previewCropScaleY = 1.0f;
     private int sensorOrientation = 0;
     private int currentLensFacing = CameraCharacteristics.LENS_FACING_EXTERNAL;
-    private boolean surfaceReady = false;
-    private boolean singleStreamMode = false;
+    // Volatile flags are read across UI, Camera2, USB UVC, and background TFLite threads.
+    private volatile boolean isDestroyed = false;
+    private volatile boolean surfaceReady = false;
+    private volatile boolean singleStreamMode = false;
 
-    private ICameraHelper uvcHelper;
+    private volatile ICameraHelper uvcHelper;
     private Surface uvcSurface;
-    private boolean usingUvcMode = false;
-    private boolean isCameraReady = false;
+    private volatile boolean usingUvcMode = false;
+    private volatile boolean isCameraReady = false;
     private String activeCameraLabel = "Initializing...";
-    private String lastEmittedStatus = "";
+    private volatile String lastEmittedStatus = "";
 
-    private FaceDetector faceDetector;
-    private FaceEmbedder faceEmbedder;
+    private volatile FaceDetector faceDetector;
+    private volatile FaceEmbedder faceEmbedder;
 
     private final Object frameLock = new Object();
     private FramePayloadCallback pendingFrameCallback = null;
@@ -214,10 +217,12 @@ public class FaceScanPreviewView extends FrameLayout implements TextureView.Surf
         if (session != null) {
             session.completed = true;
         }
-        synchronized (frameLock) {
-            pendingFrameCallback = null;
-        }
+        // Only clear pendingFrameCallback and lock flags if this session is still the active one
+        // so an old cancelled session cannot wipe a newer session's frame callback.
         if (activeSession == session || session == null) {
+            synchronized (frameLock) {
+                pendingFrameCallback = null;
+            }
             activeSession = null;
             isCaptureInProgress.set(false);
         }
@@ -281,9 +286,15 @@ public class FaceScanPreviewView extends FrameLayout implements TextureView.Surf
         previewCropScaleY = scaleY;
 
         Matrix matrix = new Matrix();
-        // Negative X scale mirrors the preview left-to-right around the exact center pivot.
+        // Negative X scale mirrors the external USB/UVC kiosk preview left-to-right around the
+        // center pivot so it behaves naturally like a mirror. Note: if a tablet is ever switched to
+        // a built-in LENS_FACING_FRONT Camera2 lens, verify mirror orientation on the physical unit.
         matrix.setScale(-scaleX, scaleY, viewW / 2.0f, viewH / 2.0f);
-        mainHandler.post(() -> textureView.setTransform(matrix));
+        mainHandler.post(() -> {
+            if (!isDestroyed) {
+                textureView.setTransform(matrix);
+            }
+        });
     }
 
     public FaceScanPreviewView(@NonNull ReactApplicationContext context) {
@@ -398,8 +409,11 @@ public class FaceScanPreviewView extends FrameLayout implements TextureView.Surf
 
     @Override
     public boolean onSurfaceTextureDestroyed(@NonNull SurfaceTexture surface) {
+        // Surface can be destroyed temporarily (e.g. sleep/wake) without detaching the view,
+        // so stop cameras and pending callbacks here, but keep TFLite/executor teardown in onDetachedFromWindow().
         surfaceReady = false;
         cancelCapture();
+        mainHandler.removeCallbacksAndMessages(null);
         releaseAllCameras();
         stopCameraThread();
         return true;
@@ -412,22 +426,48 @@ public class FaceScanPreviewView extends FrameLayout implements TextureView.Surf
     @Override
     protected void onDetachedFromWindow() {
         super.onDetachedFromWindow();
+        isDestroyed = true;
+        surfaceReady = false;
         cancelCapture();
+        mainHandler.removeCallbacksAndMessages(null);
         FaceScanModule.clearActivePreviewView(this);
         releaseAllCameras();
         stopCameraThread();
-        if (faceDetector != null) {
-            faceDetector.close();
-            faceDetector = null;
+
+        // Capture local references and null the fields immediately so no new frame starts inference.
+        // Then close ML Kit and the native TFLite Interpreter on backgroundExecutor AFTER any
+        // currently running getAlignedEmbedding() finishes (prevents native C++ SIGSEGV crashes).
+        final FaceDetector detectorToClose = faceDetector;
+        final FaceEmbedder embedderToClose = faceEmbedder;
+        faceDetector = null;
+        faceEmbedder = null;
+
+        if (!backgroundExecutor.isShutdown()) {
+            try {
+                backgroundExecutor.execute(() -> {
+                    if (detectorToClose != null) {
+                        try {
+                            detectorToClose.close();
+                        } catch (Exception ignored) {
+                        }
+                    }
+                    if (embedderToClose != null) {
+                        try {
+                            embedderToClose.close();
+                        } catch (Exception ignored) {
+                        }
+                    }
+                });
+            } catch (Exception ignored) {
+            }
+            backgroundExecutor.shutdown();
         }
-        if (faceEmbedder != null) {
-            faceEmbedder.close();
-            faceEmbedder = null;
-        }
-        backgroundExecutor.shutdown();
     }
 
     public void switchCameraMode() {
+        if (isDestroyed || !surfaceReady) {
+            return;
+        }
         if (!usingUvcMode) {
             startUsbUvcCamera();
         } else {
@@ -448,6 +488,9 @@ public class FaceScanPreviewView extends FrameLayout implements TextureView.Surf
     }
 
     private void startUsbUvcCamera() {
+        if (isDestroyed || !surfaceReady) {
+            return;
+        }
         closeCamera2();
         releaseUsbUvcCamera();
         usingUvcMode = true;
@@ -459,25 +502,30 @@ public class FaceScanPreviewView extends FrameLayout implements TextureView.Surf
             uvcHelper.setStateCallback(new ICameraHelper.StateCallback() {
                 @Override
                 public void onAttach(UsbDevice device) {
-                    if (uvcHelper != null) {
-                        uvcHelper.selectDevice(device);
+                    ICameraHelper helper = uvcHelper;
+                    if (!isDestroyed && helper != null) {
+                        helper.selectDevice(device);
                     }
                 }
 
                 @Override
                 public void onDeviceOpen(UsbDevice device, boolean isFirstOpen) {
-                    if (uvcHelper != null) {
-                        uvcHelper.openCamera();
+                    ICameraHelper helper = uvcHelper;
+                    if (!isDestroyed && helper != null) {
+                        helper.openCamera();
                     }
                 }
 
                 @Override
                 public void onCameraOpen(UsbDevice device) {
-                    if (uvcHelper == null) return;
-                    uvcHelper.startPreview();
+                    ICameraHelper helper = uvcHelper;
+                    if (isDestroyed || !surfaceReady || helper == null) {
+                        return;
+                    }
+                    helper.startPreview();
                     SurfaceTexture st = textureView.getSurfaceTexture();
                     if (st != null) {
-                        com.serenegiant.usb.Size sz = uvcHelper.getPreviewSize();
+                        com.serenegiant.usb.Size sz = helper.getPreviewSize();
                         if (sz != null && sz.width > 0 && sz.height > 0) {
                             activeVideoWidth = sz.width;
                             activeVideoHeight = sz.height;
@@ -489,8 +537,14 @@ public class FaceScanPreviewView extends FrameLayout implements TextureView.Surf
                             st.setDefaultBufferSize(640, 480);
                             activeCameraLabel = "USB UVC (640x480)";
                         }
+                        if (uvcSurface != null) {
+                            try {
+                                uvcSurface.release();
+                            } catch (Exception ignored) {
+                            }
+                        }
                         uvcSurface = new Surface(st);
-                        uvcHelper.addSurface(uvcSurface, false);
+                        helper.addSurface(uvcSurface, false);
                         applyCenterCropTransform(textureView.getWidth(), textureView.getHeight());
                     }
                     isCameraReady = true;
@@ -569,6 +623,13 @@ public class FaceScanPreviewView extends FrameLayout implements TextureView.Surf
             }
             cameraDevice = null;
         }
+        if (camera2PreviewSurface != null) {
+            try {
+                camera2PreviewSurface.release();
+            } catch (Exception ignored) {
+            }
+            camera2PreviewSurface = null;
+        }
         if (imageReader != null) {
             try {
                 imageReader.close();
@@ -593,6 +654,9 @@ public class FaceScanPreviewView extends FrameLayout implements TextureView.Surf
     }
 
     private void openCamera2() {
+        if (isDestroyed || !surfaceReady) {
+            return;
+        }
         closeCamera2();
         singleStreamMode = false;
         if (cameraManager == null || cameraIds.length == 0) {
@@ -629,6 +693,15 @@ public class FaceScanPreviewView extends FrameLayout implements TextureView.Surf
             cameraManager.openCamera(camId, new CameraDevice.StateCallback() {
                 @Override
                 public void onOpened(@NonNull CameraDevice device) {
+                    // If the user already closed Face Scan before openCamera completed,
+                    // release the hardware camera immediately so it never stays locked (CAMERA_IN_USE).
+                    if (isDestroyed || !surfaceReady) {
+                        try {
+                            device.close();
+                        } catch (Exception ignored) {
+                        }
+                        return;
+                    }
                     cameraDevice = device;
                     createCamera2Session(camId, false);
                 }
@@ -638,6 +711,11 @@ public class FaceScanPreviewView extends FrameLayout implements TextureView.Surf
                     device.close();
                     cameraDevice = null;
                     isCameraReady = false;
+                    // Reject any waiting JS captureFaceEmbedding() Promise so UI never hangs forever.
+                    LivenessScanSession disconnectedSession = activeSession;
+                    if (disconnectedSession != null) {
+                        notifySessionError(disconnectedSession, "Camera disconnected. Please try again.");
+                    }
                 }
 
                 @Override
@@ -645,12 +723,20 @@ public class FaceScanPreviewView extends FrameLayout implements TextureView.Surf
                     device.close();
                     cameraDevice = null;
                     isCameraReady = false;
-                    mainHandler.post(() -> startUsbUvcCamera());
+                    if (!isDestroyed && surfaceReady) {
+                        mainHandler.post(() -> {
+                            if (!isDestroyed && surfaceReady) {
+                                startUsbUvcCamera();
+                            }
+                        });
+                    }
                 }
             }, cameraHandler);
         } catch (Exception e) {
             Log.w(TAG, "Camera2 blocked/failed, switching to USB UVC bypass", e);
-            startUsbUvcCamera();
+            if (!isDestroyed && surfaceReady) {
+                startUsbUvcCamera();
+            }
         }
     }
 
@@ -664,12 +750,19 @@ public class FaceScanPreviewView extends FrameLayout implements TextureView.Surf
     }
 
     private void createCamera2Session(String camId, boolean previewOnlyFallback) {
-        if (cameraDevice == null || !surfaceReady) return;
+        if (cameraDevice == null || isDestroyed || !surfaceReady) return;
         SurfaceTexture texture = textureView.getSurfaceTexture();
         if (texture == null) return;
 
         texture.setDefaultBufferSize(previewSize.getWidth(), previewSize.getHeight());
-        Surface previewSurface = new Surface(texture);
+        if (camera2PreviewSurface != null) {
+            try {
+                camera2PreviewSurface.release();
+            } catch (Exception ignored) {
+            }
+        }
+        camera2PreviewSurface = new Surface(texture);
+        Surface previewSurface = camera2PreviewSurface;
 
         List<Surface> targets = new ArrayList<>();
         targets.add(previewSurface);
@@ -717,7 +810,7 @@ public class FaceScanPreviewView extends FrameLayout implements TextureView.Surf
             cameraDevice.createCaptureSession(targets, new CameraCaptureSession.StateCallback() {
                 @Override
                 public void onConfigured(@NonNull CameraCaptureSession session) {
-                    if (cameraDevice == null) return;
+                    if (cameraDevice == null || isDestroyed || !surfaceReady) return;
                     captureSession = session;
                     try {
                         builder.set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO);
@@ -732,6 +825,9 @@ public class FaceScanPreviewView extends FrameLayout implements TextureView.Surf
 
                 @Override
                 public void onConfigureFailed(@NonNull CameraCaptureSession session) {
+                    if (isDestroyed || !surfaceReady) {
+                        return;
+                    }
                     if (!previewOnlyFallback) {
                         if (imageReader != null) {
                             imageReader.close();
@@ -739,7 +835,11 @@ public class FaceScanPreviewView extends FrameLayout implements TextureView.Surf
                         }
                         createCamera2Session(camId, true);
                     } else {
-                        mainHandler.post(() -> startUsbUvcCamera());
+                        mainHandler.post(() -> {
+                            if (!isDestroyed && surfaceReady) {
+                                startUsbUvcCamera();
+                            }
+                        });
                     }
                 }
             }, cameraHandler);
@@ -827,11 +927,12 @@ public class FaceScanPreviewView extends FrameLayout implements TextureView.Surf
     }
 
     private void processCapturedFrame(FramePayload payload, LivenessScanSession session) {
-        if (session.completed) {
+        if (session.completed || isDestroyed) {
             if (payload != null) recycleBitmapSafely(payload.bitmap);
             return;
         }
-        if (payload == null || faceDetector == null || faceEmbedder == null) {
+        FaceDetector detector = faceDetector;
+        if (payload == null || detector == null || faceEmbedder == null) {
             scheduleNextFrame(session, IDLE_FRAME_DELAY_MS);
             return;
         }
@@ -852,7 +953,7 @@ public class FaceScanPreviewView extends FrameLayout implements TextureView.Surf
             return;
         }
 
-        faceDetector.process(inputImage)
+        detector.process(inputImage)
                 .addOnSuccessListener(faces -> {
                     if (session.completed) {
                         recycleBitmapSafely(payload.bitmap);
@@ -1080,7 +1181,7 @@ public class FaceScanPreviewView extends FrameLayout implements TextureView.Surf
     }
 
     private void scheduleNextFrame(LivenessScanSession session, long delayMs) {
-        if (session.completed) {
+        if (session.completed || isDestroyed) {
             return;
         }
         mainHandler.postDelayed(() -> captureNextFrame(session), delayMs);

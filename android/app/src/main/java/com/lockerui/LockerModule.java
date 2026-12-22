@@ -351,6 +351,9 @@ public class LockerModule extends ReactContextBaseJavaModule {
      */
     @ReactMethod
     public void restartKiosk(Promise promise) {
+        // Track whether the React Native Promise was already settled so catch() NEVER calls
+        // promise.reject() after promise.resolve() (which would crash React Native on Android).
+        boolean promiseSettled = false;
         try {
             ReactApplicationContext ctx = getReactApplicationContext();
             DevicePolicyManager dpm = (DevicePolicyManager) ctx.getSystemService(Context.DEVICE_POLICY_SERVICE);
@@ -358,38 +361,59 @@ public class LockerModule extends ReactContextBaseJavaModule {
                 ComponentName admin = KioskDeviceAdminReceiver.getComponentName(ctx);
                 WritableMap result = Arguments.createMap();
                 result.putString("mode", "device_reboot");
+                promiseSettled = true;
                 promise.resolve(result);
                 dpm.reboot(admin);
                 return;
             }
 
             // Standard mode fallback: restart the kiosk app cleanly
-            Activity activity = getCurrentActivity();
+            final Activity activity = getCurrentActivity();
             Intent launchIntent = ctx.getPackageManager().getLaunchIntentForPackage(ctx.getPackageName());
             if (launchIntent == null) {
+                promiseSettled = true;
                 promise.reject("RESTART_ERROR", "Unable to resolve kiosk launch intent.");
                 return;
             }
-            Intent restartIntent = Intent.makeRestartActivityTask(launchIntent.getComponent());
+            final Intent restartIntent = Intent.makeRestartActivityTask(launchIntent.getComponent());
             restartIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
 
             WritableMap result = Arguments.createMap();
             result.putString("mode", "app_restart");
+            promiseSettled = true;
             promise.resolve(result);
 
-            ctx.startActivity(restartIntent);
             if (activity != null) {
+                // Lift kiosk lock and launch the fresh restart task on the Android UI thread because
+                // suspendKioskLockForAdmin() updates WindowInsets / system UI flags.
+                // Do NOT kill myPid() afterwards: makeRestartActivityTask launches the new MainActivity
+                // inside the same process, so killing myPid() would terminate the newly booted activity.
                 activity.runOnUiThread(new Runnable() {
                     @Override
                     public void run() {
-                        activity.finishAffinity();
-                        android.os.Process.killProcess(android.os.Process.myPid());
+                        try {
+                            if (activity instanceof MainActivity) {
+                                ((MainActivity) activity).suspendKioskLockForAdmin();
+                            }
+                            try {
+                                activity.startActivity(restartIntent);
+                            } catch (Exception startErr) {
+                                ctx.startActivity(restartIntent);
+                            }
+                            activity.finish();
+                        } catch (Exception uiErr) {
+                            Log.e(TAG, "restartKiosk UI launch failed: " + uiErr.getMessage());
+                        }
                     }
                 });
+            } else {
+                ctx.startActivity(restartIntent);
             }
         } catch (Exception e) {
             Log.e(TAG, "restartKiosk failed: " + e.getMessage());
-            promise.reject("RESTART_ERROR", e.getMessage());
+            if (!promiseSettled) {
+                promise.reject("RESTART_ERROR", e.getMessage());
+            }
         }
     }
 

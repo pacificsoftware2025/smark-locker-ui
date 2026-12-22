@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Grab 'N Go Bar — Wix Custom Element Footer Preview</title>
+  <style>
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      background-color: #f4f3ef;
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      color: #171615;
+    }
+
+    .preview-toolbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      padding: 14px 24px;
+      background: #171615;
+      color: #ffffff;
+      font-size: 13px;
+    }
+
+    .preview-toolbar strong {
+      font-weight: 600;
+      letter-spacing: 0.01em;
+    }
+
+    .viewport-controls {
+      display: flex;
+      gap: 8px;
+    }
+
+    .viewport-btn {
+      appearance: none;
+      border: 1px solid rgba(255, 255, 255, 0.22);
+      background: transparent;
+      color: #ffffff;
+      padding: 6px 12px;
+      border-radius: 6px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 150ms ease, border-color 150ms ease;
+    }
+
+    .viewport-btn:hover {
+      background: rgba(255, 255, 255, 0.12);
+    }
+
+    .viewport-btn.active {
+      background: #f25500;
+      border-color: #f25500;
+    }
+
+    .stage {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      justify-content: flex-end;
+      align-items: center;
+      padding: 48px 0 0;
+    }
+
+    .frame-shell {
+      width: 100%;
+      background: #ffffff;
+      transition: max-width 250ms ease, box-shadow 250ms ease;
+    }
+
+    .frame-shell.constrained {
+      box-shadow: 0 12px 40px rgba(0, 0, 0, 0.12);
+      margin-bottom: 40px;
+      border-radius: 12px;
+      overflow: hidden;
+    }
+  </style>
+</head>
+<body>
+  <header class="preview-toolbar">
+    <div>
+      <strong>&lt;ggb-footer&gt;</strong> &mdash; Wix Custom Element Live Preview
+    </div>
+    <div class="viewport-controls" role="group" aria-label="Preview width">
+      <button class="viewport-btn active" type="button" data-width="100%">Desktop (Full)</button>
+      <button class="viewport-btn" type="button" data-width="820px">Tablet (820px)</button>
+      <button class="viewport-btn" type="button" data-width="390px">Mobile (390px)</button>
+    </div>
+  </header>
+
+  <main class="stage">
+    <div id="frameShell" class="frame-shell">
+      <!--
+        This is the exact custom element tag Wix renders on your site.
+        You can pass distributor-url via Wix Editor -> Set Attributes.
+      -->
+      <ggb-footer></ggb-footer>
+    </div>
+  </main>
+
+  <script src="./ggb-footer.js"></script>
+  <script>
+    const frameShell = document.getElementById('frameShell');
+    const buttons = document.querySelectorAll('.viewport-btn');
+
+    buttons.forEach((button) => {
+      button.addEventListener('click', () => {
+        buttons.forEach((btn) => btn.classList.remove('active'));
+        button.classList.add('active');
+
+        const width = button.getAttribute('data-width');
+        if (width === '100%') {
+          frameShell.style.maxWidth = '100%';
+          frameShell.classList.remove('constrained');
+        } else {
+          frameShell.style.maxWidth = width;
+          frameShell.classList.add('constrained');
+        }
+      });
+    });
+  </script>
+</body>
+</html>
