@@ -1,5 +1,14 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { View, Text, TextInput, TouchableOpacity, StyleSheet, Modal } from 'react-native';
+import {
+  View,
+  Text,
+  TextInput,
+  TouchableOpacity,
+  StyleSheet,
+  Modal,
+  ScrollView,
+  useWindowDimensions,
+} from 'react-native';
 import { FONTS } from '../theme';
 
 // ==============================================================================
@@ -18,6 +27,9 @@ export function IncomingPairingModal(props) {
   const onTimeout = props.onTimeout;
   const isApproving = Boolean(props.isApproving);
   const pairingError = props.pairingError || '';
+
+  const { width: screenWidth, height: screenHeight } = useWindowDimensions();
+  const isKioskPortrait = screenWidth >= 540 && screenHeight >= 800;
 
   // useState acts like a local component variable that triggers a UI redraw when updated.
   const [secondsLeft, setSecondsLeft] = useState(60);
@@ -118,105 +130,152 @@ export function IncomingPairingModal(props) {
   return (
     <Modal visible={visible} transparent={true} animationType="fade" onRequestClose={onDecline}>
       <View style={styles.overlay}>
-        <View style={styles.card}>
-          
-          {/* TOP ACCENT HEADER */}
-          <View style={styles.header}>
-            <View style={styles.topMetaRow}>
-              <View style={styles.badgeRow}>
-                <View style={styles.pulseDot} />
-                <Text style={styles.badgeText}>INCOMING PAIRING REQUEST</Text>
+        <ScrollView
+          style={styles.modalScrollWrap}
+          contentContainerStyle={styles.modalScrollContent}
+          keyboardShouldPersistTaps="handled"
+          showsVerticalScrollIndicator={false}
+        >
+          <View style={[styles.card, isKioskPortrait && styles.cardKiosk]}>
+            
+            {/* TOP ACCENT HEADER */}
+            <View style={[styles.header, isKioskPortrait && styles.headerKiosk]}>
+              <View style={styles.topMetaRow}>
+                <View style={[styles.badgeRow, isKioskPortrait && styles.badgeRowKiosk]}>
+                  <View style={[styles.pulseDot, isKioskPortrait && styles.pulseDotKiosk]} />
+                  <Text style={[styles.badgeText, isKioskPortrait && styles.badgeTextKiosk]}>
+                    INCOMING PAIRING REQUEST
+                  </Text>
+                </View>
+                <View style={[styles.timerBadge, isKioskPortrait && styles.timerBadgeKiosk]}>
+                  <Text style={[styles.timerBadgeText, isKioskPortrait && styles.timerBadgeTextKiosk]}>
+                    {secondsLeft}s
+                  </Text>
+                </View>
               </View>
-              <View style={styles.timerBadge}>
-                <Text style={styles.timerBadgeText}>{secondsLeft}s</Text>
-              </View>
-            </View>
-            <Text style={styles.title}>Hardware Station Binding</Text>
-            <Text style={styles.subtitle}>
-              Verify the operator below and enter the 6-digit pairing code shown in Super Admin.
-            </Text>
-          </View>
-
-          {/* OPERATOR & STATION PROFILE DETAILS */}
-          <View style={styles.detailsBlock}>
-            <View style={styles.detailRow}>
-              <Text style={styles.detailLabel}>Requested By (Operator):</Text>
-              <Text style={styles.detailValuePrimary}>{operatorName}</Text>
+              <Text style={[styles.title, isKioskPortrait && styles.titleKiosk]}>
+                Hardware Station Binding
+              </Text>
+              <Text style={[styles.subtitle, isKioskPortrait && styles.subtitleKiosk]}>
+                Verify the operator below and enter the 6-digit pairing code shown in Super Admin.
+              </Text>
             </View>
 
-            {Boolean(operatorEmail) && (
+            {/* OPERATOR & STATION PROFILE DETAILS */}
+            <View style={[styles.detailsBlock, isKioskPortrait && styles.detailsBlockKiosk]}>
               <View style={styles.detailRow}>
-                <Text style={styles.detailLabel}>Operator Email:</Text>
-                <Text style={styles.detailValue}>{operatorEmail}</Text>
+                <Text style={[styles.detailLabel, isKioskPortrait && styles.detailLabelKiosk]}>
+                  Requested By (Operator):
+                </Text>
+                <Text style={[styles.detailValuePrimary, isKioskPortrait && styles.detailValuePrimaryKiosk]}>
+                  {operatorName}
+                </Text>
+              </View>
+
+              {Boolean(operatorEmail) && (
+                <View style={styles.detailRow}>
+                  <Text style={[styles.detailLabel, isKioskPortrait && styles.detailLabelKiosk]}>
+                    Operator Email:
+                  </Text>
+                  <Text style={[styles.detailValue, isKioskPortrait && styles.detailValueKiosk]}>
+                    {operatorEmail}
+                  </Text>
+                </View>
+              )}
+
+              <View style={styles.detailRow}>
+                <Text style={[styles.detailLabel, isKioskPortrait && styles.detailLabelKiosk]}>
+                  Assigned Machine ID:
+                </Text>
+                <Text style={[styles.detailValue, isKioskPortrait && styles.detailValueKiosk]}>
+                  {stationId}
+                </Text>
+              </View>
+
+              <View style={styles.detailRow}>
+                <Text style={[styles.detailLabel, isKioskPortrait && styles.detailLabelKiosk]}>
+                  Station Display Name:
+                </Text>
+                <Text style={[styles.detailValue, isKioskPortrait && styles.detailValueKiosk]}>
+                  {stationName}
+                </Text>
+              </View>
+
+              <View style={styles.detailRow}>
+                <Text style={[styles.detailLabel, isKioskPortrait && styles.detailLabelKiosk]}>
+                  Location / Branch:
+                </Text>
+                <Text style={[styles.detailValue, isKioskPortrait && styles.detailValueKiosk]}>
+                  {address}
+                </Text>
+              </View>
+
+              <View style={styles.detailRow}>
+                <Text style={[styles.detailLabel, isKioskPortrait && styles.detailLabelKiosk]}>
+                  Capacity Configuration:
+                </Text>
+                <Text style={[styles.detailValue, isKioskPortrait && styles.detailValueKiosk]}>
+                  {totalDoors} Compartment Doors
+                </Text>
+              </View>
+
+              <View style={[styles.codeBox, isKioskPortrait && styles.codeBoxKiosk]}>
+                <Text style={[styles.codeLabel, isKioskPortrait && styles.codeLabelKiosk]}>
+                  Enter 6-Digit Super Admin Pairing Code
+                </Text>
+                <TextInput
+                  style={[styles.codeInput, isKioskPortrait && styles.codeInputKiosk]}
+                  value={enteredCode}
+                  onChangeText={handleCodeChange}
+                  placeholder="000000"
+                  placeholderTextColor="#94a3b8"
+                  keyboardType="number-pad"
+                  maxLength={6}
+                  editable={!isApproving}
+                  autoFocus={true}
+                />
+              </View>
+            </View>
+
+            {displayedError !== '' && (
+              <View style={[styles.errorBanner, isKioskPortrait && styles.errorBannerKiosk]}>
+                <Text style={[styles.errorBannerText, isKioskPortrait && styles.errorBannerTextKiosk]}>
+                  {displayedError}
+                </Text>
               </View>
             )}
 
-            <View style={styles.detailRow}>
-              <Text style={styles.detailLabel}>Assigned Machine ID:</Text>
-              <Text style={styles.detailValue}>{stationId}</Text>
+            {/* ACTION BUTTONS */}
+            <View style={[styles.actionRow, isKioskPortrait && styles.actionRowKiosk]}>
+              <TouchableOpacity
+                activeOpacity={0.8}
+                onPress={onDecline}
+                style={[styles.declineBtn, isKioskPortrait && styles.declineBtnKiosk]}
+                disabled={isApproving}
+              >
+                <Text style={[styles.declineBtnText, isKioskPortrait && styles.declineBtnTextKiosk]}>
+                  Decline
+                </Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                activeOpacity={0.85}
+                onPress={handleApprovePress}
+                style={[
+                  styles.approveBtn,
+                  isKioskPortrait && styles.approveBtnKiosk,
+                  isApproveDisabled && styles.approveBtnDisabled,
+                ]}
+                disabled={isApproveDisabled}
+              >
+                <Text style={[styles.approveBtnText, isKioskPortrait && styles.approveBtnTextKiosk]}>
+                  {isApproving ? 'Authorizing...' : 'Approve & Bind Station'}
+                </Text>
+              </TouchableOpacity>
             </View>
 
-            <View style={styles.detailRow}>
-              <Text style={styles.detailLabel}>Station Display Name:</Text>
-              <Text style={styles.detailValue}>{stationName}</Text>
-            </View>
-
-            <View style={styles.detailRow}>
-              <Text style={styles.detailLabel}>Location / Branch:</Text>
-              <Text style={styles.detailValue}>{address}</Text>
-            </View>
-
-            <View style={styles.detailRow}>
-              <Text style={styles.detailLabel}>Capacity Configuration:</Text>
-              <Text style={styles.detailValue}>{totalDoors} Compartment Doors</Text>
-            </View>
-
-            <View style={styles.codeBox}>
-              <Text style={styles.codeLabel}>Enter 6-Digit Super Admin Pairing Code</Text>
-              <TextInput
-                style={styles.codeInput}
-                value={enteredCode}
-                onChangeText={handleCodeChange}
-                placeholder="000000"
-                placeholderTextColor="#94a3b8"
-                keyboardType="number-pad"
-                maxLength={6}
-                editable={!isApproving}
-                autoFocus={true}
-              />
-            </View>
           </View>
-
-          {displayedError !== '' && (
-            <View style={styles.errorBanner}>
-              <Text style={styles.errorBannerText}>{displayedError}</Text>
-            </View>
-          )}
-
-          {/* ACTION BUTTONS */}
-          <View style={styles.actionRow}>
-            <TouchableOpacity
-              activeOpacity={0.8}
-              onPress={onDecline}
-              style={styles.declineBtn}
-              disabled={isApproving}
-            >
-              <Text style={styles.declineBtnText}>Decline</Text>
-            </TouchableOpacity>
-
-            <TouchableOpacity
-              activeOpacity={0.85}
-              onPress={handleApprovePress}
-              style={[styles.approveBtn, isApproveDisabled && styles.approveBtnDisabled]}
-              disabled={isApproveDisabled}
-            >
-              <Text style={styles.approveBtnText}>
-                {isApproving ? 'Authorizing...' : 'Approve & Bind Station'}
-              </Text>
-            </TouchableOpacity>
-          </View>
-
-        </View>
+        </ScrollView>
       </View>
     </Modal>
   );
@@ -423,5 +482,107 @@ const styles = StyleSheet.create({
     fontSize: 14,
     fontWeight: '900',
     color: '#ffffff',
+  },
+  modalScrollWrap: {
+    width: '100%',
+  },
+  modalScrollContent: {
+    flexGrow: 1,
+    justifyContent: 'center',
+    alignItems: 'center',
+    paddingVertical: 12,
+  },
+
+  // Balanced Portrait Kiosk Tablet Scale
+  cardKiosk: {
+    maxWidth: 640,
+    borderRadius: 16,
+    padding: 34,
+    gap: 22,
+  },
+  headerKiosk: {
+    gap: 8,
+  },
+  badgeRowKiosk: {
+    paddingHorizontal: 14,
+    paddingVertical: 6,
+    borderRadius: 6,
+  },
+  pulseDotKiosk: {
+    width: 9,
+    height: 9,
+    borderRadius: 5,
+  },
+  badgeTextKiosk: {
+    fontSize: 14,
+  },
+  timerBadgeKiosk: {
+    paddingHorizontal: 14,
+    paddingVertical: 6,
+    borderRadius: 6,
+  },
+  timerBadgeTextKiosk: {
+    fontSize: 15,
+  },
+  titleKiosk: {
+    fontSize: 30,
+  },
+  subtitleKiosk: {
+    fontSize: 17,
+    lineHeight: 24,
+  },
+  detailsBlockKiosk: {
+    borderRadius: 10,
+    padding: 22,
+    gap: 14,
+  },
+  detailLabelKiosk: {
+    fontSize: 15.5,
+  },
+  detailValueKiosk: {
+    fontSize: 16.5,
+  },
+  detailValuePrimaryKiosk: {
+    fontSize: 18,
+  },
+  codeBoxKiosk: {
+    marginTop: 8,
+    paddingTop: 16,
+    gap: 12,
+  },
+  codeLabelKiosk: {
+    fontSize: 14.5,
+  },
+  codeInputKiosk: {
+    maxWidth: 320,
+    minHeight: 68,
+    borderRadius: 10,
+    fontSize: 32,
+    letterSpacing: 8,
+  },
+  errorBannerKiosk: {
+    borderRadius: 8,
+    paddingHorizontal: 16,
+    paddingVertical: 13,
+  },
+  errorBannerTextKiosk: {
+    fontSize: 15,
+  },
+  actionRowKiosk: {
+    gap: 14,
+  },
+  declineBtnKiosk: {
+    minHeight: 64,
+    borderRadius: 10,
+  },
+  declineBtnTextKiosk: {
+    fontSize: 18,
+  },
+  approveBtnKiosk: {
+    minHeight: 64,
+    borderRadius: 10,
+  },
+  approveBtnTextKiosk: {
+    fontSize: 18,
   },
 });

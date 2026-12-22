@@ -667,16 +667,16 @@ export function HomeScreen(props) {
               </View>
 
               {!isConfigured ? (
-                <View style={styles.badgeSetup}>
-                  <Text style={styles.badgeSetupText}>SETUP REQUIRED</Text>
+                <View style={[styles.badgeSetup, isKioskPortrait && styles.badgeKiosk]}>
+                  <Text style={[styles.badgeSetupText, isKioskPortrait && styles.badgeTextKiosk]}>SETUP REQUIRED</Text>
                 </View>
               ) : !isStationBound ? (
-                <View style={styles.badgeUnbound}>
-                  <Text style={styles.badgeUnboundText}>UNBOUND</Text>
+                <View style={[styles.badgeUnbound, isKioskPortrait && styles.badgeKiosk]}>
+                  <Text style={[styles.badgeUnboundText, isKioskPortrait && styles.badgeTextKiosk]}>UNBOUND</Text>
                 </View>
               ) : isStationFull ? (
-                <View style={styles.badgeFull}>
-                  <Text style={styles.badgeFullText}>STATION FULL</Text>
+                <View style={[styles.badgeFull, isKioskPortrait && styles.badgeKiosk]}>
+                  <Text style={[styles.badgeFullText, isKioskPortrait && styles.badgeTextKiosk]}>STATION FULL</Text>
                 </View>
               ) : null}
             </View>
@@ -781,12 +781,12 @@ export function HomeScreen(props) {
               </View>
 
               {!isConfigured ? (
-                <View style={styles.badgeSetup}>
-                  <Text style={styles.badgeSetupText}>SETUP REQUIRED</Text>
+                <View style={[styles.badgeSetup, isKioskPortrait && styles.badgeKiosk]}>
+                  <Text style={[styles.badgeSetupText, isKioskPortrait && styles.badgeTextKiosk]}>SETUP REQUIRED</Text>
                 </View>
               ) : !isStationBound ? (
-                <View style={styles.badgeUnbound}>
-                  <Text style={styles.badgeUnboundText}>UNBOUND</Text>
+                <View style={[styles.badgeUnbound, isKioskPortrait && styles.badgeKiosk]}>
+                  <Text style={[styles.badgeUnboundText, isKioskPortrait && styles.badgeTextKiosk]}>UNBOUND</Text>
                 </View>
               ) : null}
             </View>
@@ -992,6 +992,7 @@ const styles = StyleSheet.create({
   ambientLayer: {
     ...StyleSheet.absoluteFillObject,
     overflow: 'hidden',
+    zIndex: 0,
   },
   ambientOrbOrange: {
     position: 'absolute',
@@ -1027,6 +1028,7 @@ const styles = StyleSheet.create({
   scrollView: {
     flex: 1,
     backgroundColor: 'transparent',
+    zIndex: 1,
   },
   scrollContent: {
     paddingHorizontal: 28,
@@ -1192,13 +1194,17 @@ const styles = StyleSheet.create({
     borderRadius: 6,
   },
   dropoffCard: {
-    backgroundColor: '#ea580c', // Safety Orange
+    backgroundColor: '#ea580c', // Solid 100% opaque Safety Orange
+    opacity: 1,
   },
   pickupCard: {
-    backgroundColor: '#059669', // Emerald Green
+    backgroundColor: '#059669', // Solid 100% opaque Emerald Green
+    opacity: 1,
   },
   cardDisabled: {
-    opacity: 0.65,
+    // Keep 100% opacity so animated background waves never bleed through the action buttons;
+    // the UNBOUND / SETUP REQUIRED / STATION FULL badge and description communicate status clearly.
+    opacity: 1,
   },
   cardAccentCircle: {
     position: 'absolute',
@@ -1259,57 +1265,65 @@ const styles = StyleSheet.create({
   },
   badgeFullText: {
     fontFamily: FONT_FAMILY,
-    fontSize: 8,
+    fontSize: 10,
     fontWeight: '900',
     color: '#ffffff',
     letterSpacing: 0.5,
   },
   badgeSetup: {
     backgroundColor: '#b45309',
-    paddingHorizontal: 7,
-    paddingVertical: 2,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
     borderRadius: 5,
   },
   badgeSetupText: {
     fontFamily: FONT_FAMILY,
-    fontSize: 8,
+    fontSize: 10,
     fontWeight: '900',
     color: '#ffffff',
     letterSpacing: 0.5,
   },
   badgeUnbound: {
     backgroundColor: '#fef3c7',
-    paddingHorizontal: 7,
-    paddingVertical: 2,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
     borderRadius: 5,
   },
   badgeUnboundText: {
     fontFamily: FONT_FAMILY,
-    fontSize: 8,
+    fontSize: 10,
     fontWeight: '900',
     color: '#b45309',
     letterSpacing: 0.5,
   },
+  badgeKiosk: {
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 6,
+  },
+  badgeTextKiosk: {
+    fontSize: 12,
+  },
   cardBody: {
-    gap: 4,
+    gap: 6,
     marginVertical: 10,
   },
   cardTitle: {
     fontFamily: FONT_FAMILY,
-    fontSize: 22,
+    fontSize: 26,
     fontWeight: '900',
     color: '#ffffff',
     letterSpacing: -0.4,
   },
   cardTitleCompact: {
-    fontSize: 17,
+    fontSize: 20,
   },
   cardSubtitle: {
     fontFamily: FONT_FAMILY,
-    fontSize: 12,
-    fontWeight: '500',
-    color: 'rgba(255, 255, 255, 0.9)',
-    lineHeight: 16,
+    fontSize: 15,
+    fontWeight: '600',
+    color: '#ffffff',
+    lineHeight: 20,
   },
   cardFooter: {
     flexDirection: 'row',
@@ -1570,46 +1584,48 @@ const styles = StyleSheet.create({
     marginBottom: 4,
   },
   cardIconSymbolKiosk: {
-    fontSize: 24,
+    fontSize: 28,
   },
   cardIconSymbolLargeKiosk: {
-    fontSize: 32,
+    fontSize: 36,
   },
   cardBodyKiosk: {
-    gap: 10,
+    gap: 12,
     marginVertical: 18,
   },
   cardTitleKiosk: {
-    fontSize: 32,
+    fontSize: 38,
+    lineHeight: 44,
     letterSpacing: -0.6,
   },
   cardTitleLargeKiosk: {
-    fontSize: 42,
+    fontSize: 48,
+    lineHeight: 54,
     letterSpacing: -0.8,
   },
   cardSubtitleKiosk: {
-    fontSize: 16,
-    lineHeight: 23,
+    fontSize: 20,
+    lineHeight: 28,
   },
   cardSubtitleLargeKiosk: {
-    fontSize: 21,
-    lineHeight: 30,
+    fontSize: 25,
+    lineHeight: 34,
   },
   circleArrowBtnKiosk: {
-    width: 50,
-    height: 50,
+    width: 54,
+    height: 54,
     borderRadius: 10,
   },
   circleArrowBtnLargeKiosk: {
-    width: 64,
-    height: 64,
+    width: 68,
+    height: 68,
     borderRadius: 12,
   },
   circleArrowSymbolKiosk: {
-    fontSize: 32,
+    fontSize: 36,
   },
   circleArrowSymbolLargeKiosk: {
-    fontSize: 40,
+    fontSize: 44,
   },
   guideSectionKiosk: {
     gap: 14,

@@ -7,6 +7,8 @@ import {
   StyleSheet,
   Modal,
   ActivityIndicator,
+  ScrollView,
+  useWindowDimensions,
 } from 'react-native';
 import { COLORS, FONTS } from '../theme';
 import { QrCodeMatrix } from '../components/QrCodeMatrix';
@@ -38,6 +40,18 @@ export function PickupPaymentModal(props) {
   const onClose = props.onClose;
   const onPaymentSuccess = props.onPaymentSuccess;
   const order = props.order || {};
+
+  // Like reading window.innerWidth and window.innerHeight in Vanilla JS,
+  // useWindowDimensions() reads the live tablet dimensions so we can enlarge
+  // the payment modal, buttons, and QRPH code on tall portrait kiosk screens.
+  const { width: screenWidth, height: screenHeight } = useWindowDimensions();
+  const isKioskPortrait = screenWidth >= 540 && screenHeight >= 800;
+
+  let paymentQrSize = 200;
+  if (isKioskPortrait) {
+    const scaledQr = Math.round(screenWidth * 0.44);
+    paymentQrSize = Math.max(270, Math.min(340, scaledQr));
+  }
 
   const orderId = order.orderId || '';
   const assignedBox = order.assignedBox || '--';
@@ -403,36 +417,40 @@ export function PickupPaymentModal(props) {
   function renderMainContent() {
     if (paymentState === 'PAID') {
       return (
-        <View style={styles.paidContainer}>
-          <View style={styles.successCircle}>
-            <Text style={styles.successCheckmark}>✓</Text>
+        <View style={[styles.paidContainer, isKioskPortrait && styles.paidContainerKiosk]}>
+          <View style={[styles.successCircle, isKioskPortrait && styles.successCircleKiosk]}>
+            <Text style={[styles.successCheckmark, isKioskPortrait && styles.successCheckmarkKiosk]}>✓</Text>
           </View>
-          <Text style={styles.paidTitle}>Payment Received!</Text>
-          <Text style={styles.paidAmount}>₱{amountText}</Text>
-          <Text style={styles.paidSub}>
+          <Text style={[styles.paidTitle, isKioskPortrait && styles.paidTitleKiosk]}>Payment Received!</Text>
+          <Text style={[styles.paidAmount, isKioskPortrait && styles.paidAmountKiosk]}>₱{amountText}</Text>
+          <Text style={[styles.paidSub, isKioskPortrait && styles.paidSubKiosk]}>
             Unlocking Locker #{assignedBox} now...
           </Text>
-          <ActivityIndicator size="small" color={COLORS.emerald} style={{ marginTop: 14 }} />
+          <ActivityIndicator
+            size={isKioskPortrait ? 'large' : 'small'}
+            color={COLORS.emerald}
+            style={{ marginTop: isKioskPortrait ? 20 : 14 }}
+          />
         </View>
       );
     }
 
     if (paymentState === 'EPAYMENT_DISABLED') {
       return (
-        <View style={styles.statusPanel}>
-          <View style={styles.warnCircle}>
-            <Text style={styles.warnSymbol}>!</Text>
+        <View style={[styles.statusPanel, isKioskPortrait && styles.statusPanelKiosk]}>
+          <View style={[styles.warnCircle, isKioskPortrait && styles.warnCircleKiosk]}>
+            <Text style={[styles.warnSymbol, isKioskPortrait && styles.warnSymbolKiosk]}>!</Text>
           </View>
-          <Text style={styles.panelTitle}>Cashless QR Unavailable</Text>
-          <Text style={styles.panelMessage}>
+          <Text style={[styles.panelTitle, isKioskPortrait && styles.panelTitleKiosk]}>Cashless QR Unavailable</Text>
+          <Text style={[styles.panelMessage, isKioskPortrait && styles.panelMessageKiosk]}>
             Cashless QR payment is not enabled on this locker. Please settle payment at the counter or contact staff.
           </Text>
           <TouchableOpacity
-            style={styles.primaryActionBtn}
+            style={[styles.primaryActionBtn, isKioskPortrait && styles.primaryActionBtnKiosk]}
             onPress={handleRequestClose}
             activeOpacity={0.85}
           >
-            <Text style={styles.primaryActionBtnText}>Back</Text>
+            <Text style={[styles.primaryActionBtnText, isKioskPortrait && styles.primaryActionBtnTextKiosk]}>Back</Text>
           </TouchableOpacity>
         </View>
       );
@@ -458,66 +476,81 @@ export function PickupPaymentModal(props) {
     return (
       <View style={styles.contentBody}>
         {/* Order Invoice Summary */}
-        <View style={styles.invoiceCard}>
+        <View style={[styles.invoiceCard, isKioskPortrait && styles.invoiceCardKiosk]}>
           <View style={styles.invoiceRow}>
-            <Text style={styles.invoiceLabel}>CUSTOMER</Text>
-            <Text style={styles.invoiceValue}>{customerName}</Text>
+            <Text style={[styles.invoiceLabel, isKioskPortrait && styles.invoiceLabelKiosk]}>CUSTOMER</Text>
+            <Text style={[styles.invoiceValue, isKioskPortrait && styles.invoiceValueKiosk]}>{customerName}</Text>
           </View>
           <View style={styles.invoiceRow}>
-            <Text style={styles.invoiceLabel}>SERVICE & WEIGHT</Text>
-            <Text style={styles.invoiceValue}>{serviceTier} • {weightKgText}</Text>
+            <Text style={[styles.invoiceLabel, isKioskPortrait && styles.invoiceLabelKiosk]}>SERVICE & WEIGHT</Text>
+            <Text style={[styles.invoiceValue, isKioskPortrait && styles.invoiceValueKiosk]}>{serviceTier} • {weightKgText}</Text>
           </View>
           {Boolean(loadBreakdownText) && (
             <View style={styles.invoiceRow}>
-              <Text style={styles.invoiceLabel}>SERVICE LOADS</Text>
-              <Text style={styles.invoiceValue}>{loadBreakdownText}</Text>
+              <Text style={[styles.invoiceLabel, isKioskPortrait && styles.invoiceLabelKiosk]}>SERVICE LOADS</Text>
+              <Text style={[styles.invoiceValue, isKioskPortrait && styles.invoiceValueKiosk]}>{loadBreakdownText}</Text>
             </View>
           )}
-          <View style={[styles.invoiceRow, styles.totalRow]}>
-            <Text style={styles.totalLabel}>TOTAL TO PAY</Text>
-            <Text style={styles.totalAmount}>₱{amountText}</Text>
+          <View style={[styles.invoiceRow, styles.totalRow, isKioskPortrait && styles.totalRowKiosk]}>
+            <Text style={[styles.totalLabel, isKioskPortrait && styles.totalLabelKiosk]}>TOTAL TO PAY</Text>
+            <Text style={[styles.totalAmount, isKioskPortrait && styles.totalAmountKiosk]}>₱{amountText}</Text>
           </View>
         </View>
 
         {paymentState === 'LOADING_QR' && (
-          <View style={styles.qrLoadingBox}>
+          <View
+            style={[
+              styles.qrLoadingBox,
+              isKioskPortrait && styles.qrLoadingBoxKiosk,
+              isKioskPortrait && { width: paymentQrSize + 32, height: paymentQrSize + 32 },
+            ]}
+          >
             <ActivityIndicator size="large" color={COLORS.orange} />
-            <Text style={styles.loadingTitle}>Generating V5Pay QRPH Code...</Text>
-            <Text style={styles.loadingSub}>Please wait a moment while we prepare checkout.</Text>
+            <Text style={[styles.loadingTitle, isKioskPortrait && styles.loadingTitleKiosk]}>
+              Generating V5Pay QRPH Code...
+            </Text>
+            <Text style={[styles.loadingSub, isKioskPortrait && styles.loadingSubKiosk]}>
+              Please wait a moment while we prepare checkout.
+            </Text>
           </View>
         )}
 
         {paymentState === 'WAITING' && (
           <>
-            <View style={styles.qrContainer}>
+            <View style={[styles.qrContainer, isKioskPortrait && styles.qrContainerKiosk]}>
               {qrData.qrCode ? (
-                <QrCodeMatrix value={qrData.qrCode} size={200} />
+                <QrCodeMatrix value={qrData.qrCode} size={paymentQrSize} />
               ) : (
                 <Image
                   source={{ uri: qrData.qrCodeUrl }}
-                  style={styles.qrImage}
+                  style={[styles.qrImage, { width: paymentQrSize, height: paymentQrSize }]}
                   resizeMode="contain"
                 />
               )}
             </View>
 
-            <View style={styles.walletsRow}>
-              <Text style={styles.walletPill}>GCash</Text>
-              <Text style={styles.walletPill}>Maya</Text>
-              <Text style={styles.walletPill}>ShopeePay</Text>
-              <Text style={styles.walletPill}>BDO / BPI</Text>
+            <View style={[styles.walletsRow, isKioskPortrait && styles.walletsRowKiosk]}>
+              <Text style={[styles.walletPill, isKioskPortrait && styles.walletPillKiosk]}>GCash</Text>
+              <Text style={[styles.walletPill, isKioskPortrait && styles.walletPillKiosk]}>Maya</Text>
+              <Text style={[styles.walletPill, isKioskPortrait && styles.walletPillKiosk]}>ShopeePay</Text>
+              <Text style={[styles.walletPill, isKioskPortrait && styles.walletPillKiosk]}>BDO / BPI</Text>
             </View>
 
             {remainingSeconds !== null && (
-              <Text style={styles.countdownText}>
+              <Text style={[styles.countdownText, isKioskPortrait && styles.countdownTextKiosk]}>
                 QR expires in {formatCountdownMMSS(remainingSeconds)}
               </Text>
             )}
 
-            <View style={styles.listeningBadge}>
+            <View style={[styles.listeningBadge, isKioskPortrait && styles.listeningBadgeKiosk]}>
               <View style={styles.waitingRow}>
-                <View style={reconnectingNotice ? styles.warnPulseDot : styles.livePulseDot} />
-                <Text style={styles.listeningText}>
+                <View
+                  style={[
+                    reconnectingNotice ? styles.warnPulseDot : styles.livePulseDot,
+                    isKioskPortrait && styles.pulseDotKiosk,
+                  ]}
+                />
+                <Text style={[styles.listeningText, isKioskPortrait && styles.listeningTextKiosk]}>
                   {reconnectingNotice
                     ? 'Reconnecting to payment server...'
                     : 'Awaiting payment confirmation...'}
@@ -528,18 +561,22 @@ export function PickupPaymentModal(props) {
         )}
 
         {paymentState === 'EXPIRED' && (
-          <View style={styles.stateBox}>
-            <Text style={styles.stateBoxTitle}>QR Code Expired</Text>
-            <Text style={styles.stateBoxSub}>
+          <View style={[styles.stateBox, isKioskPortrait && styles.stateBoxKiosk]}>
+            <Text style={[styles.stateBoxTitle, isKioskPortrait && styles.stateBoxTitleKiosk]}>QR Code Expired</Text>
+            <Text style={[styles.stateBoxSub, isKioskPortrait && styles.stateBoxSubKiosk]}>
               This V5Pay QRPH session has expired. Tap below to generate a fresh QR code.
             </Text>
             <TouchableOpacity
-              style={[styles.primaryActionBtn, isRefreshingQr && styles.actionBtnDisabled]}
+              style={[
+                styles.primaryActionBtn,
+                isKioskPortrait && styles.primaryActionBtnKiosk,
+                isRefreshingQr && styles.actionBtnDisabled,
+              ]}
               onPress={function () { requestFreshQr(true); }}
               disabled={isRefreshingQr}
               activeOpacity={0.85}
             >
-              <Text style={styles.primaryActionBtnText}>
+              <Text style={[styles.primaryActionBtnText, isKioskPortrait && styles.primaryActionBtnTextKiosk]}>
                 {isRefreshingQr ? 'Generating New QR...' : 'Generate New QR Code'}
               </Text>
             </TouchableOpacity>
@@ -547,18 +584,24 @@ export function PickupPaymentModal(props) {
         )}
 
         {paymentState === 'FAILED' && (
-          <View style={styles.stateBox}>
-            <Text style={styles.stateBoxErrorTitle}>QR Payment Issue</Text>
-            <Text style={styles.errorText}>
+          <View style={[styles.stateBox, isKioskPortrait && styles.stateBoxKiosk]}>
+            <Text style={[styles.stateBoxErrorTitle, isKioskPortrait && styles.stateBoxErrorTitleKiosk]}>
+              QR Payment Issue
+            </Text>
+            <Text style={[styles.errorText, isKioskPortrait && styles.errorTextKiosk]}>
               {errorMessage || 'Unable to process this payment attempt. Please generate a new QR code.'}
             </Text>
             <TouchableOpacity
-              style={[styles.primaryActionBtn, isRefreshingQr && styles.actionBtnDisabled]}
+              style={[
+                styles.primaryActionBtn,
+                isKioskPortrait && styles.primaryActionBtnKiosk,
+                isRefreshingQr && styles.actionBtnDisabled,
+              ]}
               onPress={function () { requestFreshQr(true); }}
               disabled={isRefreshingQr}
               activeOpacity={0.85}
             >
-              <Text style={styles.primaryActionBtnText}>
+              <Text style={[styles.primaryActionBtnText, isKioskPortrait && styles.primaryActionBtnTextKiosk]}>
                 {isRefreshingQr ? 'Generating New QR...' : 'Retry / Generate New QR Code'}
               </Text>
             </TouchableOpacity>
@@ -570,39 +613,47 @@ export function PickupPaymentModal(props) {
 
   return (
     <Modal visible={visible} transparent={true} animationType="fade" onRequestClose={handleRequestClose}>
-      <View style={styles.overlay}>
-        <View style={styles.card}>
-          {/* TOP HEADER */}
-          <View style={styles.header}>
-            <View style={styles.brandRow}>
-              <View style={styles.qrphBadge}>
-                <Text style={styles.qrphBadgeText}>V5PAY QRPH</Text>
+      <View style={[styles.overlay, isKioskPortrait && styles.overlayKiosk]}>
+        <ScrollView
+          style={styles.modalScrollWrap}
+          contentContainerStyle={styles.modalScrollContent}
+          showsVerticalScrollIndicator={false}
+        >
+          <View style={[styles.card, isKioskPortrait && styles.cardKiosk]}>
+            {/* TOP HEADER */}
+            <View style={[styles.header, isKioskPortrait && styles.headerKiosk]}>
+              <View style={[styles.brandRow, isKioskPortrait && styles.brandRowKiosk]}>
+                <View style={[styles.qrphBadge, isKioskPortrait && styles.qrphBadgeKiosk]}>
+                  <Text style={[styles.qrphBadgeText, isKioskPortrait && styles.qrphBadgeTextKiosk]}>V5PAY QRPH</Text>
+                </View>
+                <Text style={[styles.boxPillText, isKioskPortrait && styles.boxPillTextKiosk]}>LOCKER #{assignedBox}</Text>
               </View>
-              <Text style={styles.boxPillText}>LOCKER #{assignedBox}</Text>
+
+              <Text style={[styles.title, isKioskPortrait && styles.titleKiosk]}>Scan QR to Pay & Unlock</Text>
+              <Text style={[styles.subtitle, isKioskPortrait && styles.subtitleKiosk]}>
+                Use GCash, Maya, or any Philippine banking app to complete payment.
+              </Text>
             </View>
 
-            <Text style={styles.title}>Scan QR to Pay & Unlock</Text>
-            <Text style={styles.subtitle}>
-              Use GCash, Maya, or any Philippine banking app to complete payment.
-            </Text>
+            {renderMainContent()}
+
+            {/* FOOTER: CANCEL */}
+            {paymentState !== 'PAID' && paymentState !== 'EPAYMENT_DISABLED' && (
+              <View style={[styles.footer, isKioskPortrait && styles.footerKiosk]}>
+                <TouchableOpacity
+                  style={[styles.cancelBtn, isKioskPortrait && styles.cancelBtnKiosk]}
+                  onPress={handleRequestClose}
+                  disabled={isRefreshingQr}
+                  activeOpacity={0.8}
+                >
+                  <Text style={[styles.cancelBtnText, isKioskPortrait && styles.cancelBtnTextKiosk]}>
+                    Cancel / Enter Different PIN
+                  </Text>
+                </TouchableOpacity>
+              </View>
+            )}
           </View>
-
-          {renderMainContent()}
-
-          {/* FOOTER: CANCEL */}
-          {paymentState !== 'PAID' && paymentState !== 'EPAYMENT_DISABLED' && (
-            <View style={styles.footer}>
-              <TouchableOpacity
-                style={styles.cancelBtn}
-                onPress={handleRequestClose}
-                disabled={isRefreshingQr}
-                activeOpacity={0.8}
-              >
-                <Text style={styles.cancelBtnText}>Cancel / Enter Different PIN</Text>
-              </TouchableOpacity>
-            </View>
-          )}
-        </View>
+        </ScrollView>
       </View>
     </Modal>
   );
@@ -615,6 +666,18 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     alignItems: 'center',
     padding: 20,
+  },
+  overlayKiosk: {
+    paddingHorizontal: 28,
+    paddingVertical: 24,
+  },
+  modalScrollWrap: {
+    width: '100%',
+  },
+  modalScrollContent: {
+    flexGrow: 1,
+    justifyContent: 'center',
+    alignItems: 'center',
   },
   card: {
     width: '100%',
@@ -629,10 +692,18 @@ const styles = StyleSheet.create({
     shadowRadius: 24,
     elevation: 20,
   },
+  cardKiosk: {
+    maxWidth: 680,
+    borderRadius: 16,
+    padding: 36,
+  },
   header: {
     alignItems: 'center',
     marginBottom: 16,
     width: '100%',
+  },
+  headerKiosk: {
+    marginBottom: 24,
   },
   brandRow: {
     flexDirection: 'row',
@@ -641,11 +712,19 @@ const styles = StyleSheet.create({
     width: '100%',
     marginBottom: 10,
   },
+  brandRowKiosk: {
+    marginBottom: 16,
+  },
   qrphBadge: {
     backgroundColor: '#0284c7',
     paddingHorizontal: 10,
     paddingVertical: 3,
     borderRadius: 6,
+  },
+  qrphBadgeKiosk: {
+    paddingHorizontal: 14,
+    paddingVertical: 6,
+    borderRadius: 8,
   },
   qrphBadgeText: {
     fontFamily: FONTS.family,
@@ -653,6 +732,10 @@ const styles = StyleSheet.create({
     fontWeight: '800',
     color: COLORS.white,
     letterSpacing: 1.2,
+  },
+  qrphBadgeTextKiosk: {
+    fontSize: 14,
+    letterSpacing: 1.4,
   },
   boxPillText: {
     fontFamily: FONTS.family,
@@ -664,12 +747,21 @@ const styles = StyleSheet.create({
     paddingVertical: 3,
     borderRadius: 6,
   },
+  boxPillTextKiosk: {
+    fontSize: 16,
+    paddingHorizontal: 14,
+    paddingVertical: 6,
+    borderRadius: 8,
+  },
   title: {
     fontFamily: FONTS.family,
     fontSize: 22,
     fontWeight: '800',
     color: COLORS.slate900,
     textAlign: 'center',
+  },
+  titleKiosk: {
+    fontSize: 31,
   },
   subtitle: {
     fontFamily: FONTS.family,
@@ -679,6 +771,11 @@ const styles = StyleSheet.create({
     marginTop: 4,
     paddingHorizontal: 12,
     lineHeight: 16,
+  },
+  subtitleKiosk: {
+    fontSize: 16,
+    marginTop: 8,
+    lineHeight: 24,
   },
   contentBody: {
     width: '100%',
@@ -694,6 +791,12 @@ const styles = StyleSheet.create({
     marginBottom: 14,
     gap: 6,
   },
+  invoiceCardKiosk: {
+    borderRadius: 12,
+    padding: 20,
+    marginBottom: 22,
+    gap: 12,
+  },
   invoiceRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',
@@ -706,11 +809,21 @@ const styles = StyleSheet.create({
     color: COLORS.slate500,
     letterSpacing: 0.5,
   },
+  invoiceLabelKiosk: {
+    fontSize: 14,
+    letterSpacing: 0.6,
+  },
   invoiceValue: {
     fontFamily: FONTS.family,
     fontSize: 12,
     fontWeight: '700',
     color: COLORS.slate800,
+    flexShrink: 1,
+    textAlign: 'right',
+    marginLeft: 12,
+  },
+  invoiceValueKiosk: {
+    fontSize: 16,
   },
   totalRow: {
     borderTopWidth: 1,
@@ -718,17 +831,27 @@ const styles = StyleSheet.create({
     paddingTop: 6,
     marginTop: 2,
   },
+  totalRowKiosk: {
+    paddingTop: 12,
+    marginTop: 4,
+  },
   totalLabel: {
     fontFamily: FONTS.family,
     fontSize: 13,
     fontWeight: '800',
     color: COLORS.slate900,
   },
+  totalLabelKiosk: {
+    fontSize: 18,
+  },
   totalAmount: {
     fontFamily: FONTS.family,
     fontSize: 20,
     fontWeight: '900',
     color: COLORS.orange,
+  },
+  totalAmountKiosk: {
+    fontSize: 28,
   },
   qrLoadingBox: {
     width: 240,
@@ -742,6 +865,11 @@ const styles = StyleSheet.create({
     padding: 20,
     gap: 10,
   },
+  qrLoadingBoxKiosk: {
+    borderRadius: 12,
+    padding: 28,
+    gap: 14,
+  },
   loadingTitle: {
     fontFamily: FONTS.family,
     fontSize: 14,
@@ -749,11 +877,18 @@ const styles = StyleSheet.create({
     color: COLORS.slate800,
     textAlign: 'center',
   },
+  loadingTitleKiosk: {
+    fontSize: 19,
+  },
   loadingSub: {
     fontFamily: FONTS.family,
     fontSize: 11,
     color: COLORS.slate500,
     textAlign: 'center',
+  },
+  loadingSubKiosk: {
+    fontSize: 15,
+    lineHeight: 22,
   },
   qrContainer: {
     minWidth: 220,
@@ -771,15 +906,26 @@ const styles = StyleSheet.create({
     shadowRadius: 8,
     elevation: 4,
   },
+  qrContainerKiosk: {
+    borderRadius: 14,
+    padding: 16,
+  },
   qrImage: {
     width: 200,
     height: 200,
   },
   walletsRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'center',
     gap: 8,
     marginTop: 12,
     marginBottom: 8,
+  },
+  walletsRowKiosk: {
+    gap: 10,
+    marginTop: 18,
+    marginBottom: 14,
   },
   walletPill: {
     fontFamily: FONTS.family,
@@ -793,12 +939,22 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: COLORS.slate200,
   },
+  walletPillKiosk: {
+    fontSize: 14,
+    paddingHorizontal: 13,
+    paddingVertical: 6,
+    borderRadius: 7,
+  },
   countdownText: {
     fontFamily: FONTS.family,
     fontSize: 12,
     fontWeight: '800',
     color: COLORS.slate700,
     marginBottom: 6,
+  },
+  countdownTextKiosk: {
+    fontSize: 17,
+    marginBottom: 12,
   },
   listeningBadge: {
     marginTop: 2,
@@ -808,6 +964,12 @@ const styles = StyleSheet.create({
     backgroundColor: COLORS.orangeSubtle,
     borderWidth: 1,
     borderColor: COLORS.orangeBorder,
+  },
+  listeningBadgeKiosk: {
+    marginTop: 4,
+    paddingVertical: 11,
+    paddingHorizontal: 20,
+    borderRadius: 10,
   },
   waitingRow: {
     flexDirection: 'row',
@@ -826,11 +988,19 @@ const styles = StyleSheet.create({
     borderRadius: 4,
     backgroundColor: '#d97706',
   },
+  pulseDotKiosk: {
+    width: 11,
+    height: 11,
+    borderRadius: 6,
+  },
   listeningText: {
     fontFamily: FONTS.family,
     fontSize: 11,
     fontWeight: '700',
     color: COLORS.orangeHover,
+  },
+  listeningTextKiosk: {
+    fontSize: 15,
   },
   stateBox: {
     width: '100%',
@@ -842,12 +1012,20 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 10,
   },
+  stateBoxKiosk: {
+    padding: 26,
+    borderRadius: 12,
+    gap: 14,
+  },
   stateBoxTitle: {
     fontFamily: FONTS.family,
     fontSize: 16,
     fontWeight: '800',
     color: COLORS.slate900,
     textAlign: 'center',
+  },
+  stateBoxTitleKiosk: {
+    fontSize: 23,
   },
   stateBoxErrorTitle: {
     fontFamily: FONTS.family,
@@ -856,12 +1034,19 @@ const styles = StyleSheet.create({
     color: '#b91c1c',
     textAlign: 'center',
   },
+  stateBoxErrorTitleKiosk: {
+    fontSize: 23,
+  },
   stateBoxSub: {
     fontFamily: FONTS.family,
     fontSize: 12,
     color: COLORS.slate600,
     textAlign: 'center',
     lineHeight: 18,
+  },
+  stateBoxSubKiosk: {
+    fontSize: 16,
+    lineHeight: 24,
   },
   errorText: {
     fontFamily: FONTS.family,
@@ -871,12 +1056,21 @@ const styles = StyleSheet.create({
     textAlign: 'center',
     lineHeight: 18,
   },
+  errorTextKiosk: {
+    fontSize: 16,
+    lineHeight: 24,
+  },
   statusPanel: {
     width: '100%',
     paddingVertical: 16,
     paddingHorizontal: 12,
     alignItems: 'center',
     gap: 12,
+  },
+  statusPanelKiosk: {
+    paddingVertical: 24,
+    paddingHorizontal: 16,
+    gap: 16,
   },
   warnCircle: {
     width: 56,
@@ -888,11 +1082,20 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     alignItems: 'center',
   },
+  warnCircleKiosk: {
+    width: 76,
+    height: 76,
+    borderRadius: 38,
+    borderWidth: 3,
+  },
   warnSymbol: {
     fontFamily: FONTS.family,
     fontSize: 28,
     fontWeight: '900',
     color: '#d97706',
+  },
+  warnSymbolKiosk: {
+    fontSize: 38,
   },
   panelTitle: {
     fontFamily: FONTS.family,
@@ -901,6 +1104,9 @@ const styles = StyleSheet.create({
     color: COLORS.slate900,
     textAlign: 'center',
   },
+  panelTitleKiosk: {
+    fontSize: 25,
+  },
   panelMessage: {
     fontFamily: FONTS.family,
     fontSize: 13,
@@ -908,6 +1114,10 @@ const styles = StyleSheet.create({
     textAlign: 'center',
     lineHeight: 20,
     paddingHorizontal: 8,
+  },
+  panelMessageKiosk: {
+    fontSize: 17,
+    lineHeight: 26,
   },
   primaryActionBtn: {
     width: '100%',
@@ -920,6 +1130,12 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     marginTop: 4,
   },
+  primaryActionBtnKiosk: {
+    minHeight: 64,
+    paddingVertical: 18,
+    borderRadius: 10,
+    marginTop: 8,
+  },
   actionBtnDisabled: {
     opacity: 0.6,
   },
@@ -929,14 +1145,31 @@ const styles = StyleSheet.create({
     fontWeight: '800',
     color: COLORS.white,
   },
+  primaryActionBtnTextKiosk: {
+    fontSize: 19,
+  },
   footer: {
     marginTop: 14,
     width: '100%',
     alignItems: 'center',
   },
+  footerKiosk: {
+    marginTop: 22,
+  },
   cancelBtn: {
     paddingVertical: 12,
     paddingHorizontal: 20,
+  },
+  cancelBtnKiosk: {
+    width: '100%',
+    minHeight: 58,
+    paddingVertical: 16,
+    borderRadius: 10,
+    backgroundColor: COLORS.slate100,
+    borderWidth: 1,
+    borderColor: COLORS.slate200,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   cancelBtnText: {
     fontFamily: FONTS.family,
@@ -944,9 +1177,16 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     color: COLORS.slate500,
   },
+  cancelBtnTextKiosk: {
+    fontSize: 17,
+    color: COLORS.slate700,
+  },
   paidContainer: {
     alignItems: 'center',
     paddingVertical: 36,
+  },
+  paidContainerKiosk: {
+    paddingVertical: 44,
   },
   successCircle: {
     width: 72,
@@ -959,11 +1199,21 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     marginBottom: 16,
   },
+  successCircleKiosk: {
+    width: 96,
+    height: 96,
+    borderRadius: 48,
+    borderWidth: 3,
+    marginBottom: 22,
+  },
   successCheckmark: {
     fontFamily: FONTS.family,
     fontSize: 38,
     fontWeight: '900',
     color: COLORS.emerald,
+  },
+  successCheckmarkKiosk: {
+    fontSize: 52,
   },
   paidTitle: {
     fontFamily: FONTS.family,
@@ -972,6 +1222,10 @@ const styles = StyleSheet.create({
     color: COLORS.slate900,
     marginBottom: 4,
   },
+  paidTitleKiosk: {
+    fontSize: 30,
+    marginBottom: 8,
+  },
   paidAmount: {
     fontFamily: FONTS.family,
     fontSize: 26,
@@ -979,10 +1233,17 @@ const styles = StyleSheet.create({
     color: COLORS.emeraldDark,
     marginBottom: 8,
   },
+  paidAmountKiosk: {
+    fontSize: 38,
+    marginBottom: 12,
+  },
   paidSub: {
     fontFamily: FONTS.family,
     fontSize: 14,
     fontWeight: '700',
     color: COLORS.slate600,
+  },
+  paidSubKiosk: {
+    fontSize: 19,
   },
 });
