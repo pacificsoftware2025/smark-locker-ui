@@ -34,6 +34,8 @@ import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.security.MessageDigest;
+import java.util.Arrays;
+import java.util.Comparator;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -50,6 +52,9 @@ public class AdVideoViewManager extends SimpleViewManager<FrameLayout> {
     private static final int MAX_REDIRECTS = 5;
     private static final int CONNECT_TIMEOUT_MS = 15000;
     private static final int READ_TIMEOUT_MS = 30000;
+    // Storage safety caps so corrupt or oversized ad videos never fill the kiosk tablet's eMMC.
+    private static final long MAX_FILE_BYTES = 50L * 1024 * 1024;   // 50 MB max per ad video
+    private static final long MAX_CACHE_BYTES = 150L * 1024 * 1024; // 150 MB max total ad_media cache
 
     private final ReactApplicationContext reactContext;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
@@ -67,6 +72,8 @@ public class AdVideoViewManager extends SimpleViewManager<FrameLayout> {
         boolean loop = false;
         volatile boolean destroyed = false;
         volatile int loadGeneration = 0;
+        volatile HttpURLConnection activeConnection;
+        volatile boolean isDownloading = false;
 
         AdVideoHolder(TextureView textureView) {
             this.textureView = textureView;
@@ -150,7 +157,7 @@ public class AdVideoViewManager extends SimpleViewManager<FrameLayout> {
         AdVideoHolder holder = (AdVideoHolder) tag;
 
         String trimmedUri = uriString == null ? "" : uriString.trim();
-        if (trimmedUri.equals(holder.currentUri) && holder.mediaPlayer != null) {
+        if (trimmedUri.equals(holder.currentUri) && (holder.mediaPlayer != null || holder.isDownloading)) {
             return;
         }
 
@@ -158,6 +165,9 @@ public class AdVideoViewManager extends SimpleViewManager<FrameLayout> {
         holder.loadGeneration += 1;
         final int gen = holder.loadGeneration;
         holder.readyLocalFile = null;
+        holder.isDownloading = false;
+        // Abort any in-flight HTTP download immediately so it stops blocking downloadExecutor.
+        cancelActiveDownload(holder);
         releaseMediaPlayer(holder);
 
         if (trimmedUri.isEmpty()) {
@@ -172,13 +182,17 @@ public class AdVideoViewManager extends SimpleViewManager<FrameLayout> {
             return;
         }
 
+        holder.isDownloading = true;
         downloadExecutor.execute(() -> {
             if (holder.destroyed || holder.loadGeneration != gen) {
+                if (holder.loadGeneration == gen) {
+                    holder.isDownloading = false;
+                }
                 return;
             }
             try {
-                File cachedFile = downloadOrGetCachedVideo(trimmedUri);
-                if (holder.destroyed || holder.loadGeneration != gen) {
+                File cachedFile = downloadOrGetCachedVideo(trimmedUri, holder, gen);
+                if (cachedFile == null || holder.destroyed || holder.loadGeneration != gen) {
                     return;
                 }
                 mainHandler.post(() -> {
@@ -191,6 +205,9 @@ public class AdVideoViewManager extends SimpleViewManager<FrameLayout> {
                     }
                 });
             } catch (Exception ex) {
+                if (holder.destroyed || holder.loadGeneration != gen) {
+                    return;
+                }
                 final String reason = ex.getMessage() != null ? ex.getMessage() : "Video download failed";
                 Log.w(TAG, "Ad video fetch failed for " + trimmedUri + ": " + reason);
                 mainHandler.post(() -> {
@@ -198,6 +215,10 @@ public class AdVideoViewManager extends SimpleViewManager<FrameLayout> {
                         emitError(container, reason);
                     }
                 });
+            } finally {
+                if (holder.loadGeneration == gen) {
+                    holder.isDownloading = false;
+                }
             }
         });
     }
@@ -240,6 +261,9 @@ public class AdVideoViewManager extends SimpleViewManager<FrameLayout> {
             AdVideoHolder holder = (AdVideoHolder) tag;
             holder.destroyed = true;
             holder.loadGeneration += 1;
+            holder.isDownloading = false;
+            // Immediately disconnect any active HTTP stream so dismissing an ad never stalls downloads.
+            cancelActiveDownload(holder);
             releaseMediaPlayer(holder);
             if (holder.activeSurface != null) {
                 try {
@@ -250,6 +274,23 @@ public class AdVideoViewManager extends SimpleViewManager<FrameLayout> {
             }
         }
         super.onDropViewInstance(container);
+    }
+
+    /**
+     * Safely aborts an in-flight HttpURLConnection off the UI thread so socket teardown
+     * unblocks downloadExecutor immediately without risking NetworkOnMainThreadException.
+     */
+    private void cancelActiveDownload(AdVideoHolder holder) {
+        final HttpURLConnection conn = holder.activeConnection;
+        holder.activeConnection = null;
+        if (conn != null) {
+            new Thread(() -> {
+                try {
+                    conn.disconnect();
+                } catch (Exception ignored) {
+                }
+            }, "AdVideoCancel").start();
+        }
     }
 
     private void startMediaPlayer(FrameLayout container, AdVideoHolder holder, int gen) {
@@ -318,10 +359,13 @@ public class AdVideoViewManager extends SimpleViewManager<FrameLayout> {
 
             mp.setOnErrorListener((player, what, extra) -> {
                 Log.e(TAG, "MediaPlayer error what=" + what + " extra=" + extra);
+                // Release Android's hardware video decoder immediately on playback error.
+                releaseMediaPlayer(holder);
                 // Delete possibly corrupt cached file so next attempt can re-fetch cleanly
                 if (holder.readyLocalFile != null && holder.readyLocalFile.exists()) {
                     holder.readyLocalFile.delete();
                 }
+                holder.readyLocalFile = null;
                 if (!holder.destroyed && holder.loadGeneration == gen) {
                     WritableMap payload = Arguments.createMap();
                     payload.putInt("what", what);
@@ -388,9 +432,10 @@ public class AdVideoViewManager extends SimpleViewManager<FrameLayout> {
 
     /**
      * Downloads the video over HTTPS once and stores it in Android's internal cache dir.
-     * Reuses the cached file immediately on future loops/idle cycles for instant playback.
+     * Enforces cancellation checks, a 50 MB per-file cap, and a 150 MB LRU cache cap.
+     * Returns null cleanly if this view was unmounted or switched to a newer URI mid-download.
      */
-    private File downloadOrGetCachedVideo(String urlString) throws Exception {
+    private File downloadOrGetCachedVideo(String urlString, AdVideoHolder holder, int gen) throws Exception {
         File cacheDir = new File(reactContext.getCacheDir(), "ad_media");
         if (!cacheDir.exists() && !cacheDir.mkdirs()) {
             throw new Exception("Unable to create local ad cache directory.");
@@ -400,6 +445,8 @@ public class AdVideoViewManager extends SimpleViewManager<FrameLayout> {
         String cacheKey = sha256Prefix(urlString);
         File targetFile = new File(cacheDir, cacheKey + ext);
         if (targetFile.exists() && targetFile.length() > 1024) {
+            // Touch timestamp on cache hit so LRU pruning keeps active ads and deletes oldest ones first.
+            targetFile.setLastModified(System.currentTimeMillis());
             return targetFile;
         }
 
@@ -410,13 +457,28 @@ public class AdVideoViewManager extends SimpleViewManager<FrameLayout> {
         try {
             int redirects = 0;
             while (redirects < MAX_REDIRECTS) {
+                if (holder.destroyed || holder.loadGeneration != gen) {
+                    if (tempFile.exists()) {
+                        tempFile.delete();
+                    }
+                    return null;
+                }
+
                 URL url = new URL(currentUrl);
                 conn = (HttpURLConnection) url.openConnection();
+                holder.activeConnection = conn;
                 conn.setInstanceFollowRedirects(false);
                 conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
                 conn.setReadTimeout(READ_TIMEOUT_MS);
                 conn.setRequestProperty("User-Agent", "SmartLockerKiosk/1.0");
                 conn.connect();
+
+                if (holder.destroyed || holder.loadGeneration != gen) {
+                    if (tempFile.exists()) {
+                        tempFile.delete();
+                    }
+                    return null;
+                }
 
                 int code = conn.getResponseCode();
                 if (code == HttpURLConnection.HTTP_MOVED_PERM
@@ -425,7 +487,11 @@ public class AdVideoViewManager extends SimpleViewManager<FrameLayout> {
                         || code == 307
                         || code == 308) {
                     String location = conn.getHeaderField("Location");
+                    if (holder.activeConnection == conn) {
+                        holder.activeConnection = null;
+                    }
                     conn.disconnect();
+                    conn = null;
                     if (location == null || location.trim().isEmpty()) {
                         throw new Exception("Redirect missing Location header (HTTP " + code + ")");
                     }
@@ -442,14 +508,38 @@ public class AdVideoViewManager extends SimpleViewManager<FrameLayout> {
                     throw new Exception("Server returned HTTP " + code + " for video file.");
                 }
 
+                long declaredLength = conn.getContentLengthLong();
+                if (declaredLength > MAX_FILE_BYTES) {
+                    throw new Exception("Ad video exceeds 50 MB maximum allowed file size.");
+                }
+
+                boolean cancelled = false;
+                long totalBytesRead = 0L;
                 try (InputStream in = new BufferedInputStream(conn.getInputStream());
                      FileOutputStream out = new FileOutputStream(tempFile)) {
                     byte[] buffer = new byte[16384];
                     int read;
                     while ((read = in.read(buffer)) != -1) {
+                        if (holder.destroyed || holder.loadGeneration != gen) {
+                            cancelled = true;
+                            break;
+                        }
+                        totalBytesRead += read;
+                        if (totalBytesRead > MAX_FILE_BYTES) {
+                            throw new Exception("Ad video exceeded 50 MB maximum allowed file size.");
+                        }
                         out.write(buffer, 0, read);
                     }
-                    out.flush();
+                    if (!cancelled) {
+                        out.flush();
+                    }
+                }
+
+                if (cancelled || holder.destroyed || holder.loadGeneration != gen) {
+                    if (tempFile.exists()) {
+                        tempFile.delete();
+                    }
+                    return null;
                 }
 
                 if (!tempFile.exists() || tempFile.length() < 1024) {
@@ -463,6 +553,8 @@ public class AdVideoViewManager extends SimpleViewManager<FrameLayout> {
                 if (!tempFile.renameTo(targetFile)) {
                     throw new Exception("Failed to finalize cached video file.");
                 }
+                targetFile.setLastModified(System.currentTimeMillis());
+                pruneAdCacheIfNeeded(cacheDir, targetFile);
                 return targetFile;
             }
             throw new Exception("Too many HTTP redirects while downloading ad video.");
@@ -470,11 +562,70 @@ public class AdVideoViewManager extends SimpleViewManager<FrameLayout> {
             if (tempFile.exists()) {
                 tempFile.delete();
             }
+            if (holder.destroyed || holder.loadGeneration != gen) {
+                return null;
+            }
             throw ex;
         } finally {
-            if (conn != null) {
-                conn.disconnect();
+            if (holder.activeConnection == conn) {
+                holder.activeConnection = null;
             }
+            if (conn != null) {
+                try {
+                    conn.disconnect();
+                } catch (Exception ignored) {
+                }
+            }
+        }
+    }
+
+    /**
+     * Simple LRU cache pruner for cacheDir/ad_media/: if total cached bytes exceed
+     * MAX_CACHE_BYTES (150 MB), deletes oldest files first while skipping .tmp files
+     * and the freshly downloaded target file.
+     */
+    private void pruneAdCacheIfNeeded(File cacheDir, File keepFile) {
+        try {
+            File[] files = cacheDir.listFiles();
+            if (files == null || files.length == 0) {
+                return;
+            }
+
+            long totalBytes = 0L;
+            for (File f : files) {
+                if (f.isFile() && !f.getName().endsWith(".tmp")) {
+                    totalBytes += f.length();
+                }
+            }
+
+            if (totalBytes <= MAX_CACHE_BYTES) {
+                return;
+            }
+
+            Arrays.sort(files, new Comparator<File>() {
+                @Override
+                public int compare(File a, File b) {
+                    return Long.compare(a.lastModified(), b.lastModified());
+                }
+            });
+
+            for (File f : files) {
+                if (totalBytes <= MAX_CACHE_BYTES) {
+                    break;
+                }
+                if (!f.isFile() || f.getName().endsWith(".tmp")) {
+                    continue;
+                }
+                if (keepFile != null && f.equals(keepFile)) {
+                    continue;
+                }
+                long fileSize = f.length();
+                if (f.delete()) {
+                    totalBytes -= fileSize;
+                }
+            }
+        } catch (Exception ex) {
+            Log.w(TAG, "Ad cache pruning skipped: " + ex.getMessage());
         }
     }
 
