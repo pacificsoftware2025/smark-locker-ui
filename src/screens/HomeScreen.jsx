@@ -173,8 +173,10 @@ export function HomeScreen(props) {
     const rawHero = Math.round(screenHeight * 0.38);
     heroCardMinHeight = Math.max(330, Math.min(760, rawHero));
 
-    const rawStep = Math.round(screenHeight * 0.16);
-    stepImageHeight = Math.max(145, Math.min(280, rawStep));
+    // Enlarged step illustration height (~21% of screen) so artwork & labels are crisp
+    // and readable while remaining clearly smaller than the 38% Drop Off / Pick Up hero cards.
+    const rawStep = Math.round(screenHeight * 0.21);
+    stepImageHeight = Math.max(185, Math.min(340, rawStep));
   }
 
   const [currentTime, setCurrentTime] = useState('');
@@ -822,7 +824,7 @@ export function HomeScreen(props) {
                   style={[
                     styles.stepImageFrame,
                     stepImageHeight !== null
-                      ? { height: stepImageHeight, padding: 6 }
+                      ? { height: stepImageHeight, padding: 2 }
                       : styles.stepImageFrameSquare,
                   ]}
                 >
@@ -851,7 +853,7 @@ export function HomeScreen(props) {
                   style={[
                     styles.stepImageFrame,
                     stepImageHeight !== null
-                      ? { height: stepImageHeight, padding: 6 }
+                      ? { height: stepImageHeight, padding: 2 }
                       : styles.stepImageFrameSquare,
                   ]}
                 >
@@ -880,7 +882,7 @@ export function HomeScreen(props) {
                   style={[
                     styles.stepImageFrame,
                     stepImageHeight !== null
-                      ? { height: stepImageHeight, padding: 6 }
+                      ? { height: stepImageHeight, padding: 2 }
                       : styles.stepImageFrameSquare,
                   ]}
                 >
@@ -909,7 +911,13 @@ export function HomeScreen(props) {
 
           {/* 5. FOOTER / QUIET STATUS BAR */}
           <View style={[styles.footerBar, isKioskPortrait && styles.footerBarKiosk]}>
-            <Text style={[styles.footerText, isKioskPortrait && styles.footerTextKiosk]}>
+            <Text
+              style={[
+                styles.footerText,
+                isKioskPortrait && styles.footerTextKiosk,
+                isLargeKiosk && styles.footerTextLargeKiosk,
+              ]}
+            >
               Powered by <Text style={styles.footerBrandText}>Grab n Go Bar</Text>
             </Text>
           </View>
@@ -1323,14 +1331,14 @@ const styles = StyleSheet.create({
   },
   guideTitle: {
     fontFamily: FONT_FAMILY,
-    fontSize: 19,
+    fontSize: 22,
     fontWeight: '900',
     color: '#0f172a',
     letterSpacing: -0.4,
   },
   guideSubtitle: {
     fontFamily: FONT_FAMILY,
-    fontSize: 12,
+    fontSize: 14,
     fontWeight: '600',
     color: '#1e293b',
     textShadowColor: 'rgba(255, 250, 245, 0.92)',
@@ -1385,7 +1393,7 @@ const styles = StyleSheet.create({
   },
   stepCardTitle: {
     fontFamily: FONT_FAMILY,
-    fontSize: 13,
+    fontSize: 15,
     fontWeight: '800',
     color: '#0f172a',
     textAlign: 'center',
@@ -1400,20 +1408,20 @@ const styles = StyleSheet.create({
     paddingTop: 12,
   },
   bottomSectionKiosk: {
-    paddingTop: 28,
+    paddingTop: 16,
   },
   footerBar: {
     alignItems: 'center',
-    paddingTop: 18,
+    paddingTop: 16,
     paddingBottom: 6,
   },
   footerBarKiosk: {
-    paddingTop: 22,
+    paddingTop: 18,
     paddingBottom: 8,
   },
   footerText: {
     fontFamily: FONT_FAMILY,
-    fontSize: 12,
+    fontSize: 14,
     fontWeight: '500',
     color: '#475569',
     letterSpacing: 0.3,
@@ -1428,7 +1436,10 @@ const styles = StyleSheet.create({
     color: '#0f172a',
   },
   footerTextKiosk: {
-    fontSize: 14,
+    fontSize: 19,
+  },
+  footerTextLargeKiosk: {
+    fontSize: 22,
   },
 
   // -------------------------------------------------------------
@@ -1604,27 +1615,27 @@ const styles = StyleSheet.create({
     gap: 14,
   },
   guideTitleKiosk: {
-    fontSize: 22,
-  },
-  guideTitleLargeKiosk: {
     fontSize: 28,
   },
+  guideTitleLargeKiosk: {
+    fontSize: 34,
+  },
   guideSubtitleKiosk: {
-    fontSize: 14,
+    fontSize: 18,
   },
   guideSubtitleLargeKiosk: {
-    fontSize: 18,
+    fontSize: 22,
   },
   stepsRowKiosk: {
     gap: 18,
   },
   stepCardFooterKiosk: {
-    paddingVertical: 12,
+    paddingVertical: 14,
   },
   stepCardTitleKiosk: {
-    fontSize: 15,
+    fontSize: 20,
   },
   stepCardTitleLargeKiosk: {
-    fontSize: 19,
+    fontSize: 24,
   },
 });
