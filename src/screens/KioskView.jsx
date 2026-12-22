@@ -791,9 +791,10 @@ export function KioskView() {
     const boardId = 1;
 
     isUnlockingDoorRef.current = true;
-    setIsPaymentModalVisible(false);
-    setPendingPaymentOrder(null);
-
+    // Keep the green "Payment Received! Unlocking Locker..." modal visible while the RS485
+    // door relay actuates and the backend records pickup completion, then dismiss it in
+    // `finally` in the exact same React render batch as setCurrentStep('DOOR_OPENED') (or
+    // setDoorErrorModal) so PickupScreen's Face Scanner never flashes briefly underneath.
     try {
       try {
         // Trigger native Java hardware bridge first; payment alone never marks pickup completed
@@ -837,6 +838,8 @@ export function KioskView() {
 
       setCurrentStep('DOOR_OPENED');
     } finally {
+      setIsPaymentModalVisible(false);
+      setPendingPaymentOrder(null);
       isUnlockingDoorRef.current = false;
     }
   }
