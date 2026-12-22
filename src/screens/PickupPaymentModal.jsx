@@ -940,49 +940,57 @@ const styles = StyleSheet.create({
   },
   walletsRow: {
     flexDirection: 'row',
-    flexWrap: 'wrap',
+    flexWrap: 'nowrap',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 16,
     marginTop: 14,
     marginBottom: 10,
+    minHeight: 38,
   },
   walletsRowKiosk: {
     gap: 24,
-    marginTop: 20,
+    marginTop: 22,
     marginBottom: 16,
+    minHeight: 52,
   },
+  // Optically matched cap-heights & vertical offsets so GCash, Maya (has descender),
+  // BDO, and BPI (has crown above letters) sit on one clean horizontal eye-line.
   logoGcash: {
-    width: 34,
-    height: 28,
+    width: 32,
+    height: 27,
   },
   logoGcashKiosk: {
-    width: 48,
-    height: 40,
+    width: 44,
+    height: 37,
   },
   logoMaya: {
-    width: 72,
+    width: 76,
     height: 22,
+    marginTop: 3,
   },
   logoMayaKiosk: {
-    width: 102,
+    width: 104,
     height: 30,
+    marginTop: 4,
   },
   logoBdo: {
     width: 64,
-    height: 24,
+    height: 22,
   },
   logoBdoKiosk: {
-    width: 92,
-    height: 32,
-  },
-  logoBpi: {
-    width: 58,
+    width: 86,
     height: 30,
   },
+  logoBpi: {
+    width: 72,
+    height: 38,
+    marginTop: -4,
+  },
   logoBpiKiosk: {
-    width: 82,
-    height: 42,
+    width: 98,
+    height: 51,
+    marginTop: -5,
   },
   countdownText: {
     fontFamily: FONTS.family,
