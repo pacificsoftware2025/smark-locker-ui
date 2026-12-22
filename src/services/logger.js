@@ -46,7 +46,7 @@ const DEFAULT_BOOT_LOGS = [
     timestamp: formatTimestamp(new Date(Date.now() - 330000)),
     level: 'INFO',
     component: 'API_SYNC',
-    message: 'Cloud API target configured: https://smarklockerui-gtmsna2u.back4.app/api',
+    message: 'Cloud API target configured: https://smark-locker-ui-production.up.railway.app/api',
   },
   {
     id: 'boot-5',

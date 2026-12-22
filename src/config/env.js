@@ -17,8 +17,8 @@ if (typeof __DEV_KIOSK_PAIRING_KEY__ !== 'undefined' && __DEV_KIOSK_PAIRING_KEY_
 }
 
 export const ENV = {
-  // 1. Backend Express API Endpoint (Hosted live on Back4App Containers)
-  apiBaseUrl: (typeof process !== 'undefined' && process.env && process.env.API_BASE_URL) || 'https://smarklockerui-gtmsna2u.back4.app/api',
+  // 1. Backend Express API Endpoint (Hosted live on Railway)
+  apiBaseUrl: (typeof process !== 'undefined' && process.env && process.env.API_BASE_URL) || 'https://smark-locker-ui-production.up.railway.app/api',
   // Never hardcode fallback kiosk secrets in source code or web/dist bundles.
   // Bound kiosks authenticate with their per-station deviceToken (x-station-token).
   kioskApiKey: (typeof process !== 'undefined' && process.env && process.env.KIOSK_API_KEY) || devWebKioskKey,
