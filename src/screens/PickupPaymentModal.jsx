@@ -14,6 +14,12 @@ import { COLORS, FONTS } from '../theme';
 import { QrCodeMatrix } from '../components/QrCodeMatrix';
 import { initOrderPaymentQr, pollOrderPaymentStatus } from '../services/api';
 
+// Supported Philippine e-wallet & bank logos displayed in order under the QRPH code
+import gcashLogo from '../assets/images/gcash_logo.png';
+import mayaLogo from '../assets/images/maya_logo.png';
+import bdoLogo from '../assets/images/bdo_logo.png';
+import bpiLogo from '../assets/images/bpi_logo.png';
+
 // ==============================================================================
 // REACT NATIVE COMPONENT: PickupPaymentModal
 // Live V5Pay Philippines QRPH Payment Gate for Kiosk Pickups.
@@ -530,10 +536,30 @@ export function PickupPaymentModal(props) {
             </View>
 
             <View style={[styles.walletsRow, isKioskPortrait && styles.walletsRowKiosk]}>
-              <Text style={[styles.walletPill, isKioskPortrait && styles.walletPillKiosk]}>GCash</Text>
-              <Text style={[styles.walletPill, isKioskPortrait && styles.walletPillKiosk]}>Maya</Text>
-              <Text style={[styles.walletPill, isKioskPortrait && styles.walletPillKiosk]}>ShopeePay</Text>
-              <Text style={[styles.walletPill, isKioskPortrait && styles.walletPillKiosk]}>BDO / BPI</Text>
+              <Image
+                source={gcashLogo}
+                style={[styles.logoGcash, isKioskPortrait && styles.logoGcashKiosk]}
+                resizeMode="contain"
+                accessibilityLabel="GCash"
+              />
+              <Image
+                source={mayaLogo}
+                style={[styles.logoMaya, isKioskPortrait && styles.logoMayaKiosk]}
+                resizeMode="contain"
+                accessibilityLabel="Maya"
+              />
+              <Image
+                source={bdoLogo}
+                style={[styles.logoBdo, isKioskPortrait && styles.logoBdoKiosk]}
+                resizeMode="contain"
+                accessibilityLabel="BDO"
+              />
+              <Image
+                source={bpiLogo}
+                style={[styles.logoBpi, isKioskPortrait && styles.logoBpiKiosk]}
+                resizeMode="contain"
+                accessibilityLabel="BPI"
+              />
             </View>
 
             {remainingSeconds !== null && (
@@ -915,33 +941,48 @@ const styles = StyleSheet.create({
   walletsRow: {
     flexDirection: 'row',
     flexWrap: 'wrap',
+    alignItems: 'center',
     justifyContent: 'center',
-    gap: 8,
-    marginTop: 12,
-    marginBottom: 8,
+    gap: 16,
+    marginTop: 14,
+    marginBottom: 10,
   },
   walletsRowKiosk: {
-    gap: 10,
-    marginTop: 18,
-    marginBottom: 14,
+    gap: 24,
+    marginTop: 20,
+    marginBottom: 16,
   },
-  walletPill: {
-    fontFamily: FONTS.family,
-    fontSize: 10,
-    fontWeight: '700',
-    color: COLORS.slate600,
-    backgroundColor: COLORS.slate100,
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: 4,
-    borderWidth: 1,
-    borderColor: COLORS.slate200,
+  logoGcash: {
+    width: 34,
+    height: 28,
   },
-  walletPillKiosk: {
-    fontSize: 14,
-    paddingHorizontal: 13,
-    paddingVertical: 6,
-    borderRadius: 7,
+  logoGcashKiosk: {
+    width: 48,
+    height: 40,
+  },
+  logoMaya: {
+    width: 72,
+    height: 22,
+  },
+  logoMayaKiosk: {
+    width: 102,
+    height: 30,
+  },
+  logoBdo: {
+    width: 64,
+    height: 24,
+  },
+  logoBdoKiosk: {
+    width: 92,
+    height: 32,
+  },
+  logoBpi: {
+    width: 58,
+    height: 30,
+  },
+  logoBpiKiosk: {
+    width: 82,
+    height: 42,
   },
   countdownText: {
     fontFamily: FONTS.family,
