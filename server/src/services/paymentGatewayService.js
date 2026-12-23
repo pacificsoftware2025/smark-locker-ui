@@ -1552,6 +1552,7 @@ export async function getOrderPaymentStatus(orderId) {
       orderId: order.id,
       isPaid: true,
       status: 'paid',
+      orderStatus: order.status || null,
     };
   }
 
@@ -2048,7 +2049,7 @@ export async function listOperatorPaymentRecords(
       LEFT JOIN LATERAL (
         SELECT payment_method, reference_number, paid_at
         FROM payments
-        WHERE order_id = pa.order_id AND status = 'paid'
+        WHERE order_id = pa.order_id AND status = 'paid' AND pa.status = 'paid'
         ORDER BY paid_at DESC, id DESC
         LIMIT 1
       ) p_match ON TRUE
@@ -2064,9 +2065,15 @@ export async function listOperatorPaymentRecords(
         COALESCE(s.name, p.station_id) AS station_name,
         COALESCE(c.name, 'Customer') AS customer_name,
         c.phone AS customer_phone,
-        opa.merchant_name AS merchant_name,
+        CASE
+          WHEN p.payment_provider = 'manual_override' THEN 'Manual Payment'
+          ELSE opa.merchant_name
+        END AS merchant_name,
         COALESCE(p.payment_provider, 'v5pay') AS provider,
-        COALESCE(opa.mode, 'sandbox') AS mode,
+        CASE
+          WHEN p.payment_provider = 'manual_override' THEN 'manual'
+          ELSE COALESCE(opa.mode, 'sandbox')
+        END AS mode,
         COALESCE(p.payment_method, 'qrph') AS payment_method,
         NULL::VARCHAR AS merchant_order_no,
         NULL::VARCHAR AS provider_trans_id,
@@ -2074,7 +2081,19 @@ export async function listOperatorPaymentRecords(
         p.amount,
         'PHP' AS currency,
         p.status,
-        NULL::TEXT AS summary,
+        CASE
+          WHEN p.payment_provider = 'manual_override' THEN COALESCE(
+            (
+              SELECT spl.response_summary
+              FROM station_payment_logs spl
+              WHERE spl.order_id = p.order_id AND spl.event_type = 'manual_release'
+              ORDER BY spl.created_at DESC, spl.id DESC
+              LIMIT 1
+            ),
+            'Operator manual payment release'
+          )
+          ELSE NULL::TEXT
+        END AS summary,
         p.paid_at,
         NULL::TIMESTAMP WITH TIME ZONE AS expires_at,
         COALESCE(p.created_at, p.paid_at) AS created_at

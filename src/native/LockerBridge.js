@@ -275,3 +275,54 @@ export async function setTabletScreenBrightness(percent) {
   }
   throw new Error('Brightness control is only available on the Android kiosk tablet.');
 }
+
+/**
+ * Caches a salted PBKDF2 hash of the last online-verified Master Setup PIN in Android
+ * private SharedPreferences (never plaintext). Think of this like bcrypt.hash() in Express,
+ * saved locally on the tablet so technicians are never locked out during an internet outage.
+ */
+export async function saveOfflineMasterPin(pin) {
+  if (LockerModule && typeof LockerModule.saveOfflineMasterPinHash === 'function') {
+    try {
+      return await LockerModule.saveOfflineMasterPinHash(String(pin || '').trim());
+    } catch (err) {
+      console.warn('Failed to cache offline Master PIN hash:', err.message);
+    }
+  }
+  return false;
+}
+
+/**
+ * Verifies a 6-digit PIN against the tablet's cached salted PBKDF2 hash when offline.
+ * Returns { valid, hasCachedPin, locked, remainingLockSeconds, remainingAttempts }.
+ */
+export async function verifyOfflineMasterPin(pin) {
+  if (LockerModule && typeof LockerModule.verifyOfflineMasterPin === 'function') {
+    try {
+      return await LockerModule.verifyOfflineMasterPin(String(pin || '').trim());
+    } catch (err) {
+      console.warn('Failed to verify offline Master PIN:', err.message);
+    }
+  }
+  return {
+    valid: false,
+    hasCachedPin: false,
+    locked: false,
+    remainingLockSeconds: 0,
+    remainingAttempts: 0,
+  };
+}
+
+/**
+ * Checks whether an offline Master PIN fallback hash has already been cached on this tablet.
+ */
+export async function hasOfflineMasterPin() {
+  if (LockerModule && typeof LockerModule.hasOfflineMasterPin === 'function') {
+    try {
+      return Boolean(await LockerModule.hasOfflineMasterPin());
+    } catch (err) {
+      return false;
+    }
+  }
+  return false;
+}

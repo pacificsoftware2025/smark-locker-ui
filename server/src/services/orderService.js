@@ -1,7 +1,12 @@
 import crypto from 'crypto';
 import { pool, query } from '../config/db.js';
 import { ENV } from '../config/env.js';
-import { allocateCompartment, markCompartmentOccupied, markCompartmentAvailable } from './lockerService.js';
+import {
+  allocateCompartment,
+  markCompartmentOccupied,
+  markCompartmentAvailable,
+  enqueueRemoteOpenDoor,
+} from './lockerService.js';
 import { sendSmsForOperator } from './smsService.js';
 import { recordStationPaymentLog } from './paymentGatewayService.js';
 import { cosineSimilarity } from './faceTestService.js';
@@ -1813,5 +1818,256 @@ export async function rollbackFailedDropoffOrder(orderId, deactivateDoor = true)
     stationId: order.station_id,
     boxNumber: boxNum,
     compartmentStatus: nextCompStatus,
+  };
+}
+
+const ALLOWED_MANUAL_PAYMENT_METHODS = {
+  gcash_manual: 'Direct GCash',
+  maya_manual: 'Direct Maya',
+  bank_manual: 'Bank Transfer',
+  cash: 'Cash',
+};
+
+const ALLOWED_MANUAL_RELEASE_REASONS = {
+  v5pay_down: 'V5Pay Gateway Down',
+  v5pay_webhook_delay: 'V5Pay Webhook Delay',
+  cash_payment: 'Cash Payment on Site',
+  support_recovery: 'Support Recovery',
+};
+
+/**
+ * Operator-only Manual Payment & Remote Release fallback (e.g., when V5Pay is down).
+ * Strictly requires a real positive billed amount (> 0) and runs payment recording,
+ * order completion, compartment release, and biometric cleanup inside one SQL transaction.
+ */
+export async function manualReleaseOrder(
+  orderId,
+  operatorId,
+  { paymentMethod = '', referenceNumber = '', reason = 'v5pay_down', note = '', unlockDoor = true } = {}
+) {
+  await ensureOrderTimestampColumns();
+  await ensureAdminTables();
+
+  const cleanOrderId = String(orderId || '').trim();
+  if (!cleanOrderId) {
+    const err = new Error('Order ID is required.');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const cleanOpId = Number(operatorId);
+  if (!Number.isInteger(cleanOpId) || cleanOpId <= 0) {
+    const err = new Error('Valid operator session is required.');
+    err.statusCode = 403;
+    throw err;
+  }
+
+  const cleanMethod = String(paymentMethod || '').trim().toLowerCase();
+  if (!ALLOWED_MANUAL_PAYMENT_METHODS[cleanMethod]) {
+    const err = new Error(
+      'Invalid payment method. Choose Direct GCash, Direct Maya, Bank Transfer, or Cash.'
+    );
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const cleanReason = String(reason || '').trim().toLowerCase();
+  if (!ALLOWED_MANUAL_RELEASE_REASONS[cleanReason]) {
+    const err = new Error('Please select a valid manual release reason.');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  let cleanRef = String(referenceNumber || '').trim().slice(0, 90);
+  if (cleanMethod !== 'cash' && cleanRef.length < 3) {
+    const err = new Error(
+      'A payment Reference / Receipt Number (at least 3 characters) is required for GCash, Maya, or Bank Transfer.'
+    );
+    err.statusCode = 400;
+    throw err;
+  }
+  if (!cleanRef) {
+    cleanRef = 'CASH-' + Date.now();
+  }
+
+  const cleanNote = String(note || '').trim().slice(0, 240);
+  const shouldUnlockDoor = unlockDoor !== false;
+
+  const methodLabel = ALLOWED_MANUAL_PAYMENT_METHODS[cleanMethod];
+  const reasonLabel = ALLOWED_MANUAL_RELEASE_REASONS[cleanReason];
+  let summaryText = `${methodLabel} (${reasonLabel})`;
+  if (cleanNote) {
+    summaryText = `${summaryText} — ${cleanNote}`;
+  }
+
+  if (!ENV.databaseUrl) {
+    const err = new Error('Database connection is required for manual payment release.');
+    err.statusCode = 503;
+    throw err;
+  }
+
+  let completedOrder = null;
+  let paymentRow = null;
+  let boxToRelease = null;
+  let canonicalStationId = null;
+
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+
+    // Lock the order row so concurrent V5Pay webhooks or double-clicks cannot record two payments.
+    const orderRes = await client.query(
+      `SELECT o.*, COALESCE(o.operator_id, s.operator_id) AS resolved_operator_id
+       FROM orders o
+       LEFT JOIN locker_stations s ON UPPER(s.id) = UPPER(o.station_id)
+       WHERE o.id = $1
+       FOR UPDATE OF o;`,
+      [cleanOrderId]
+    );
+
+    if (orderRes.rows.length === 0) {
+      const err = new Error(`Order ${cleanOrderId} not found.`);
+      err.statusCode = 404;
+      throw err;
+    }
+
+    const order = orderRes.rows[0];
+    if (!order.resolved_operator_id || Number(order.resolved_operator_id) !== cleanOpId) {
+      const err = new Error('Forbidden: You do not have access to this order.');
+      err.statusCode = 403;
+      throw err;
+    }
+
+    if (Boolean(order.is_paid)) {
+      const err = new Error(`Order ${order.id} is already marked paid.`);
+      err.statusCode = 409;
+      throw err;
+    }
+
+    if (order.status !== 'ready_for_pickup') {
+      const err = new Error(
+        `Manual Pay & Unlock is only allowed when an order is Ready to Claim (current status: '${order.status}').`
+      );
+      err.statusCode = 409;
+      throw err;
+    }
+
+    const billedAmount = Number(order.amount);
+    if (!Number.isFinite(billedAmount) || billedAmount <= 0) {
+      const err = new Error(
+        `Order ${order.id} does not have a valid billed amount greater than ₱0.00.`
+      );
+      err.statusCode = 409;
+      throw err;
+    }
+
+    canonicalStationId = String(order.station_id || '').trim().toUpperCase();
+    boxToRelease = order.pickup_box_number || order.compartment_number || null;
+
+    // 1. Insert finalized payment ledger entry (kept distinct from V5Pay via payment_provider = 'manual_override')
+    const payRes = await client.query(
+      `INSERT INTO payments (
+         order_id, station_id, operator_id, amount,
+         payment_method, payment_provider, reference_number, status, paid_at
+       )
+       VALUES ($1, $2, $3, $4, $5, 'manual_override', $6, 'paid', CURRENT_TIMESTAMP)
+       RETURNING *;`,
+      [order.id, canonicalStationId, cleanOpId, billedAmount.toFixed(2), cleanMethod, cleanRef]
+    );
+    paymentRow = payRes.rows[0];
+
+    // 2. Close any open V5Pay waiting/processing attempts so Pending KPIs stay accurate
+    await client.query(
+      `UPDATE payment_attempts
+       SET status = 'expired',
+           raw_response_summary = 'Superseded by operator manual payment release.',
+           updated_at = CURRENT_TIMESTAMP
+       WHERE order_id = $1 AND status IN ('waiting', 'processing');`,
+      [order.id]
+    );
+
+    // 3. Mark order paid and completed
+    const updRes = await client.query(
+      `UPDATE orders
+       SET is_paid = TRUE,
+           payment_reference = $1,
+           status = 'completed',
+           completed_at = COALESCE(completed_at, CURRENT_TIMESTAMP),
+           updated_at = CURRENT_TIMESTAMP
+       WHERE id = $2
+       RETURNING *;`,
+      [cleanRef, order.id]
+    );
+    completedOrder = updRes.rows[0];
+
+    // 4. Free the pickup locker compartment immediately for the next customer
+    if (boxToRelease) {
+      await markCompartmentAvailable(canonicalStationId, boxToRelease, client);
+    }
+
+    // 5. Remove temporary biometric face embedding upon release
+    await client.query('DELETE FROM order_face_scans WHERE order_id = $1;', [order.id]);
+
+    await client.query('COMMIT');
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw err;
+  } finally {
+    client.release();
+  }
+
+  // 6. Queue physical remote unlock on the kiosk tablet if requested (picked up within ~3 seconds)
+  let remoteCommand = null;
+  let remoteUnlockQueued = false;
+  if (shouldUnlockDoor && canonicalStationId && boxToRelease) {
+    try {
+      remoteCommand = await enqueueRemoteOpenDoor(canonicalStationId, boxToRelease, completedOrder.id);
+      remoteUnlockQueued = true;
+    } catch (unlockErr) {
+      console.error('[OrderService] Manual release succeeded, but remote unlock queue failed:', unlockErr.message);
+    }
+  }
+
+  // 7. Write immutable audit trail to both Machine Payment Logs and System Logs
+  await recordStationPaymentLog({
+    stationId: canonicalStationId,
+    orderId: completedOrder.id,
+    provider: 'manual_override',
+    mode: 'manual',
+    eventType: 'manual_release',
+    status: 'success',
+    httpStatus: 200,
+    referenceId: cleanRef,
+    responseSummary: `Operator #${cleanOpId} settled ₱${Number(completedOrder.amount).toFixed(2)} via ${summaryText}${remoteUnlockQueued ? ` and queued Box #${boxToRelease} unlock` : ''}.`,
+  });
+
+  await recordSystemLog({
+    category: 'system',
+    sourceId: canonicalStationId || completedOrder.id,
+    tag: 'Manual Pay & Release',
+    severity: 'warn',
+    message: `[${canonicalStationId}] Operator #${cleanOpId} manually settled Order ${completedOrder.id} (₱${Number(completedOrder.amount).toFixed(2)}, ${methodLabel}, Ref: ${cleanRef}, Reason: ${reasonLabel})${remoteUnlockQueued ? ` and unlocked Box #${boxToRelease}` : ''}.`,
+    details: {
+      operatorId: cleanOpId,
+      orderId: completedOrder.id,
+      stationId: canonicalStationId,
+      boxNumber: boxToRelease,
+      amount: Number(completedOrder.amount),
+      paymentMethod: cleanMethod,
+      referenceNumber: cleanRef,
+      reason: cleanReason,
+      note: cleanNote,
+      unlockDoor: shouldUnlockDoor,
+      remoteUnlockQueued,
+      commandId: remoteCommand ? remoteCommand.id : null,
+    },
+  });
+
+  return {
+    order: completedOrder,
+    payment: paymentRow,
+    boxNumber: boxToRelease,
+    remoteUnlockQueued,
+    remoteCommand,
   };
 }

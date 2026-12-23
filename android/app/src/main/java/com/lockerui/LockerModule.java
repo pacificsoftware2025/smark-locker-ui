@@ -1,6 +1,11 @@
 package com.lockerui;
 
 import java.io.File;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.security.SecureRandom;
+import javax.crypto.SecretKeyFactory;
+import javax.crypto.spec.PBEKeySpec;
 import android.app.Activity;
 import android.app.ActivityManager;
 import android.app.admin.DevicePolicyManager;
@@ -11,6 +16,7 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.os.Build;
 import android.provider.Settings;
+import android.util.Base64;
 import android.util.Log;
 import com.facebook.react.bridge.ReactApplicationContext;
 import com.facebook.react.bridge.ReactContextBaseJavaModule;
@@ -34,6 +40,16 @@ public class LockerModule extends ReactContextBaseJavaModule {
     private static final String TAG = "LockerModule";
     private static final String PREFS_NAME = "SmartLockerPrefs";
     private static final String KEY_STATION_CONFIG_JSON = "stationConfigJson";
+    private static final String KEY_OFFLINE_PIN_HASH = "offlineMasterPinHash";
+    private static final String KEY_OFFLINE_PIN_SALT = "offlineMasterPinSalt";
+    private static final String KEY_OFFLINE_PIN_ALGO = "offlineMasterPinAlgo";
+    private static final String KEY_OFFLINE_PIN_SAVED_AT = "offlineMasterPinSavedAt";
+    private static final String KEY_OFFLINE_PIN_FAIL_COUNT = "offlineMasterPinFailCount";
+    private static final String KEY_OFFLINE_PIN_LOCKED_UNTIL = "offlineMasterPinLockedUntil";
+    private static final int OFFLINE_PIN_PBKDF2_ITERATIONS = 50000;
+    private static final int OFFLINE_PIN_KEY_BITS = 256;
+    private static final int OFFLINE_PIN_MAX_ATTEMPTS = 5;
+    private static final long OFFLINE_PIN_LOCKOUT_MS = 60_000L;
     private static final int MAX_TIMEOUT_MS = 5000;
 
     private boolean isInitialized = false;
@@ -617,5 +633,177 @@ public class LockerModule extends ReactContextBaseJavaModule {
                 }
             }
         });
+    }
+
+    /**
+     * Derives a salted PBKDF2 key for the Offline Master PIN fallback.
+     * Think of this like Node.js crypto.pbkdf2Sync(pin, salt, 50000, 32, 'sha256'):
+     * the plaintext PIN is never stored on disk, only its random salt and derived hash.
+     */
+    private byte[] deriveOfflinePinBytes(String pin, byte[] salt, String algorithm) throws Exception {
+        PBEKeySpec spec = new PBEKeySpec(
+            pin.toCharArray(),
+            salt,
+            OFFLINE_PIN_PBKDF2_ITERATIONS,
+            OFFLINE_PIN_KEY_BITS
+        );
+        try {
+            SecretKeyFactory skf = SecretKeyFactory.getInstance(algorithm);
+            return skf.generateSecret(spec).getEncoded();
+        } finally {
+            spec.clearPassword();
+        }
+    }
+
+    /**
+     * Caches a salted PBKDF2 hash of the Master Setup PIN after a successful online
+     * server verification so technicians can still open Wi-Fi / System Settings if
+     * the internet or backend server is temporarily down.
+     */
+    @ReactMethod
+    public void saveOfflineMasterPinHash(String pin, Promise promise) {
+        try {
+            String cleanPin = pin != null ? pin.trim() : "";
+            if (!cleanPin.matches("\\d{6}")) {
+                promise.reject("INVALID_PIN", "Master PIN must be exactly 6 digits.");
+                return;
+            }
+
+            byte[] salt = new byte[16];
+            new SecureRandom().nextBytes(salt);
+
+            String algorithm = "PBKDF2WithHmacSHA256";
+            byte[] hashBytes;
+            try {
+                hashBytes = deriveOfflinePinBytes(cleanPin, salt, algorithm);
+            } catch (NoSuchAlgorithmException fallbackEx) {
+                algorithm = "PBKDF2WithHmacSHA1";
+                hashBytes = deriveOfflinePinBytes(cleanPin, salt, algorithm);
+            }
+
+            String saltB64 = Base64.encodeToString(salt, Base64.NO_WRAP);
+            String hashB64 = Base64.encodeToString(hashBytes, Base64.NO_WRAP);
+
+            SharedPreferences prefs = getReactApplicationContext()
+                .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+            prefs.edit()
+                .putString(KEY_OFFLINE_PIN_SALT, saltB64)
+                .putString(KEY_OFFLINE_PIN_HASH, hashB64)
+                .putString(KEY_OFFLINE_PIN_ALGO, algorithm)
+                .putLong(KEY_OFFLINE_PIN_SAVED_AT, System.currentTimeMillis())
+                .putInt(KEY_OFFLINE_PIN_FAIL_COUNT, 0)
+                .putLong(KEY_OFFLINE_PIN_LOCKED_UNTIL, 0L)
+                .apply();
+
+            promise.resolve(true);
+        } catch (Exception e) {
+            Log.e(TAG, "saveOfflineMasterPinHash failed: " + e.getMessage());
+            promise.reject("OFFLINE_PIN_SAVE_ERROR", e.getMessage());
+        }
+    }
+
+    /**
+     * Verifies a 6-digit PIN strictly against the tablet's locally cached salted hash
+     * when the cloud API is unreachable. Enforces 5 max attempts before a 60s lockout.
+     */
+    @ReactMethod
+    public void verifyOfflineMasterPin(String pin, Promise promise) {
+        try {
+            SharedPreferences prefs = getReactApplicationContext()
+                .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+            String saltB64 = prefs.getString(KEY_OFFLINE_PIN_SALT, null);
+            String hashB64 = prefs.getString(KEY_OFFLINE_PIN_HASH, null);
+            String algorithm = prefs.getString(KEY_OFFLINE_PIN_ALGO, "PBKDF2WithHmacSHA256");
+
+            WritableMap result = Arguments.createMap();
+            if (saltB64 == null || hashB64 == null || saltB64.isEmpty() || hashB64.isEmpty()) {
+                result.putBoolean("valid", false);
+                result.putBoolean("hasCachedPin", false);
+                result.putBoolean("locked", false);
+                result.putInt("remainingLockSeconds", 0);
+                result.putInt("remainingAttempts", 0);
+                promise.resolve(result);
+                return;
+            }
+
+            long now = System.currentTimeMillis();
+            long lockedUntil = prefs.getLong(KEY_OFFLINE_PIN_LOCKED_UNTIL, 0L);
+            if (lockedUntil > now) {
+                int remainingSec = (int) Math.ceil((lockedUntil - now) / 1000.0);
+                result.putBoolean("valid", false);
+                result.putBoolean("hasCachedPin", true);
+                result.putBoolean("locked", true);
+                result.putInt("remainingLockSeconds", Math.max(1, remainingSec));
+                result.putInt("remainingAttempts", 0);
+                promise.resolve(result);
+                return;
+            }
+
+            String cleanPin = pin != null ? pin.trim() : "";
+            byte[] salt = Base64.decode(saltB64, Base64.NO_WRAP);
+            byte[] expectedHash = Base64.decode(hashB64, Base64.NO_WRAP);
+            byte[] actualHash = deriveOfflinePinBytes(cleanPin, salt, algorithm);
+
+            boolean matches = MessageDigest.isEqual(expectedHash, actualHash);
+            if (matches) {
+                prefs.edit()
+                    .putInt(KEY_OFFLINE_PIN_FAIL_COUNT, 0)
+                    .putLong(KEY_OFFLINE_PIN_LOCKED_UNTIL, 0L)
+                    .apply();
+
+                result.putBoolean("valid", true);
+                result.putBoolean("hasCachedPin", true);
+                result.putBoolean("locked", false);
+                result.putInt("remainingLockSeconds", 0);
+                result.putInt("remainingAttempts", OFFLINE_PIN_MAX_ATTEMPTS);
+                promise.resolve(result);
+                return;
+            }
+
+            int nextFailCount = prefs.getInt(KEY_OFFLINE_PIN_FAIL_COUNT, 0) + 1;
+            if (nextFailCount >= OFFLINE_PIN_MAX_ATTEMPTS) {
+                prefs.edit()
+                    .putInt(KEY_OFFLINE_PIN_FAIL_COUNT, 0)
+                    .putLong(KEY_OFFLINE_PIN_LOCKED_UNTIL, now + OFFLINE_PIN_LOCKOUT_MS)
+                    .apply();
+
+                result.putBoolean("valid", false);
+                result.putBoolean("hasCachedPin", true);
+                result.putBoolean("locked", true);
+                result.putInt("remainingLockSeconds", (int) (OFFLINE_PIN_LOCKOUT_MS / 1000L));
+                result.putInt("remainingAttempts", 0);
+            } else {
+                prefs.edit()
+                    .putInt(KEY_OFFLINE_PIN_FAIL_COUNT, nextFailCount)
+                    .apply();
+
+                result.putBoolean("valid", false);
+                result.putBoolean("hasCachedPin", true);
+                result.putBoolean("locked", false);
+                result.putInt("remainingLockSeconds", 0);
+                result.putInt("remainingAttempts", OFFLINE_PIN_MAX_ATTEMPTS - nextFailCount);
+            }
+
+            promise.resolve(result);
+        } catch (Exception e) {
+            Log.e(TAG, "verifyOfflineMasterPin failed: " + e.getMessage());
+            promise.reject("OFFLINE_PIN_VERIFY_ERROR", e.getMessage());
+        }
+    }
+
+    /**
+     * Checks whether this tablet already has an offline Master PIN hash cached from a prior online login.
+     */
+    @ReactMethod
+    public void hasOfflineMasterPin(Promise promise) {
+        try {
+            SharedPreferences prefs = getReactApplicationContext()
+                .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+            String saltB64 = prefs.getString(KEY_OFFLINE_PIN_SALT, null);
+            String hashB64 = prefs.getString(KEY_OFFLINE_PIN_HASH, null);
+            promise.resolve(saltB64 != null && hashB64 != null && !saltB64.isEmpty() && !hashB64.isEmpty());
+        } catch (Exception e) {
+            promise.resolve(false);
+        }
     }
 }

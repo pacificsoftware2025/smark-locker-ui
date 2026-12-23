@@ -33,6 +33,9 @@ router.get('/:id/payment/status', requireKioskAuth, ordersController.handleGetOr
 // Removed deprecated payment bypass endpoint: always return 410 Gone
 router.post('/:id/confirm-payment', ordersController.handleConfirmPayment);
 
+// Operator-only manual payment settlement & optional remote compartment release (V5Pay outage fallback)
+router.post('/:id/manual-release', requireAuth('operator'), ordersController.handleManualReleaseOrder);
+
 // Financial analytics & KPIs for Operator Dashboard
 router.get('/analytics/payments', requireAuth('operator'), ordersController.handleGetPaymentAnalytics);
 router.get('/analytics/overview', requireAuth('operator'), ordersController.handleGetOperatorAnalyticsOverview);

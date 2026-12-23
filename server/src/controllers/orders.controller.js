@@ -229,9 +229,56 @@ export async function handleGetOrderPaymentStatus(req, res, next) {
     await assertBoundStationOwnsOrder(req, id);
     const data = await getOrderPaymentStatus(id);
 
+    // Prevent a second physical door unlock if the operator already settled & released this order
+    // while the customer's QR payment screen was still open on the kiosk.
+    if (data && data.isPaid && data.orderStatus === 'completed') {
+      return res.status(200).json({
+        success: true,
+        data: {
+          orderId: id,
+          isPaid: false,
+          alreadyCompleted: true,
+          status: 'failed',
+          message: 'This order was already paid and released by the operator. Please check your locker compartment.',
+        },
+      });
+    }
+
     return res.status(200).json({
       success: true,
       data,
+    });
+  } catch (err) {
+    if (err.statusCode) {
+      return res.status(err.statusCode).json({ success: false, message: err.message });
+    }
+    next(err);
+  }
+}
+
+// POST /api/orders/:id/manual-release (Operator-only fallback when V5Pay is unavailable)
+export async function handleManualReleaseOrder(req, res, next) {
+  try {
+    const { id } = req.params;
+    const body = req.body || {};
+
+    const result = await orderService.manualReleaseOrder(id, req.user.id, {
+      paymentMethod: body.paymentMethod,
+      referenceNumber: body.referenceNumber,
+      reason: body.reason,
+      note: body.note,
+      unlockDoor: body.unlockDoor !== false,
+    });
+
+    let msg = `Order ${id} settled manually and marked completed.`;
+    if (result.remoteUnlockQueued && result.boxNumber) {
+      msg = `Order ${id} settled manually and Box #${result.boxNumber} unlock command queued.`;
+    }
+
+    return res.status(200).json({
+      success: true,
+      message: msg,
+      data: result,
     });
   } catch (err) {
     if (err.statusCode) {

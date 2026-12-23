@@ -26,6 +26,8 @@ import {
   openTabletFlightModeSettings,
   openTabletDisplaySettings,
   setTabletScreenBrightness,
+  saveOfflineMasterPin,
+  verifyOfflineMasterPin,
 } from '../native/LockerBridge';
 import { saveMachineConfig, resetMachineConfigToUnbound, generatePermanentLockerId, getTerminalHardwareId } from '../services/storage';
 import { syncStationConfig, pollPairingStatus, verifyMasterSetupPin } from '../services/api';
@@ -78,6 +80,8 @@ export function AdminSetupModal(props) {
   const [pinInput, setPinInput] = useState('');
   const [authError, setAuthError] = useState('');
   const [isVerifyingPin, setIsVerifyingPin] = useState(false);
+  // Tracks whether technician unlocked via local PBKDF2 fallback while server/internet was down
+  const [isOfflineAuthMode, setIsOfflineAuthMode] = useState(false);
 
   // Active Navigation Tab: 'identity' | 'capacity' | 'relays' | 'logs' | 'system'
   const [activeTab, setActiveTab] = useState('identity');
@@ -228,6 +232,7 @@ export function AdminSetupModal(props) {
         setViewState('AUTH');
         setPinInput('');
         setAuthError('');
+        setIsOfflineAuthMode(false);
         setActiveTab('identity');
         return;
       }
@@ -400,21 +405,72 @@ export function AdminSetupModal(props) {
     setAuthError('');
 
     try {
+      // 1. Always verify against the cloud server first whenever online.
+      // Think of this like calling POST /api/stations/verify-master-pin from Vanilla JS fetch().
       const verifyResult = await verifyMasterSetupPin(code);
 
       if (!verifyResult.reachable) {
-        setAuthError('Unable to reach server to verify Master Security PIN. Please check internet connection.');
+        // 2. Network / Server Unreachable Fallback: check the tablet's locally cached PBKDF2 hash
+        // (stored in Android private SharedPreferences only after a previous online login).
+        const offlineResult = await verifyOfflineMasterPin(code);
+
+        if (offlineResult && offlineResult.locked) {
+          setAuthError(
+            'Server unreachable. Too many offline PIN attempts — please wait ' +
+              String(offlineResult.remainingLockSeconds || 60) +
+              ' seconds and try again.'
+          );
+          setPinInput('');
+          LoggerService.addLog('WARN', 'AUTH', 'Offline Master PIN temporarily locked after repeated failures.');
+          return;
+        }
+
+        if (!offlineResult || !offlineResult.hasCachedPin) {
+          setAuthError(
+            'Unable to reach server and no offline Master PIN is cached on this tablet yet. Connect to the internet once and sign in to enable offline fallback.'
+          );
+          setPinInput('');
+          LoggerService.addLog('ERROR', 'AUTH', 'Master PIN blocked: server unreachable and no offline cache present.');
+          return;
+        }
+
+        if (offlineResult.valid) {
+          setIsOfflineAuthMode(true);
+          setActiveTab('system');
+          setViewState('SETUP');
+          setPinInput('');
+          setAuthError('');
+          LoggerService.addLog(
+            'WARN',
+            'AUTH',
+            'Master Technician authenticated in OFFLINE FALLBACK mode (server unreachable; cached PIN hash matched).'
+          );
+          return;
+        }
+
+        const leftCount = Number(offlineResult.remainingAttempts || 0);
+        setAuthError(
+          'Server unreachable — incorrect offline Master PIN. ' +
+            leftCount +
+            ' attempt' +
+            (leftCount === 1 ? '' : 's') +
+            ' remaining before 60s lockout.'
+        );
         setPinInput('');
-        LoggerService.addLog('ERROR', 'AUTH', 'Master PIN verification blocked: backend server unreachable.');
+        LoggerService.addLog('WARN', 'AUTH', 'Offline Master PIN attempt rejected against local cache.');
         return;
       }
 
       if (verifyResult.valid) {
+        // Cache salted PBKDF2 hash locally so future internet/server outages never lock out technicians.
+        saveOfflineMasterPin(code).catch(function () {});
+        setIsOfflineAuthMode(false);
         setViewState('SETUP');
         setPinInput('');
         setAuthError('');
         LoggerService.addLog('INFO', 'AUTH', 'Master Technician authenticated successfully (Server PIN verified).');
       } else {
+        // Server explicitly rejected the PIN (401/429): NEVER fall back to offline cache.
         setAuthError(verifyResult.message || 'Incorrect Master Security PIN. Access denied.');
         setPinInput('');
         LoggerService.addLog('WARN', 'AUTH', 'Unauthorized Master PIN attempt rejected by server.');
@@ -1320,6 +1376,18 @@ export function AdminSetupModal(props) {
                 showsVerticalScrollIndicator={false}
               >
                 
+                {/* OFFLINE FALLBACK NOTICE BANNER */}
+                {isOfflineAuthMode && (
+                  <View style={styles.offlineAuthBanner}>
+                    <Text style={styles.offlineAuthBannerTitle}>
+                      Offline Technician Mode
+                    </Text>
+                    <Text style={styles.offlineAuthBannerText}>
+                      Server is currently unreachable — verified using this tablet's cached Master PIN. You can configure Wi-Fi, System Settings, and Relay Diagnostics now; cloud settings will sync once internet reconnects.
+                    </Text>
+                  </View>
+                )}
+
                 {/* PANEL HEADER */}
                 <View style={styles.panelHeaderRow}>
                   <Text style={styles.panelTitle}>
@@ -3715,5 +3783,28 @@ const styles = StyleSheet.create({
   },
   sysBtnDisabled: {
     opacity: 0.55,
+  },
+  offlineAuthBanner: {
+    marginBottom: 14,
+    paddingVertical: 12,
+    paddingHorizontal: 14,
+    borderRadius: 10,
+    backgroundColor: '#FFFBEB',
+    borderWidth: 1.5,
+    borderColor: '#F59E0B',
+  },
+  offlineAuthBannerTitle: {
+    fontFamily: FONT_FAMILY,
+    fontSize: 15,
+    fontWeight: '800',
+    color: '#92400E',
+    marginBottom: 4,
+  },
+  offlineAuthBannerText: {
+    fontFamily: FONT_FAMILY,
+    fontSize: 14,
+    fontWeight: '500',
+    lineHeight: 20,
+    color: '#78350F',
   },
 });
