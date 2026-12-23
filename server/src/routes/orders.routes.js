@@ -39,6 +39,7 @@ router.post('/:id/manual-release', requireAuth('operator'), ordersController.han
 // Financial analytics & KPIs for Operator Dashboard
 router.get('/analytics/payments', requireAuth('operator'), ordersController.handleGetPaymentAnalytics);
 router.get('/analytics/overview', requireAuth('operator'), ordersController.handleGetOperatorAnalyticsOverview);
+router.get('/analytics/lockers', requireAuth('operator'), ordersController.handleGetOperatorLockerAnalytics);
 
 // Public QR Tracker V5Pay online pre-payment initiation & status polling (gated by tracking_token)
 router.post('/:id/public-payment/init', publicPaymentInitRateLimiter, ordersController.handlePublicInitOrderPayment);

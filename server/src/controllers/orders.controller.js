@@ -334,6 +334,27 @@ export async function handleGetOperatorAnalyticsOverview(req, res, next) {
   }
 }
 
+// GET /api/orders/analytics/lockers (Per-locker revenue ranking & performance for Operator Dashboard)
+export async function handleGetOperatorLockerAnalytics(req, res, next) {
+  try {
+    const q = req.query || {};
+    const data = await orderService.getOperatorLockerAnalytics(req.user.id, {
+      range: q.range,
+      month: q.month,
+    });
+
+    return res.status(200).json({
+      success: true,
+      data,
+    });
+  } catch (err) {
+    if (err.statusCode) {
+      return res.status(err.statusCode).json({ success: false, message: err.message });
+    }
+    next(err);
+  }
+}
+
 // GET /api/orders/:id
 export async function handleGetOrder(req, res, next) {
   try {

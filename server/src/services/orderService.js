@@ -931,6 +931,287 @@ export async function getOperatorAnalyticsOverview(operatorId, options = {}) {
   };
 }
 
+/**
+ * Returns per-machine Locker Analytics (top-selling machines & revenue of every locker)
+ * strictly scoped to the authenticated operator across Today, 7d, 30d, 90d, All Time, or Month.
+ */
+export async function getOperatorLockerAnalytics(operatorId, options = {}) {
+  const opId = Number(operatorId);
+  if (!Number.isInteger(opId) || opId <= 0) {
+    const err = new Error('Valid operatorId is required.');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  await ensureAdminTables();
+  await syncExpiredOperators(opId);
+  await syncOfflineStations();
+
+  const rawRange = String(options.range || '30d').trim().toLowerCase();
+  const allowedRanges = ['today', '7d', '30d', '90d', 'all', 'month'];
+  let range = '30d';
+  if (allowedRanges.includes(rawRange)) {
+    range = rawRange;
+  }
+
+  let selectedMonth = null;
+  if (typeof options.month === 'string' && /^\d{4}-(0[1-9]|1[0-2])$/.test(options.month.trim())) {
+    selectedMonth = options.month.trim();
+  }
+
+  let payDateCond = '';
+  let ordDateCond = '';
+  const queryParams = [opId];
+
+  if (range === 'today') {
+    payDateCond =
+      "AND (p.paid_at AT TIME ZONE 'Asia/Manila')::date = (NOW() AT TIME ZONE 'Asia/Manila')::date";
+    ordDateCond =
+      "AND (o.created_at AT TIME ZONE 'Asia/Manila')::date = (NOW() AT TIME ZONE 'Asia/Manila')::date";
+  } else if (range === '7d') {
+    payDateCond =
+      "AND (p.paid_at AT TIME ZONE 'Asia/Manila')::date >= (NOW() AT TIME ZONE 'Asia/Manila')::date - 6";
+    ordDateCond =
+      "AND (o.created_at AT TIME ZONE 'Asia/Manila')::date >= (NOW() AT TIME ZONE 'Asia/Manila')::date - 6";
+  } else if (range === '30d') {
+    payDateCond =
+      "AND (p.paid_at AT TIME ZONE 'Asia/Manila')::date >= (NOW() AT TIME ZONE 'Asia/Manila')::date - 29";
+    ordDateCond =
+      "AND (o.created_at AT TIME ZONE 'Asia/Manila')::date >= (NOW() AT TIME ZONE 'Asia/Manila')::date - 29";
+  } else if (range === '90d') {
+    payDateCond =
+      "AND (p.paid_at AT TIME ZONE 'Asia/Manila')::date >= (NOW() AT TIME ZONE 'Asia/Manila')::date - 89";
+    ordDateCond =
+      "AND (o.created_at AT TIME ZONE 'Asia/Manila')::date >= (NOW() AT TIME ZONE 'Asia/Manila')::date - 89";
+  } else if (range === 'month') {
+    queryParams.push(selectedMonth);
+    payDateCond =
+      "AND to_char(p.paid_at AT TIME ZONE 'Asia/Manila', 'YYYY-MM') = COALESCE($2::text, to_char(NOW() AT TIME ZONE 'Asia/Manila', 'YYYY-MM'))";
+    ordDateCond =
+      "AND to_char(o.created_at AT TIME ZONE 'Asia/Manila', 'YYYY-MM') = COALESCE($2::text, to_char(NOW() AT TIME ZONE 'Asia/Manila', 'YYYY-MM'))";
+  }
+
+  const [lockersRes, monthsRes] = await Promise.all([
+    query(
+      `WITH operator_stations AS (
+         SELECT
+           s.id,
+           s.name,
+           s.address,
+           s.status,
+           s.total_compartments
+         FROM locker_stations s
+         WHERE s.operator_id = $1
+           AND s.binding_status = 'BOUND_ACTIVE'
+       ),
+       comp_stats AS (
+         SELECT
+           UPPER(lc.station_id) AS station_key,
+           COUNT(*)::INT AS total_compartments,
+           COUNT(*) FILTER (WHERE lc.status = 'occupied')::INT AS occupied_compartments,
+           COUNT(*) FILTER (WHERE lc.status = 'available')::INT AS available_compartments,
+           COUNT(*) FILTER (WHERE lc.status = 'maintenance')::INT AS maintenance_compartments
+         FROM locker_compartments lc
+         INNER JOIN operator_stations os ON UPPER(os.id) = UPPER(lc.station_id)
+         GROUP BY UPPER(lc.station_id)
+       ),
+       period_payments AS (
+         SELECT
+           UPPER(p.station_id) AS station_key,
+           COALESCE(SUM(p.amount) FILTER (WHERE p.status = 'paid'), 0) AS revenue,
+           COALESCE(
+             SUM(p.amount) FILTER (
+               WHERE p.status = 'paid' AND COALESCE(p.payment_provider, 'v5pay') <> 'manual_override'
+             ),
+             0
+           ) AS v5pay_revenue,
+           COALESCE(
+             SUM(p.amount) FILTER (
+               WHERE p.status = 'paid' AND p.payment_provider = 'manual_override'
+             ),
+             0
+           ) AS manual_revenue,
+           COUNT(*) FILTER (WHERE p.status = 'paid')::INT AS paid_transactions,
+           MAX(p.paid_at) FILTER (WHERE p.status = 'paid') AS last_payment_at
+         FROM payments p
+         INNER JOIN operator_stations os ON UPPER(os.id) = UPPER(p.station_id)
+         WHERE p.status = 'paid'
+           ${payDateCond}
+         GROUP BY UPPER(p.station_id)
+       ),
+       reference_payments AS (
+         SELECT
+           UPPER(p.station_id) AS station_key,
+           COALESCE(
+             SUM(p.amount) FILTER (
+               WHERE p.status = 'paid'
+                 AND (p.paid_at AT TIME ZONE 'Asia/Manila')::date = (NOW() AT TIME ZONE 'Asia/Manila')::date
+             ),
+             0
+           ) AS today_revenue,
+           COALESCE(
+             SUM(p.amount) FILTER (
+               WHERE p.status = 'paid'
+                 AND to_char(p.paid_at AT TIME ZONE 'Asia/Manila', 'YYYY-MM') = to_char(NOW() AT TIME ZONE 'Asia/Manila', 'YYYY-MM')
+             ),
+             0
+           ) AS month_revenue
+         FROM payments p
+         INNER JOIN operator_stations os ON UPPER(os.id) = UPPER(p.station_id)
+         WHERE p.status = 'paid'
+         GROUP BY UPPER(p.station_id)
+       ),
+       period_orders AS (
+         SELECT
+           UPPER(o.station_id) AS station_key,
+           COUNT(*) FILTER (WHERE o.status != 'cancelled')::INT AS order_volume,
+           COUNT(*) FILTER (WHERE o.status = 'completed')::INT AS completed_orders
+         FROM orders o
+         INNER JOIN operator_stations os ON UPPER(os.id) = UPPER(o.station_id)
+         WHERE 1 = 1
+           ${ordDateCond}
+         GROUP BY UPPER(o.station_id)
+       )
+       SELECT
+         os.id AS station_id,
+         os.name AS station_name,
+         os.address,
+         os.status,
+         COALESCE(cs.total_compartments, os.total_compartments, 0)::INT AS total_compartments,
+         COALESCE(cs.occupied_compartments, 0)::INT AS occupied_compartments,
+         COALESCE(cs.available_compartments, 0)::INT AS available_compartments,
+         COALESCE(cs.maintenance_compartments, 0)::INT AS maintenance_compartments,
+         COALESCE(pp.revenue, 0) AS revenue,
+         COALESCE(pp.v5pay_revenue, 0) AS v5pay_revenue,
+         COALESCE(pp.manual_revenue, 0) AS manual_revenue,
+         COALESCE(pp.paid_transactions, 0)::INT AS paid_transactions,
+         pp.last_payment_at,
+         COALESCE(rp.today_revenue, 0) AS today_revenue,
+         COALESCE(rp.month_revenue, 0) AS month_revenue,
+         COALESCE(po.order_volume, 0)::INT AS order_volume,
+         COALESCE(po.completed_orders, 0)::INT AS completed_orders
+       FROM operator_stations os
+       LEFT JOIN comp_stats cs ON cs.station_key = UPPER(os.id)
+       LEFT JOIN period_payments pp ON pp.station_key = UPPER(os.id)
+       LEFT JOIN reference_payments rp ON rp.station_key = UPPER(os.id)
+       LEFT JOIN period_orders po ON po.station_key = UPPER(os.id)
+       ORDER BY COALESCE(pp.revenue, 0) DESC, COALESCE(pp.paid_transactions, 0) DESC, COALESCE(po.order_volume, 0) DESC, os.name ASC;`,
+      queryParams
+    ),
+    query(
+      `SELECT DISTINCT month_key
+       FROM (
+         SELECT to_char(NOW() AT TIME ZONE 'Asia/Manila', 'YYYY-MM') AS month_key
+         UNION ALL
+         SELECT to_char(p.paid_at AT TIME ZONE 'Asia/Manila', 'YYYY-MM') AS month_key
+         FROM payments p
+         INNER JOIN locker_stations s ON UPPER(s.id) = UPPER(p.station_id)
+         WHERE s.operator_id = $1 AND p.status = 'paid'
+         UNION ALL
+         SELECT to_char(o.created_at AT TIME ZONE 'Asia/Manila', 'YYYY-MM') AS month_key
+         FROM orders o
+         INNER JOIN locker_stations s ON UPPER(s.id) = UPPER(o.station_id)
+         WHERE s.operator_id = $1
+       ) m
+       WHERE month_key IS NOT NULL
+       ORDER BY month_key DESC;`,
+      [opId]
+    ),
+  ]);
+
+  const rawRows = lockersRes.rows || [];
+  let totalRevenue = 0;
+  let v5payRevenue = 0;
+  let manualRevenue = 0;
+  let totalPaidTransactions = 0;
+  let totalOrders = 0;
+  let completedOrders = 0;
+  let activeLockersWithSales = 0;
+
+  for (let i = 0; i < rawRows.length; i += 1) {
+    const rev = parseFloat(rawRows[i].revenue) || 0;
+    totalRevenue += rev;
+    v5payRevenue += parseFloat(rawRows[i].v5pay_revenue) || 0;
+    manualRevenue += parseFloat(rawRows[i].manual_revenue) || 0;
+    totalPaidTransactions += Number(rawRows[i].paid_transactions) || 0;
+    totalOrders += Number(rawRows[i].order_volume) || 0;
+    completedOrders += Number(rawRows[i].completed_orders) || 0;
+    if (rev > 0) {
+      activeLockersWithSales += 1;
+    }
+  }
+
+  const lockers = rawRows.map(function (row, idx) {
+    const rev = parseFloat(row.revenue) || 0;
+    const paidCount = Number(row.paid_transactions) || 0;
+    let avgOrderValue = 0;
+    if (paidCount > 0) {
+      avgOrderValue = rev / paidCount;
+    }
+    let revenueSharePct = 0;
+    if (totalRevenue > 0) {
+      revenueSharePct = (rev / totalRevenue) * 100;
+    }
+    return {
+      rank: idx + 1,
+      stationId: row.station_id,
+      stationName: row.station_name || row.station_id,
+      address: row.address || '',
+      status: row.status || 'offline',
+      totalCompartments: Number(row.total_compartments) || 0,
+      occupiedCompartments: Number(row.occupied_compartments) || 0,
+      availableCompartments: Number(row.available_compartments) || 0,
+      maintenanceCompartments: Number(row.maintenance_compartments) || 0,
+      revenue: rev,
+      v5payRevenue: parseFloat(row.v5pay_revenue) || 0,
+      manualRevenue: parseFloat(row.manual_revenue) || 0,
+      paidTransactions: paidCount,
+      orderVolume: Number(row.order_volume) || 0,
+      completedOrders: Number(row.completed_orders) || 0,
+      avgOrderValue: Number(avgOrderValue.toFixed(2)),
+      revenueSharePct: Number(revenueSharePct.toFixed(1)),
+      todayRevenue: parseFloat(row.today_revenue) || 0,
+      monthRevenue: parseFloat(row.month_revenue) || 0,
+      lastPaymentAt: row.last_payment_at || null,
+    };
+  });
+
+  const availableMonths = (monthsRes.rows || []).map(function (r) {
+    return r.month_key;
+  });
+
+  let averageRevenuePerLocker = 0;
+  if (lockers.length > 0) {
+    averageRevenuePerLocker = totalRevenue / lockers.length;
+  }
+
+  let topLocker = null;
+  if (lockers.length > 0) {
+    topLocker = lockers[0];
+  }
+
+  const effectiveMonth = selectedMonth || (availableMonths.length > 0 ? availableMonths[0] : null);
+
+  return {
+    range,
+    selectedMonth: effectiveMonth,
+    availableMonths,
+    summary: {
+      totalRevenue: Number(totalRevenue.toFixed(2)),
+      v5payRevenue: Number(v5payRevenue.toFixed(2)),
+      manualRevenue: Number(manualRevenue.toFixed(2)),
+      totalPaidTransactions,
+      totalOrders,
+      completedOrders,
+      totalLockers: lockers.length,
+      activeLockersWithSales,
+      averageRevenuePerLocker: Number(averageRevenuePerLocker.toFixed(2)),
+      topLocker,
+    },
+    lockers,
+  };
+}
+
 // Ownership check: verifies that the given operator owns the station for this order
 export async function assertOperatorOwnsOrder(orderId, operatorId) {
   let cleanOrderId = '';
