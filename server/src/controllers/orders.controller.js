@@ -4,6 +4,7 @@ import { isOperatorSmsGatewayActive } from '../services/smsService.js';
 import { safeEqual } from '../utils/safeEqual.js';
 import {
   initV5PayDirectQrForOrder,
+  getPickupPaymentPreviewForOrder,
   getOrderPaymentStatus,
   getActiveStationV5PayAccount,
 } from '../services/paymentGatewayService.js';
@@ -90,13 +91,15 @@ async function buildPickupVerifyPayload(order) {
 
   if (!isPaid) {
     try {
-      const result = await initV5PayDirectQrForOrder(order.id);
+      // Fast DB-only check (reuses any unexpired QR without blocking Face/PIN verification on V5Pay HTTP).
+      // When qrCode is null, PickupPaymentModal opens immediately with customer/order info and loads the QR cleanly.
+      const result = await getPickupPaymentPreviewForOrder(order);
       if (result) {
         paymentInit = { ...paymentInit, ...result };
       }
     } catch (gatewayErr) {
-      console.warn('[OrdersController] Non-blocking gateway checkout fallback:', gatewayErr.message);
-      paymentInit.error = gatewayErr.message || 'Unable to initialize ePayment QR.';
+      console.warn('[OrdersController] Non-blocking checkout preview fallback:', gatewayErr.message);
+      paymentInit.epaymentEnabled = true;
     }
   } else {
     paymentInit.epaymentEnabled = true;

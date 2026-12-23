@@ -657,6 +657,99 @@ function parseReferenceInfo(rawReferenceInfo) {
 }
 
 /**
+ * Fast non-blocking checkout preview used right after Face Scan or Claim PIN verification.
+ * Reads ONLY from PostgreSQL (never blocks verification waiting for V5Pay's external HTTP API):
+ * - If an unexpired QRPH code already exists in `payment_attempts`, returns it immediately.
+ * - Otherwise returns `epaymentEnabled: true, qrCode: null` so the Kiosk Payment Modal opens
+ *   immediately with the customer's Name, Box #, and Total Price while loading the QR inside.
+ */
+export async function getPickupPaymentPreviewForOrder(order) {
+  await ensureAdminTables();
+
+  if (!order || !order.id) {
+    return {
+      epaymentEnabled: false,
+      isPaid: false,
+      qrCode: null,
+      qrCodeUrl: null,
+    };
+  }
+
+  if (Boolean(order.is_paid)) {
+    return {
+      alreadyPaid: true,
+      isPaid: true,
+      epaymentEnabled: true,
+    };
+  }
+
+  const parsedAmount = Number(order.amount);
+  const amountStr = Number.isFinite(parsedAmount) && parsedAmount > 0 ? parsedAmount.toFixed(2) : null;
+
+  const [stationGateway, existingAttemptRes] = await Promise.all([
+    getActiveStationV5PayAccount(order.station_id),
+    amountStr
+      ? query(
+          `SELECT *
+           FROM payment_attempts
+           WHERE order_id = $1
+             AND COALESCE(channel, 'kiosk') = 'kiosk'
+             AND product_type = 'QRPH_GCASH'
+             AND status IN ('waiting', 'processing')
+             AND amount = $2
+             AND (expires_at IS NULL OR expires_at > NOW() + INTERVAL '30 seconds')
+           ORDER BY created_at DESC, id DESC
+           LIMIT 1;`,
+          [order.id, amountStr]
+        )
+      : Promise.resolve({ rows: [] }),
+  ]);
+
+  if (!stationGateway.epaymentEnabled) {
+    return {
+      epaymentEnabled: false,
+      isPaid: false,
+      qrCode: null,
+      qrCodeUrl: null,
+    };
+  }
+
+  const existing = existingAttemptRes.rows && existingAttemptRes.rows[0] ? existingAttemptRes.rows[0] : null;
+  if (existing && (existing.qr_code || existing.qr_code_url)) {
+    return {
+      epaymentEnabled: true,
+      isPaid: false,
+      paymentProvider: existing.provider || 'v5pay',
+      gatewayMode: existing.mode || (stationGateway.account ? stationGateway.account.mode : null),
+      productType: existing.product_type || 'QRPH_GCASH',
+      merchantOrderNo: existing.merchant_order_no,
+      transId: existing.provider_trans_id || null,
+      amount: Number(existing.amount),
+      qrCode: existing.qr_code || null,
+      qrCodeUrl: existing.qr_code_url || null,
+      deepLink: existing.deep_link || null,
+      paymentLink: existing.payment_link || null,
+      expiresAt: existing.expires_at ? new Date(existing.expires_at).toISOString() : null,
+      expiresInSeconds: computeExpiresInSeconds(existing.expires_at),
+    };
+  }
+
+  return {
+    epaymentEnabled: true,
+    isPaid: false,
+    paymentProvider: 'v5pay',
+    gatewayMode: stationGateway.account ? stationGateway.account.mode : null,
+    merchantOrderNo: null,
+    qrCode: null,
+    qrCodeUrl: null,
+    deepLink: null,
+    expiresAt: null,
+    expiresInSeconds: null,
+    error: null,
+  };
+}
+
+/**
  * Initiates or reuses a live V5Pay Direct QRPH payment code for a customer's pickup or online prepay order.
  */
 export async function initV5PayDirectQrForOrder(
