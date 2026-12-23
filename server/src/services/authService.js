@@ -98,6 +98,9 @@ async function ensureOperatorsSchemaClean() {
     await query('ALTER TABLE operators ADD COLUMN IF NOT EXISTS valid_until TIMESTAMP WITH TIME ZONE;');
     await query('ALTER TABLE operators ADD COLUMN IF NOT EXISTS username VARCHAR(50);');
     await query('ALTER TABLE operators ADD COLUMN IF NOT EXISTS token_version INT NOT NULL DEFAULT 1;');
+    await query('ALTER TABLE operators ADD COLUMN IF NOT EXISTS hotline_number VARCHAR(40);');
+    await query('ALTER TABLE operators ADD COLUMN IF NOT EXISTS support_hours VARCHAR(120);');
+    await query('ALTER TABLE operators ADD COLUMN IF NOT EXISTS business_address TEXT;');
     await query(
       `CREATE UNIQUE INDEX IF NOT EXISTS idx_operators_username_lower
        ON operators(LOWER(username))
@@ -249,7 +252,7 @@ export async function authenticateOperator(username, password) {
 
   // 1. Query operator by username
   const opResult = await query(
-    `SELECT id, name, username, email, phone, password_hash, status, token_version, valid_until, last_login_at
+    `SELECT id, name, username, email, phone, hotline_number, support_hours, business_address, password_hash, status, token_version, valid_until, last_login_at
      FROM operators
      WHERE LOWER(username) = $1`,
     [normalizedUsername]
@@ -303,6 +306,9 @@ export async function authenticateOperator(username, password) {
       username: operator.username,
       email: operator.email,
       phone: operator.phone,
+      hotlineNumber: operator.hotline_number || '',
+      supportHours: operator.support_hours || '',
+      businessAddress: operator.business_address || '',
       status: operator.status,
       validUntil: operator.valid_until || null,
       lastLoginAt: now,
@@ -317,7 +323,7 @@ export async function authenticateOperator(username, password) {
 export async function getOperatorById(operatorId) {
   await ensureOperatorsSchemaClean();
   const opResult = await query(
-    `SELECT id, name, username, email, phone, status, valid_until, last_login_at, created_at
+    `SELECT id, name, username, email, phone, hotline_number, support_hours, business_address, status, valid_until, last_login_at, created_at
      FROM operators WHERE id = $1`,
     [operatorId]
   );
@@ -332,7 +338,140 @@ export async function getOperatorById(operatorId) {
     name: op.name,
     username: op.username || null,
     email: op.email,
-    phone: op.phone,
+    phone: op.phone || '',
+    hotlineNumber: op.hotline_number || '',
+    supportHours: op.support_hours || '',
+    businessAddress: op.business_address || '',
+    status: op.status,
+    validUntil: op.valid_until || null,
+    lastLoginAt: op.last_login_at,
+    createdAt: op.created_at,
+  };
+}
+
+/**
+ * Updates editable Operator Settings (profile name, email, mobile phone, customer support hotline,
+ * support hours, and business address) strictly for the logged-in operator.
+ */
+export async function updateOperatorProfile(
+  operatorId,
+  { name, email, phone, hotlineNumber, supportHours, businessAddress } = {}
+) {
+  await ensureOperatorsSchemaClean();
+
+  const opId = Number(operatorId);
+  if (!Number.isInteger(opId) || opId <= 0) {
+    const err = new Error('Valid operator session is required.');
+    err.statusCode = 401;
+    throw err;
+  }
+
+  const existing = await getOperatorById(opId);
+  if (!existing) {
+    const err = new Error('Operator account not found.');
+    err.statusCode = 404;
+    throw err;
+  }
+
+  let nextName = existing.name;
+  if (name !== undefined) {
+    const trimmedName = String(name || '').trim();
+    if (!trimmedName || trimmedName.length < 2) {
+      const err = new Error('Operator / Shop Name must be at least 2 characters.');
+      err.statusCode = 400;
+      throw err;
+    }
+    nextName = trimmedName.slice(0, 150);
+  }
+
+  let nextEmail = existing.email;
+  if (email !== undefined) {
+    const trimmedEmail = String(email || '').trim().toLowerCase();
+    if (!trimmedEmail || !trimmedEmail.includes('@') || !trimmedEmail.includes('.')) {
+      const err = new Error('Please enter a valid email address.');
+      err.statusCode = 400;
+      throw err;
+    }
+    nextEmail = trimmedEmail.slice(0, 150);
+
+    if (nextEmail !== String(existing.email || '').trim().toLowerCase()) {
+      const dupCheck = await query(
+        'SELECT id FROM operators WHERE LOWER(email) = $1 AND id <> $2 LIMIT 1;',
+        [nextEmail, opId]
+      );
+      if (dupCheck.rows.length > 0) {
+        const err = new Error('That email address is already registered to another operator.');
+        err.statusCode = 409;
+        throw err;
+      }
+    }
+  }
+
+  let nextPhone = existing.phone || '';
+  if (phone !== undefined) {
+    nextPhone = String(phone || '').trim().slice(0, 20);
+  }
+
+  let nextHotline = existing.hotlineNumber || '';
+  if (hotlineNumber !== undefined) {
+    nextHotline = String(hotlineNumber || '').trim().slice(0, 40);
+  }
+
+  let nextSupportHours = existing.supportHours || '';
+  if (supportHours !== undefined) {
+    nextSupportHours = String(supportHours || '').trim().slice(0, 120);
+  }
+
+  let nextAddress = existing.businessAddress || '';
+  if (businessAddress !== undefined) {
+    nextAddress = String(businessAddress || '').trim().slice(0, 300);
+  }
+
+  const updateRes = await query(
+    `UPDATE operators
+     SET name = $1,
+         email = $2,
+         phone = $3,
+         hotline_number = $4,
+         support_hours = $5,
+         business_address = $6,
+         updated_at = CURRENT_TIMESTAMP
+     WHERE id = $7
+     RETURNING id, name, username, email, phone, hotline_number, support_hours, business_address, status, valid_until, last_login_at, created_at;`,
+    [
+      nextName,
+      nextEmail,
+      nextPhone || null,
+      nextHotline || null,
+      nextSupportHours || null,
+      nextAddress || null,
+      opId,
+    ]
+  );
+
+  const op = updateRes.rows[0];
+  await recordSystemLog({
+    category: 'system',
+    sourceId: `Op #${opId}`,
+    tag: 'Operator Settings Updated',
+    severity: 'info',
+    message: `Operator #${opId} (${op.name}) updated profile and support hotline settings.`,
+    details: {
+      operatorId: opId,
+      hasMobile: Boolean(op.phone),
+      hasHotline: Boolean(op.hotline_number),
+    },
+  });
+
+  return {
+    id: op.id,
+    name: op.name,
+    username: op.username || null,
+    email: op.email,
+    phone: op.phone || '',
+    hotlineNumber: op.hotline_number || '',
+    supportHours: op.support_hours || '',
+    businessAddress: op.business_address || '',
     status: op.status,
     validUntil: op.valid_until || null,
     lastLoginAt: op.last_login_at,

@@ -66,6 +66,17 @@ export function KioskView() {
   const declinedPairingRequestRef = useRef(null);
   // Prevents overlapping 3-second polling requests if the network/Render cold-start takes > 3s.
   const pairingPollInFlightRef = useRef(false);
+  const lastSyncedSupportKeyRef = useRef('');
+
+  // Live operator support info (hotline, mobile, hours, address) synced from Operator Settings
+  const [operatorSupport, setOperatorSupport] = useState({
+    operatorName: '',
+    hotline: '',
+    mobile: '',
+    supportHours: '',
+    businessAddress: '',
+    stationName: '',
+  });
 
   // Drop-off Method Choice Modal state (Face Scan itself is now a full-page step: DROPOFF_FACE_SCAN)
   const [isDropoffMethodVisible, setIsDropoffMethodVisible] = useState(false);
@@ -78,6 +89,16 @@ export function KioskView() {
     loadMachineConfig().then(function (cfg) {
       if (cfg && cfg.stationId) {
         setMachineConfig(cfg);
+        const initialSupport = {
+          operatorName: cfg.operatorName || '',
+          hotline: cfg.operatorHotline || '',
+          mobile: cfg.operatorPhone || '',
+          supportHours: cfg.operatorSupportHours || '',
+          businessAddress: cfg.operatorBusinessAddress || '',
+          stationName: cfg.stationName || '',
+        };
+        lastSyncedSupportKeyRef.current = JSON.stringify(initialSupport);
+        setOperatorSupport(initialSupport);
       }
     });
   }, []);
@@ -114,25 +135,59 @@ export function KioskView() {
             return;
           }
 
-          // 2. Synchronize live binding status from PostgreSQL (preserving permanent stationId across unbinds)
-          if (res.bindingStatus === 'BOUND_ACTIVE' && machineConfig.bindingStatus !== 'BOUND_ACTIVE') {
-            const updated = {
-              ...machineConfig,
-              bindingStatus: 'BOUND_ACTIVE',
-              operatorName: res.operatorName || 'Operator',
-              deviceToken: machineConfig.deviceToken || '',
+          // 2. Synchronize live binding status & dynamic operator support contact info from PostgreSQL
+          if (res.bindingStatus === 'BOUND_ACTIVE') {
+            const nextSupport = {
+              operatorName: res.operatorName || '',
+              hotline: res.operatorHotline || '',
+              mobile: res.operatorPhone || '',
+              supportHours: res.operatorSupportHours || '',
+              businessAddress: res.operatorBusinessAddress || '',
+              stationName: res.stationName || machineConfig.stationName || '',
             };
-            await saveMachineConfig(updated);
-            setMachineConfig(updated);
+            const nextSupportKey = JSON.stringify(nextSupport);
+            const bindingJustActivated = machineConfig.bindingStatus !== 'BOUND_ACTIVE';
+            const supportChanged = nextSupportKey !== lastSyncedSupportKeyRef.current;
+
+            if (bindingJustActivated || supportChanged) {
+              lastSyncedSupportKeyRef.current = nextSupportKey;
+              setOperatorSupport(nextSupport);
+              const updated = {
+                ...machineConfig,
+                bindingStatus: 'BOUND_ACTIVE',
+                operatorName: nextSupport.operatorName || 'Operator',
+                operatorHotline: nextSupport.hotline,
+                operatorPhone: nextSupport.mobile,
+                operatorSupportHours: nextSupport.supportHours,
+                operatorBusinessAddress: nextSupport.businessAddress,
+                deviceToken: machineConfig.deviceToken || '',
+              };
+              await saveMachineConfig(updated);
+              setMachineConfig(updated);
+            }
           } else if (
             (res.bindingStatus === 'UNBOUND' || res.bindingStatus === 'UNREGISTERED') &&
             machineConfig.bindingStatus === 'BOUND_ACTIVE'
           ) {
             await clearStoredDeviceToken();
+            const emptySupport = {
+              operatorName: '',
+              hotline: '',
+              mobile: '',
+              supportHours: '',
+              businessAddress: '',
+              stationName: '',
+            };
+            lastSyncedSupportKeyRef.current = JSON.stringify(emptySupport);
+            setOperatorSupport(emptySupport);
             const updated = {
               ...machineConfig,
               bindingStatus: 'UNBOUND',
               operatorName: '',
+              operatorHotline: '',
+              operatorPhone: '',
+              operatorSupportHours: '',
+              operatorBusinessAddress: '',
               deviceToken: '',
             };
             await saveMachineConfig(updated);
@@ -859,6 +914,8 @@ export function KioskView() {
             hardwareId={machineConfig.hardwareId || getTerminalHardwareId()}
             isStationFull={stationAvailability.isStationFull}
             isStationBound={machineConfig.bindingStatus === 'BOUND_ACTIVE'}
+            operatorSupport={operatorSupport}
+            onUserInteraction={handleUserScreenInteraction}
             onStartDropoff={handleStartDropoff}
             onStartPickup={handleStartPickup}
             onOpenAdmin={() => setIsAdminModalVisible(true)}

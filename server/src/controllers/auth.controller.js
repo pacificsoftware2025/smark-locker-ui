@@ -115,6 +115,44 @@ export async function handleGetMe(req, res, next) {
 }
 
 /**
+ * PATCH /api/auth/me
+ * Updates editable Operator Settings (shop name, email, mobile phone, hotline, support hours, address).
+ */
+export async function handleUpdateMe(req, res, next) {
+  try {
+    let operatorId = null;
+    if (req.user && req.user.role === 'operator') {
+      operatorId = Number(req.user.id);
+    }
+
+    if (!operatorId || isNaN(operatorId)) {
+      return res.status(401).json({ success: false, message: 'Unauthorized session' });
+    }
+
+    const body = req.body || {};
+    const operator = await authService.updateOperatorProfile(operatorId, {
+      name: body.name,
+      email: body.email,
+      phone: body.phone,
+      hotlineNumber: body.hotlineNumber,
+      supportHours: body.supportHours,
+      businessAddress: body.businessAddress,
+    });
+
+    return res.status(200).json({
+      success: true,
+      message: 'Operator settings saved successfully.',
+      operator,
+    });
+  } catch (err) {
+    if (err.statusCode) {
+      return res.status(err.statusCode).json({ success: false, message: err.message });
+    }
+    next(err);
+  }
+}
+
+/**
  * GET /api/auth/operators
  * Lists all registered operators for central management.
  */

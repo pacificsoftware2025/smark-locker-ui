@@ -3,6 +3,7 @@ import {
   handleRegister,
   handleLogin,
   handleGetMe,
+  handleUpdateMe,
   handleListOperators,
   handleRegisterRider,
   handleLoginRider,
@@ -30,6 +31,7 @@ router.post('/register', requireOperatorRegisterKey, handleRegister);
 router.post('/login', loginRateLimiter, handleLogin);
 router.post('/logout', requireAuth('operator', 'rider'), handleLogout);
 router.get('/me', requireAuth('operator'), handleGetMe);
+router.patch('/me', requireAuth('operator'), handleUpdateMe);
 router.get('/operators', requireAuth('super_admin'), handleListOperators);
 
 // Rider / Delivery Driver Authentication & Directory

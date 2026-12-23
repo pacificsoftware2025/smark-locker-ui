@@ -606,6 +606,10 @@ export async function pollPairingStatus(stationId) {
         exists: result.exists !== false,
         operatorName: result.operatorName || result.operator_name || null,
         operatorEmail: result.operatorEmail || result.operator_email || '',
+        operatorPhone: result.operatorPhone || result.operator_phone || '',
+        operatorHotline: result.operatorHotline || result.operator_hotline || '',
+        operatorSupportHours: result.operatorSupportHours || result.operator_support_hours || '',
+        operatorBusinessAddress: result.operatorBusinessAddress || result.operator_business_address || '',
       };
     }
   } catch (err) {

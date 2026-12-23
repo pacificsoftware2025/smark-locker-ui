@@ -5,6 +5,7 @@ import {
   TouchableOpacity,
   StyleSheet,
   Alert,
+  Modal,
   Platform,
   Image,
   ScrollView,
@@ -148,6 +149,8 @@ export function HomeScreen(props) {
   const onStartPickup = props.onStartPickup;
   const onOpenAdmin = props.onOpenAdmin;
   const onNeedHelp = props.onNeedHelp;
+  const onUserInteraction = props.onUserInteraction;
+  const operatorSupport = props.operatorSupport || {};
 
   const stationId = props.stationId || ENV.stationId;
   const hardwareId = props.hardwareId || 'SLL-12901';
@@ -181,6 +184,7 @@ export function HomeScreen(props) {
 
   const [currentTime, setCurrentTime] = useState('');
   const [adminTapCount, setAdminTapCount] = useState(0);
+  const [isInfoModalVisible, setIsInfoModalVisible] = useState(false);
   const lastTapRef = useRef(0);
 
   // Animated.Value works like a smooth CSS @keyframes driver in Vanilla JS,
@@ -325,23 +329,16 @@ export function HomeScreen(props) {
     }
   }
 
-  // Need help / info modal trigger
+  // Need help / info modal trigger (opens dynamic operator hotline & mobile popup)
   function handleHelpPress() {
+    if (onUserInteraction) {
+      onUserInteraction();
+    }
     if (onNeedHelp) {
       onNeedHelp();
       return;
     }
-    Alert.alert(
-      'Kiosk Information & Help',
-      `Welcome to Grab n Go Bar Smart Laundry Locker.\n\n` +
-      `How to use:\n` +
-      `1. Drop Off: Deposit dirty clothes, choose wash preferences, and close the locker door.\n` +
-      `2. Processing: Your clothes are washed, dried, and folded at our central facility.\n` +
-      `3. Pick Up: Tap 'Pick Up' and enter the 6-digit claim PIN received via SMS.\n\n` +
-      `Station ID: ${stationId}\n` +
-      `Need immediate assistance? Call customer support: 0917-888-LOCK.`,
-      [{ text: 'Close', style: 'cancel' }]
-    );
+    setIsInfoModalVisible(true);
   }
 
   return (
@@ -924,6 +921,172 @@ export function HomeScreen(props) {
         </View>
 
       </ScrollView>
+
+      {/* ===================================================================== */}
+      {/* DYNAMIC CUSTOMER SUPPORT & HOTLINE MODAL (Triggered by top-right "i") */}
+      {/* ===================================================================== */}
+      <Modal
+        visible={isInfoModalVisible}
+        transparent={true}
+        animationType="fade"
+        onRequestClose={function () { setIsInfoModalVisible(false); }}
+      >
+        <View
+          style={styles.infoModalBackdrop}
+          onTouchStart={onUserInteraction}
+        >
+          <View
+            style={[
+              styles.infoModalCard,
+              isKioskPortrait && styles.infoModalCardKiosk,
+            ]}
+          >
+            <View style={styles.infoModalAccentBar} />
+
+            <ScrollView
+              showsVerticalScrollIndicator={false}
+              contentContainerStyle={styles.infoModalScrollContent}
+            >
+              <View style={styles.infoModalHeader}>
+                <View style={styles.infoModalHeaderTextWrap}>
+                  <Text style={styles.infoModalEyebrow}>CUSTOMER SUPPORT &amp; HELP</Text>
+                  <Text
+                    style={[
+                      styles.infoModalTitle,
+                      isKioskPortrait && styles.infoModalTitleKiosk,
+                    ]}
+                  >
+                    Need Assistance?
+                  </Text>
+                  <Text style={styles.infoModalSub}>
+                    {operatorSupport.operatorName
+                      ? operatorSupport.operatorName
+                      : 'Grab n Go Bar Smart Laundry Locker'}
+                  </Text>
+                </View>
+
+                <TouchableOpacity
+                  style={styles.infoModalCloseX}
+                  onPress={function () { setIsInfoModalVisible(false); }}
+                  activeOpacity={0.75}
+                >
+                  <Text style={styles.infoModalCloseXText}>X</Text>
+                </TouchableOpacity>
+              </View>
+
+              {/* Dynamic Operator Hotline & Mobile Contact Cards */}
+              {(function () {
+                const liveHotline = String(operatorSupport.hotline || '').trim();
+                const liveMobile = String(operatorSupport.mobile || '').trim();
+                const liveHours = String(operatorSupport.supportHours || '').trim();
+                const liveAddress = String(operatorSupport.businessAddress || '').trim();
+                const hasAnyLiveContact = Boolean(liveHotline || liveMobile);
+
+                return (
+                  <View style={styles.infoContactsStack}>
+                    {Boolean(liveHotline) && (
+                      <View style={styles.infoContactBoxPrimary}>
+                        <Text style={styles.infoContactLabelPrimary}>SUPPORT HOTLINE</Text>
+                        <Text
+                          style={[
+                            styles.infoContactNumberPrimary,
+                            isKioskPortrait && styles.infoContactNumberKiosk,
+                          ]}
+                        >
+                          {liveHotline}
+                        </Text>
+                      </View>
+                    )}
+
+                    {Boolean(liveMobile) && (
+                      <View style={styles.infoContactBox}>
+                        <Text style={styles.infoContactLabel}>MOBILE / SMS / VIBER</Text>
+                        <Text
+                          style={[
+                            styles.infoContactNumber,
+                            isKioskPortrait && styles.infoContactNumberKiosk,
+                          ]}
+                        >
+                          {liveMobile}
+                        </Text>
+                      </View>
+                    )}
+
+                    {!hasAnyLiveContact && (
+                      <View style={styles.infoContactBoxPrimary}>
+                        <Text style={styles.infoContactLabelPrimary}>SUPPORT HOTLINE</Text>
+                        <Text
+                          style={[
+                            styles.infoContactNumberPrimary,
+                            isKioskPortrait && styles.infoContactNumberKiosk,
+                          ]}
+                        >
+                          {ENV.supportHotline}
+                        </Text>
+                      </View>
+                    )}
+
+                    {(Boolean(liveHours) || Boolean(liveAddress)) && (
+                      <View style={styles.infoMetaCard}>
+                        {Boolean(liveHours) && (
+                          <View style={styles.infoMetaRow}>
+                            <Text style={styles.infoMetaLabel}>Support Hours</Text>
+                            <Text style={styles.infoMetaValue}>{liveHours}</Text>
+                          </View>
+                        )}
+                        {Boolean(liveAddress) && (
+                          <View style={styles.infoMetaRow}>
+                            <Text style={styles.infoMetaLabel}>Branch Location</Text>
+                            <Text style={styles.infoMetaValue}>{liveAddress}</Text>
+                          </View>
+                        )}
+                      </View>
+                    )}
+                  </View>
+                );
+              })()}
+
+              {/* Quick Kiosk Guide */}
+              <View style={styles.infoGuideCard}>
+                <Text style={styles.infoGuideTitle}>Quick Guide</Text>
+                <Text style={styles.infoGuideLine}>
+                  1. Tap Drop Off Laundry, scan face or enter your mobile number, choose wash care, and close the locker door.
+                </Text>
+                <Text style={styles.infoGuideLine}>
+                  2. Track your laundry anytime using the QR code shown after drop-off.
+                </Text>
+                <Text style={styles.infoGuideLine}>
+                  3. Tap Pick Up Laundry when ready, verify via Face Scan or 6-digit PIN, pay via QR, and claim your clothes.
+                </Text>
+              </View>
+
+              <Text style={styles.infoStationFoot}>
+                Station: {operatorSupport.stationName ? operatorSupport.stationName + ' (' + stationId + ')' : stationId}
+              </Text>
+            </ScrollView>
+
+            <View style={styles.infoModalFooter}>
+              <TouchableOpacity
+                style={[
+                  styles.infoModalDoneBtn,
+                  isKioskPortrait && styles.infoModalDoneBtnKiosk,
+                ]}
+                onPress={function () { setIsInfoModalVisible(false); }}
+                activeOpacity={0.85}
+              >
+                <Text
+                  style={[
+                    styles.infoModalDoneBtnText,
+                    isKioskPortrait && styles.infoModalDoneBtnTextKiosk,
+                  ]}
+                >
+                  Close
+                </Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
     </SafeAreaView>
   );
 }
@@ -1637,5 +1800,214 @@ const styles = StyleSheet.create({
   },
   stepCardTitleLargeKiosk: {
     fontSize: 24,
+  },
+  // Dynamic Customer Support & Hotline Modal Styles
+  infoModalBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(15, 23, 42, 0.72)',
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: 20,
+  },
+  infoModalCard: {
+    width: '100%',
+    maxWidth: 540,
+    maxHeight: '88%',
+    backgroundColor: COLORS.white,
+    borderRadius: 18,
+    overflow: 'hidden',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    elevation: 16,
+  },
+  infoModalCardKiosk: {
+    maxWidth: 640,
+    borderRadius: 22,
+  },
+  infoModalAccentBar: {
+    height: 6,
+    backgroundColor: COLORS.orange,
+    width: '100%',
+  },
+  infoModalScrollContent: {
+    padding: 24,
+    gap: 16,
+  },
+  infoModalHeader: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    justifyContent: 'space-between',
+    gap: 12,
+  },
+  infoModalHeaderTextWrap: {
+    flex: 1,
+  },
+  infoModalEyebrow: {
+    fontFamily: FONT_FAMILY,
+    fontSize: 13,
+    fontWeight: '800',
+    letterSpacing: 1,
+    color: COLORS.orange,
+    marginBottom: 4,
+  },
+  infoModalTitle: {
+    fontFamily: FONT_FAMILY,
+    fontSize: 26,
+    fontWeight: '900',
+    color: COLORS.slate900,
+  },
+  infoModalTitleKiosk: {
+    fontSize: 32,
+  },
+  infoModalSub: {
+    fontFamily: FONT_FAMILY,
+    fontSize: 16,
+    fontWeight: '600',
+    color: COLORS.slate600,
+    marginTop: 4,
+  },
+  infoModalCloseX: {
+    width: 44,
+    height: 44,
+    borderRadius: 10,
+    backgroundColor: '#F1F5F9',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  infoModalCloseXText: {
+    fontFamily: FONT_FAMILY,
+    fontSize: 18,
+    fontWeight: '800',
+    color: COLORS.slate700,
+  },
+  infoContactsStack: {
+    gap: 12,
+  },
+  infoContactBoxPrimary: {
+    backgroundColor: '#FFF7ED',
+    borderWidth: 2,
+    borderColor: '#FDBA74',
+    borderRadius: 14,
+    paddingVertical: 16,
+    paddingHorizontal: 18,
+  },
+  infoContactLabelPrimary: {
+    fontFamily: FONT_FAMILY,
+    fontSize: 13,
+    fontWeight: '800',
+    letterSpacing: 0.8,
+    color: '#C2410C',
+    marginBottom: 4,
+  },
+  infoContactNumberPrimary: {
+    fontFamily: FONT_FAMILY,
+    fontSize: 28,
+    fontWeight: '900',
+    color: COLORS.slate900,
+    letterSpacing: 0.4,
+  },
+  infoContactBox: {
+    backgroundColor: '#F8FAFC',
+    borderWidth: 1.5,
+    borderColor: '#CBD5E1',
+    borderRadius: 14,
+    paddingVertical: 14,
+    paddingHorizontal: 18,
+  },
+  infoContactLabel: {
+    fontFamily: FONT_FAMILY,
+    fontSize: 13,
+    fontWeight: '800',
+    letterSpacing: 0.8,
+    color: COLORS.slate600,
+    marginBottom: 4,
+  },
+  infoContactNumber: {
+    fontFamily: FONT_FAMILY,
+    fontSize: 26,
+    fontWeight: '900',
+    color: COLORS.slate900,
+    letterSpacing: 0.4,
+  },
+  infoContactNumberKiosk: {
+    fontSize: 34,
+  },
+  infoMetaCard: {
+    backgroundColor: '#F8FAFC',
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    padding: 14,
+    gap: 10,
+  },
+  infoMetaRow: {
+    gap: 2,
+  },
+  infoMetaLabel: {
+    fontFamily: FONT_FAMILY,
+    fontSize: 13,
+    fontWeight: '700',
+    color: COLORS.slate500,
+  },
+  infoMetaValue: {
+    fontFamily: FONT_FAMILY,
+    fontSize: 16,
+    fontWeight: '700',
+    color: COLORS.slate900,
+  },
+  infoGuideCard: {
+    backgroundColor: '#F8FAFC',
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    padding: 16,
+    gap: 8,
+  },
+  infoGuideTitle: {
+    fontFamily: FONT_FAMILY,
+    fontSize: 16,
+    fontWeight: '800',
+    color: COLORS.slate900,
+    marginBottom: 2,
+  },
+  infoGuideLine: {
+    fontFamily: FONT_FAMILY,
+    fontSize: 15,
+    lineHeight: 22,
+    color: COLORS.slate700,
+    fontWeight: '500',
+  },
+  infoStationFoot: {
+    fontFamily: FONT_FAMILY,
+    fontSize: 13,
+    fontWeight: '600',
+    color: COLORS.slate500,
+    textAlign: 'center',
+  },
+  infoModalFooter: {
+    paddingHorizontal: 24,
+    paddingBottom: 22,
+    paddingTop: 12,
+    borderTopWidth: 1,
+    borderTopColor: '#F1F5F9',
+  },
+  infoModalDoneBtn: {
+    backgroundColor: COLORS.orange,
+    borderRadius: 12,
+    paddingVertical: 15,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  infoModalDoneBtnKiosk: {
+    paddingVertical: 18,
+  },
+  infoModalDoneBtnText: {
+    fontFamily: FONT_FAMILY,
+    fontSize: 18,
+    fontWeight: '800',
+    color: COLORS.white,
+  },
+  infoModalDoneBtnTextKiosk: {
+    fontSize: 22,
   },
 });

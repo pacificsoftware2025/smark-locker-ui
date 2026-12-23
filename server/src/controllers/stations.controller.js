@@ -189,6 +189,10 @@ export async function handleGetPairingStatus(req, res, next) {
       exists: statusData.exists !== false,
       operatorName: statusData.operator_name || statusData.operatorName || null,
       operatorEmail: statusData.operator_email || statusData.operatorEmail || null,
+      operatorPhone: statusData.operator_phone || statusData.operatorPhone || '',
+      operatorHotline: statusData.operator_hotline || statusData.operatorHotline || '',
+      operatorSupportHours: statusData.operator_support_hours || statusData.operatorSupportHours || '',
+      operatorBusinessAddress: statusData.operator_business_address || statusData.operatorBusinessAddress || '',
     });
   } catch (err) {
     if (err.statusCode) {

@@ -22,6 +22,9 @@ CREATE TABLE IF NOT EXISTS operators (
 ALTER TABLE operators ADD COLUMN IF NOT EXISTS valid_until TIMESTAMP WITH TIME ZONE;
 ALTER TABLE operators ADD COLUMN IF NOT EXISTS username VARCHAR(50);
 ALTER TABLE operators ADD COLUMN IF NOT EXISTS token_version INT NOT NULL DEFAULT 1;
+ALTER TABLE operators ADD COLUMN IF NOT EXISTS hotline_number VARCHAR(40);
+ALTER TABLE operators ADD COLUMN IF NOT EXISTS support_hours VARCHAR(120);
+ALTER TABLE operators ADD COLUMN IF NOT EXISTS business_address TEXT;
 CREATE INDEX IF NOT EXISTS idx_operators_email ON operators(email);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_operators_username_lower
   ON operators(LOWER(username))

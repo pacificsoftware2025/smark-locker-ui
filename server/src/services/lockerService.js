@@ -398,6 +398,8 @@ export async function requestStationPairing({ stationId, stationName, address, b
   };
 }
 
+let operatorSupportColsEnsured = false;
+
 // 2. Kiosk checks pairing status (polled by kiosk in SETUP REQUIRED state)
 export async function getStationPairingStatus(stationId) {
   if (!stationId) {
@@ -406,10 +408,22 @@ export async function getStationPairingStatus(stationId) {
   const normStationId = String(stationId).trim().toUpperCase();
 
   try {
+    // Ensure newer operator support columns exist once per server process (avoids repeating DDL per poll)
+    if (!operatorSupportColsEnsured) {
+      await query('ALTER TABLE operators ADD COLUMN IF NOT EXISTS hotline_number VARCHAR(40);').catch(() => {});
+      await query('ALTER TABLE operators ADD COLUMN IF NOT EXISTS support_hours VARCHAR(120);').catch(() => {});
+      await query('ALTER TABLE operators ADD COLUMN IF NOT EXISTS business_address TEXT;').catch(() => {});
+      operatorSupportColsEnsured = true;
+    }
+
     const sql = `
       SELECT s.id, s.name, s.address, s.total_compartments, s.status, s.binding_status, s.operator_id, s.pairing_code, s.pairing_requested_at, s.updated_at,
              COALESCE(o.name, 'Operator') AS operator_name,
-             o.email AS operator_email
+             o.email AS operator_email,
+             o.phone AS operator_phone,
+             o.hotline_number AS operator_hotline,
+             o.support_hours AS operator_support_hours,
+             o.business_address AS operator_business_address
       FROM locker_stations s
       LEFT JOIN operators o ON o.id = s.operator_id
       WHERE s.id = $1;
