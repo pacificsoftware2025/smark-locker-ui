@@ -196,6 +196,18 @@ public class LockerModule extends ReactContextBaseJavaModule {
     }
 
     /**
+     * Converts SerialControl.LockStatus into real physical door state for this cabinet's
+     * ATAT lock board + microswitches.
+     * On this hardware, a physically CLOSED/latched door outputs bit 1 / 02 (which the
+     * supplier SDK labels LockStatus.Open), while a physically OPEN door outputs bit 0 / 00
+     * (which the supplier SDK labels LockStatus.Close — matching SerialControl.java's own
+     * protocol comment: "00 开门 02 锁门").
+     */
+    private boolean isHardwareDoorOpen(Object statusValue) {
+        return statusValue == SerialControl.LockStatus.Close;
+    }
+
+    /**
      * Queries magnetic door status sensor (whether door is currently open or shut).
      */
     @ReactMethod
@@ -220,7 +232,7 @@ public class LockerModule extends ReactContextBaseJavaModule {
 
             SerialControl.ResultMsg result = SerialServer.getInstance().IsBoxOpen(boardId, doorNumber, 200);
             if (result != null && result.getErrType() == SerialControl.ErrorType.No_Error) {
-                boolean isOpen = result.getValue() == SerialControl.LockStatus.Open;
+                boolean isOpen = isHardwareDoorOpen(result.getValue());
                 promise.resolve(isOpen);
             } else {
                 String errName = result != null && result.getErrType() != null
@@ -270,7 +282,7 @@ public class LockerModule extends ReactContextBaseJavaModule {
                     for (int i = 0; i < limit; i++) {
                         int doorNum = i + 1;
                         String key = doorNum < 10 ? ("0" + doorNum) : String.valueOf(doorNum);
-                        boolean isOpen = statuses[i] == SerialControl.LockStatus.Open;
+                        boolean isOpen = isHardwareDoorOpen(statuses[i]);
                         doorsMap.putBoolean(key, isOpen);
                     }
 
@@ -291,7 +303,7 @@ public class LockerModule extends ReactContextBaseJavaModule {
                 SerialControl.ResultMsg singleRes = SerialServer.getInstance().IsBoxOpen(boardId, doorNum, 150);
                 if (singleRes != null && singleRes.getErrType() == SerialControl.ErrorType.No_Error) {
                     String key = doorNum < 10 ? ("0" + doorNum) : String.valueOf(doorNum);
-                    boolean isOpen = singleRes.getValue() == SerialControl.LockStatus.Open;
+                    boolean isOpen = isHardwareDoorOpen(singleRes.getValue());
                     doorsMap.putBoolean(key, isOpen);
                     readCount++;
                 } else {

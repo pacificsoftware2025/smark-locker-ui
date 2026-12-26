@@ -841,7 +841,7 @@ export function AdminSetupModal(props) {
             }
           }
           setTestStatusMessage(
-            `Sensor Check (${result.mode || 'RS485'}): ${openCount} OPEN, ${closedCount} CLOSED across ${keys.length} doors.`
+            `Sensor Check (${result.mode || 'RS485'}): ${openCount} DOOR OPEN, ${closedCount} DOOR CLOSED across ${keys.length} doors.`
           );
           LoggerService.addLog(
             'HARDWARE',
@@ -1837,7 +1837,7 @@ export function AdminSetupModal(props) {
                                     isThisTesting && styles.sensorPillTextTesting,
                                   ]}
                                 >
-                                  {isDoorOpen ? 'OPEN' : 'CLOSED'}
+                                  {isDoorOpen ? 'DOOR OPEN' : 'DOOR CLOSED'}
                                 </Text>
                               </View>
                             )}
