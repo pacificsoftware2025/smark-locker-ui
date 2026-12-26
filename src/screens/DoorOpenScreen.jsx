@@ -10,7 +10,7 @@ import {
 } from 'react-native';
 import { COLORS, FONTS } from '../theme';
 import { ENV } from '../config/env';
-import { isLockerBoxOpen } from '../native/LockerBridge';
+import { isLockerBoxOpen, hasNativeDoorSensors } from '../native/LockerBridge';
 import { QrCodeMatrix } from '../components/QrCodeMatrix';
 import grabNGoLogo from '../assets/images/grabngo_logo.png';
 
@@ -57,8 +57,25 @@ export function DoorOpenScreen(props) {
   // (Prevents premature auto-advance when running on a phone/emulator without sensors)
   const hasObservedDoorOpenRef = useRef(false);
   const hasTriggeredPostCloseRef = useRef(false);
+  // Prevents double-calling onFinish if two close triggers fire at the same moment
+  const hasFinishedRef = useRef(false);
   // Prevents overlapping RS485 serial reads if a sensor check takes longer than 1 second
   const sensorPollInFlightRef = useRef(false);
+
+  // Shared close helper used by all 3 exit triggers:
+  //   1. Auto-close countdown reaching 0s
+  //   2. Customer tapping the Done button
+  //   3. Physical door sensor detecting Open -> Closed (!isBoxOpen) during drop-off
+  function triggerFinish() {
+    if (hasFinishedRef.current) {
+      return;
+    }
+    hasFinishedRef.current = true;
+    setIsFinishing(true);
+    if (onFinish) {
+      onFinish();
+    }
+  }
 
   let trackingUrl = ENV.smartLockerWebUrl;
   if (orderId) {
@@ -96,16 +113,18 @@ export function DoorOpenScreen(props) {
     };
   }, []);
 
-  // Trigger onFinish cleanly after countdown reaches 0 (never inside setSecondsRemaining updater)
+  // Trigger finish cleanly after countdown reaches 0 (never inside setSecondsRemaining updater)
   useEffect(function () {
-    if (secondsRemaining === 0 && onFinish) {
-      onFinish();
+    if (secondsRemaining === 0) {
+      triggerFinish();
     }
-  }, [secondsRemaining, onFinish]);
+  }, [secondsRemaining]);
 
-  // Poll hardware magnetic door sensor during drop-off while waiting for door close
+  // Poll hardware magnetic door sensor during drop-off (QR tracker screen).
+  // Once the door has physically opened and is then pushed shut (!isOpen),
+  // automatically close this screen back to Home.
   useEffect(function () {
-    if (flowType !== 'dropoff' || !orderId) {
+    if (flowType !== 'dropoff' || !orderId || !hasNativeDoorSensors()) {
       return undefined;
     }
 
@@ -115,9 +134,11 @@ export function DoorOpenScreen(props) {
     }
 
     let isCancelled = false;
+    let autoCloseTimeout = null;
     sensorPollInFlightRef.current = false;
+
     const sensorTimer = setInterval(async function () {
-      if (isCancelled || sensorPollInFlightRef.current) {
+      if (isCancelled || sensorPollInFlightRef.current || hasFinishedRef.current) {
         return;
       }
       sensorPollInFlightRef.current = true;
@@ -127,16 +148,18 @@ export function DoorOpenScreen(props) {
         if (isOpen) {
           hasObservedDoorOpenRef.current = true;
         } else if (hasObservedDoorOpenRef.current && !hasTriggeredPostCloseRef.current) {
-          // Keep the Tracking QR code on screen for a 15-second grace period after door close
-          // so customers closing the door immediately still have time to scan it.
           hasTriggeredPostCloseRef.current = true;
           setDoorClosedGrace(true);
-          setSecondsRemaining(function (prev) {
-            return prev > 15 ? 15 : prev;
-          });
+          clearInterval(sensorTimer);
+          // Brief 600ms confirmation flash ("DOOR CLOSED — FINISHING...") before returning Home
+          autoCloseTimeout = setTimeout(function () {
+            if (!isCancelled) {
+              triggerFinish();
+            }
+          }, 600);
         }
       } catch (err) {
-        // Ignore transient sensor read errors; manual CTA remains available
+        // Ignore transient sensor read errors; countdown and Done button remain available
       } finally {
         sensorPollInFlightRef.current = false;
       }
@@ -146,18 +169,15 @@ export function DoorOpenScreen(props) {
       isCancelled = true;
       sensorPollInFlightRef.current = false;
       clearInterval(sensorTimer);
+      if (autoCloseTimeout) {
+        clearTimeout(autoCloseTimeout);
+      }
     };
-  }, [flowType, orderId, assignedBox, onFinish]);
+  }, [flowType, orderId, assignedBox]);
 
   // Acts like button.addEventListener('click', ...) in Vanilla JS
   function handleDoneClick() {
-    if (isFinishing) {
-      return;
-    }
-    setIsFinishing(true);
-    if (onFinish) {
-      onFinish();
-    }
+    triggerFinish();
   }
 
   let doneButtonText = 'Done';
@@ -195,7 +215,7 @@ export function DoorOpenScreen(props) {
             <View style={[styles.liveStatusPill, isKioskPortrait && styles.liveStatusPillKiosk]}>
               <View style={[styles.liveStatusDot, isKioskPortrait && styles.liveStatusDotKiosk]} />
               <Text style={[styles.liveStatusText, isKioskPortrait && styles.liveStatusTextKiosk]}>
-                {doorClosedGrace ? 'DOOR CLOSED — SCAN QR BEFORE LEAVING' : 'DOOR UNLOCKED'}
+                {doorClosedGrace ? 'DOOR CLOSED — FINISHING...' : 'DOOR UNLOCKED'}
               </Text>
             </View>
 
