@@ -12,7 +12,11 @@ import { IncomingPairingModal } from './IncomingPairingModal';
 import { DropoffMethodModal } from './DropoffMethodModal';
 import { FaceScanModal } from './FaceScanModal';
 import { IdleAdOverlay } from './IdleAdOverlay';
-import { openLockerDoor } from '../native/LockerBridge';
+import {
+  openLockerDoor,
+  hasNativeDoorSensors,
+  getAllLockerDoorsStatus,
+} from '../native/LockerBridge';
 import { isNativeFaceScanSupported } from '../native/FaceScanBridge';
 import {
   submitDropoffOrder,
@@ -26,6 +30,7 @@ import {
   confirmPairingHandshake,
   declinePairingHandshake,
   pollRemoteCommands,
+  reportStationDoorSensors,
 } from '../services/api';
 import {
   loadMachineConfig,
@@ -67,6 +72,10 @@ export function KioskView() {
   // Prevents overlapping 3-second polling requests if the network/Render cold-start takes > 3s.
   const pairingPollInFlightRef = useRef(false);
   const lastSyncedSupportKeyRef = useRef('');
+  // Stores the last door-sensor snapshot pushed to the backend (e.g. "01:0,02:1") so we only
+  // send POST /door-sensors when a physical door actually opens or closes (zero DB spam).
+  const lastReportedDoorSigRef = useRef('');
+  const doorSensorSyncInFlightRef = useRef(false);
 
   // Live operator support info (hotline, mobile, hours, address) synced from Operator Settings
   const [operatorSupport, setOperatorSupport] = useState({
@@ -226,18 +235,69 @@ export function KioskView() {
         if (machineConfig.bindingStatus === 'BOUND_ACTIVE') {
           const maxDoors = Number(machineConfig.totalDoors) || 0;
           const remoteCmds = await pollRemoteCommands(activeTerminalId);
+          let openedAnyRemoteDoor = false;
           if (isMounted && Array.isArray(remoteCmds) && remoteCmds.length > 0) {
             for (let i = 0; i < remoteCmds.length; i += 1) {
               const boxNum = parseInt(remoteCmds[i].box_number, 10);
               if (!Number.isNaN(boxNum) && boxNum >= 1 && (maxDoors <= 0 || boxNum <= maxDoors)) {
                 try {
                   await openLockerDoor(1, boxNum);
+                  openedAnyRemoteDoor = true;
                 } catch (openErr) {
                   console.error('[KioskView] Remote openLockerDoor failed:', openErr);
                 }
               } else {
                 console.warn('[KioskView] Ignored invalid remote open door number:', remoteCmds[i].box_number);
               }
+            }
+          }
+
+          // 4. Sync physical RS485 door latch sensors (OPEN vs CLOSED) to backend so
+          //    Operation Dashboard -> Locker Monitoring updates automatically when doors
+          //    are opened remotely or pushed shut (!isBoxOpen).
+          if (
+            isMounted &&
+            hasNativeDoorSensors() &&
+            !isUnlockingDoorRef.current &&
+            !doorSensorSyncInFlightRef.current
+          ) {
+            doorSensorSyncInFlightRef.current = true;
+            try {
+              if (openedAnyRemoteDoor) {
+                // Brief pause after solenoid pulse so the spring latch kicks the door open
+                // before reading the magnetic/microswitch sensor.
+                await new Promise(function (resolve) {
+                  setTimeout(resolve, 350);
+                });
+              }
+
+              const sensorResult = await getAllLockerDoorsStatus(1, maxDoors);
+              if (isMounted && sensorResult && sensorResult.doors) {
+                const doorKeys = Object.keys(sensorResult.doors).sort();
+                const sigParts = [];
+                for (let k = 0; k < doorKeys.length; k += 1) {
+                  const key = doorKeys[k];
+                  const flag = sensorResult.doors[key] ? '1' : '0';
+                  sigParts.push(key + ':' + flag);
+                }
+                const nextSig = sigParts.join(',');
+
+                const shouldPost =
+                  openedAnyRemoteDoor ||
+                  lastReportedDoorSigRef.current === '' ||
+                  nextSig !== lastReportedDoorSigRef.current;
+
+                if (shouldPost && nextSig !== '') {
+                  const syncRes = await reportStationDoorSensors(activeTerminalId, sensorResult.doors);
+                  if (syncRes && syncRes.success) {
+                    lastReportedDoorSigRef.current = nextSig;
+                  }
+                }
+              }
+            } catch (sensorErr) {
+              // Quietly skip on transient RS485/network errors; next 3s tick will retry
+            } finally {
+              doorSensorSyncInFlightRef.current = false;
             }
           }
         }

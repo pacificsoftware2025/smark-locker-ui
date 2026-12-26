@@ -235,6 +235,96 @@ public class LockerModule extends ReactContextBaseJavaModule {
     }
 
     /**
+     * Reads physical open/closed latch sensor status for all doors on a lock board.
+     * Uses fast single-packet IsBoxsOpen (0x07) for boards with <= 24 doors, and
+     * automatically falls back to per-door IsBoxOpen (0x06) if needed.
+     */
+    @ReactMethod
+    public void getAllDoorsStatus(int boardId, int totalDoorsHint, Promise promise) {
+        if (boardId < 1 || boardId > SerialControl.MAX_BOX_NUM) {
+            promise.reject("INVALID_BOARD_ID", "Invalid boardId " + boardId);
+            return;
+        }
+
+        int doorCount = getConfiguredTotalDoors();
+        if (totalDoorsHint >= 1 && totalDoorsHint <= SerialControl.MAX_DOOR_NUM) {
+            doorCount = totalDoorsHint;
+        }
+
+        try {
+            ensureInitialized();
+            if (!isInitialized) {
+                promise.reject("HARDWARE_NOT_CONNECTED", "RS485 lock controller is not connected.");
+                return;
+            }
+
+            // Fast path: 1 RS485 packet (0x07) covers doors 1..24 on ATAT boards
+            if (doorCount <= 24) {
+                SerialControl.ResultMsg batchResult = SerialServer.getInstance().IsBoxsOpen(boardId, 300);
+                if (batchResult != null
+                        && batchResult.getErrType() == SerialControl.ErrorType.No_Error
+                        && batchResult.getValue() instanceof SerialControl.LockStatus[]) {
+                    SerialControl.LockStatus[] statuses = (SerialControl.LockStatus[]) batchResult.getValue();
+                    WritableMap doorsMap = Arguments.createMap();
+                    int limit = Math.min(doorCount, statuses.length);
+                    for (int i = 0; i < limit; i++) {
+                        int doorNum = i + 1;
+                        String key = doorNum < 10 ? ("0" + doorNum) : String.valueOf(doorNum);
+                        boolean isOpen = statuses[i] == SerialControl.LockStatus.Open;
+                        doorsMap.putBoolean(key, isOpen);
+                    }
+
+                    WritableMap response = Arguments.createMap();
+                    response.putMap("doors", doorsMap);
+                    response.putString("mode", "batch_0x07");
+                    promise.resolve(response);
+                    return;
+                }
+            }
+
+            // Fallback path: query doors individually via IsBoxOpen (0x06)
+            WritableMap doorsMap = Arguments.createMap();
+            int readCount = 0;
+            String lastErrName = "NO_RESPONSE";
+
+            for (int doorNum = 1; doorNum <= doorCount; doorNum++) {
+                SerialControl.ResultMsg singleRes = SerialServer.getInstance().IsBoxOpen(boardId, doorNum, 150);
+                if (singleRes != null && singleRes.getErrType() == SerialControl.ErrorType.No_Error) {
+                    String key = doorNum < 10 ? ("0" + doorNum) : String.valueOf(doorNum);
+                    boolean isOpen = singleRes.getValue() == SerialControl.LockStatus.Open;
+                    doorsMap.putBoolean(key, isOpen);
+                    readCount++;
+                } else {
+                    lastErrName = (singleRes != null && singleRes.getErrType() != null)
+                            ? singleRes.getErrType().name()
+                            : "NO_RESPONSE";
+                    // Fail fast if Door #1 cannot communicate with the board at all
+                    if (doorNum == 1 && (singleRes == null
+                            || singleRes.getErrType() == SerialControl.ErrorType.No_Init
+                            || singleRes.getErrType() == SerialControl.ErrorType.Communication_Timeout
+                            || singleRes.getErrType() == SerialControl.ErrorType.Invalid_Lock_Board_Type)) {
+                        promise.reject("DOOR_STATUS_READ_FAILED", "RS485 sensor read failed: " + lastErrName);
+                        return;
+                    }
+                }
+            }
+
+            if (readCount == 0) {
+                promise.reject("DOOR_STATUS_READ_FAILED", "RS485 sensor read failed: " + lastErrName);
+                return;
+            }
+
+            WritableMap response = Arguments.createMap();
+            response.putMap("doors", doorsMap);
+            response.putString("mode", "single_0x06");
+            promise.resolve(response);
+        } catch (Throwable e) {
+            String errMsg = e.getMessage() != null ? e.getMessage() : "Door status sensor read error.";
+            promise.reject("DOOR_STATUS_READ_FAILED", errMsg);
+        }
+    }
+
+    /**
      * Persists the full station JSON config (stationId, hardwareId, stationName, totalDoors,
      * locationTag, doorSizes, bindingStatus, operatorName, deviceToken) into Android SharedPreferences
      * so machine identity, binding status, and deviceToken survive tablet reboots.

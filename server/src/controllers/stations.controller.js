@@ -497,6 +497,36 @@ export async function handlePollRemoteCommands(req, res, next) {
   }
 }
 
+// POST /api/stations/:stationId/door-sensors (Kiosk reports live RS485 door open/closed states)
+export async function handleReportDoorSensors(req, res, next) {
+  try {
+    const { stationId } = req.params;
+    if (!stationId || !isValidMachineId(stationId)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Valid stationId is required.',
+      });
+    }
+
+    await assertCanAccessStation(req, stationId);
+
+    const body = req.body || {};
+    const doors = body.doors;
+    const updatedRows = await lockerService.updateStationDoorSensors(stationId, doors);
+
+    return res.status(200).json({
+      success: true,
+      updatedCount: updatedRows.length,
+      doors: updatedRows,
+    });
+  } catch (err) {
+    if (err.statusCode) {
+      return res.status(err.statusCode).json({ success: false, message: err.message });
+    }
+    next(err);
+  }
+}
+
 // POST /api/stations/verify-master-pin (Kiosk technician unlocks Admin Setup Panel)
 export async function handleVerifyMasterPin(req, res, next) {
   try {

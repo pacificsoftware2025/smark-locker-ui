@@ -17,6 +17,8 @@ import {
 import { COLORS } from '../theme/colors';
 import {
   openLockerDoor,
+  hasNativeDoorSensors,
+  getAllLockerDoorsStatus,
   getSimulatedFaultDoor,
   setSimulatedFaultDoor,
   getSystemControlStatus,
@@ -148,7 +150,11 @@ export function AdminSetupModal(props) {
   const [testingDoor, setTestingDoor] = useState(null);
   const [testStatusMessage, setTestStatusMessage] = useState('');
   const [isCycleTesting, setIsCycleTesting] = useState(false);
+  const [doorSensorMap, setDoorSensorMap] = useState({});
+  const [isCheckingSensors, setIsCheckingSensors] = useState(false);
+  const [sensorReadError, setSensorReadError] = useState('');
   const cycleTestingRef = useRef(false);
+  const sensorCheckInFlightRef = useRef(false);
   const adminIdleTimerRef = useRef(null);
   // Track action timeouts in refs (like clearTimeout(timerId) in Vanilla JS) so closing
   // or unmounting the modal immediately cancels any pending auto-close or door-reset timer.
@@ -796,6 +802,90 @@ export function AdminSetupModal(props) {
     setTestingDoor(null);
     setTestStatusMessage('Sequential test stopped.');
   }
+
+  // Reads live RS485 door latch sensors (OPEN vs CLOSED) across all connected doors.
+  // Think of this like calling GET /api/hardware/sensors against our Android Java bridge.
+  async function handleReadDoorSensors(isManualTrigger) {
+    if (sensorCheckInFlightRef.current || cycleTestingRef.current) {
+      return;
+    }
+
+    if (!hasNativeDoorSensors()) {
+      setSensorReadError('Live door sensors are only available on the Android kiosk tablet.');
+      if (isManualTrigger) {
+        setTestStatusMessage('Door sensor check requires the Android kiosk tablet with RS485 lock board.');
+      }
+      return;
+    }
+
+    sensorCheckInFlightRef.current = true;
+    if (isManualTrigger) {
+      setIsCheckingSensors(true);
+    }
+
+    try {
+      const result = await getAllLockerDoorsStatus(1, totalDoors);
+      if (result && result.doors) {
+        setDoorSensorMap(result.doors);
+        setSensorReadError('');
+
+        if (isManualTrigger) {
+          let openCount = 0;
+          let closedCount = 0;
+          const keys = Object.keys(result.doors);
+          for (let i = 0; i < keys.length; i += 1) {
+            if (result.doors[keys[i]]) {
+              openCount += 1;
+            } else {
+              closedCount += 1;
+            }
+          }
+          setTestStatusMessage(
+            `Sensor Check (${result.mode || 'RS485'}): ${openCount} OPEN, ${closedCount} CLOSED across ${keys.length} doors.`
+          );
+          LoggerService.addLog(
+            'HARDWARE',
+            'DOOR_SENSOR',
+            `Technician sensor check (${result.mode || 'RS485'}): ${openCount} open, ${closedCount} closed.`
+          );
+        }
+      }
+    } catch (err) {
+      const msg = (err && err.message) ? err.message : 'Unable to read RS485 door sensors.';
+      setSensorReadError(msg);
+      if (isManualTrigger) {
+        setTestStatusMessage(`Sensor Error: ${msg}`);
+      }
+    } finally {
+      sensorCheckInFlightRef.current = false;
+      if (isManualTrigger) {
+        setIsCheckingSensors(false);
+      }
+    }
+  }
+
+  // Auto-poll live door sensors every 2 seconds while the technician is viewing Tab 3 (Relay Diagnostics)
+  // so popping a door and pushing it shut visibly updates OPEN -> CLOSED in real time.
+  useEffect(function () {
+    if (!visible || viewState !== 'SETUP' || activeTab !== 'relays') {
+      return undefined;
+    }
+    if (!hasNativeDoorSensors()) {
+      return undefined;
+    }
+
+    handleReadDoorSensors(false);
+    const sensorInterval = setInterval(function () {
+      if (!cycleTestingRef.current) {
+        handleReadDoorSensors(false);
+      }
+    }, 2000);
+
+    return function () {
+      clearInterval(sensorInterval);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [visible, viewState, activeTab, totalDoors]);
 
   // Refresh live Android system status whenever the technician opens the System Controls tab
   // OR returns to the app from Android Wi-Fi / Flight Mode / Display Settings (via AppState).
@@ -1650,6 +1740,17 @@ export function AdminSetupModal(props) {
                       </View>
 
                       <View style={styles.relayUtilityRight}>
+                        <TouchableOpacity
+                          style={styles.sensorCheckBtn}
+                          onPress={function () { handleReadDoorSensors(true); }}
+                          disabled={isCheckingSensors || isCycleTesting}
+                          activeOpacity={0.8}
+                        >
+                          <Text style={styles.sensorCheckBtnText}>
+                            {isCheckingSensors ? 'Reading...' : 'Check Sensors'}
+                          </Text>
+                        </TouchableOpacity>
+
                         {isCycleTesting ? (
                           <TouchableOpacity
                             style={styles.cycleStopBtn}
@@ -1671,6 +1772,12 @@ export function AdminSetupModal(props) {
                       </View>
                     </View>
 
+                    {Boolean(sensorReadError) && (
+                      <View style={styles.sensorErrBanner}>
+                        <Text style={styles.sensorErrText}>{sensorReadError}</Text>
+                      </View>
+                    )}
+
                     {/* Live Actuation Feedback Banner */}
                     {Boolean(testStatusMessage) && (
                       <View style={styles.statusBanner}>
@@ -1683,14 +1790,23 @@ export function AdminSetupModal(props) {
                     <View style={styles.relayMatrixGrid}>
                       {Array.from({ length: totalDoors }, (_, i) => i + 1).map((doorNum) => {
                         const isThisTesting = testingDoor === doorNum;
+                        const doorKey = doorNum < 10 ? `0${doorNum}` : String(doorNum);
+                        const hasSensorReading = Object.prototype.hasOwnProperty.call(doorSensorMap, doorKey);
+                        const isDoorOpen = hasSensorReading ? Boolean(doorSensorMap[doorKey]) : false;
                         const doorSize = doorSizes[doorNum] || 'medium';
-                        const sizeTag = doorSize === 'small' ? 'S' : doorSize === 'large' ? 'L' : 'M';
+                        let sizeTag = 'M';
+                        if (doorSize === 'small') {
+                          sizeTag = 'S';
+                        } else if (doorSize === 'large') {
+                          sizeTag = 'L';
+                        }
 
                         return (
                           <TouchableOpacity
                             key={doorNum}
                             style={[
                               styles.relayCell,
+                              hasSensorReading && isDoorOpen && !isThisTesting && styles.relayCellOpen,
                               isThisTesting && styles.relayCellActive,
                             ]}
                             onPress={() => handleTestDoor(doorNum)}
@@ -1699,12 +1815,32 @@ export function AdminSetupModal(props) {
                           >
                             <View style={styles.relayCellTop}>
                               <Text style={[styles.relayCellNum, isThisTesting && styles.relayCellNumActive]}>
-                                {doorNum < 10 ? `0${doorNum}` : doorNum}
+                                {doorKey}
                               </Text>
                               <Text style={[styles.relayCellSize, isThisTesting && styles.relayCellSizeActive]}>
                                 {sizeTag}
                               </Text>
                             </View>
+
+                            {hasSensorReading && (
+                              <View
+                                style={[
+                                  styles.sensorPill,
+                                  isDoorOpen ? styles.sensorPillOpen : styles.sensorPillClosed,
+                                  isThisTesting && styles.sensorPillTesting,
+                                ]}
+                              >
+                                <Text
+                                  style={[
+                                    styles.sensorPillText,
+                                    isDoorOpen ? styles.sensorPillTextOpen : styles.sensorPillTextClosed,
+                                    isThisTesting && styles.sensorPillTextTesting,
+                                  ]}
+                                >
+                                  {isDoorOpen ? 'OPEN' : 'CLOSED'}
+                                </Text>
+                              </View>
+                            )}
 
                             {isThisTesting ? (
                               <View style={styles.actuatingRow}>
@@ -3196,6 +3332,74 @@ const styles = StyleSheet.create({
   relayCellActive: {
     backgroundColor: COLORS.orange,
     borderColor: COLORS.orange,
+  },
+  relayCellOpen: {
+    borderColor: COLORS.orange,
+    backgroundColor: '#fff7ed',
+  },
+  sensorCheckBtn: {
+    minHeight: 50,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    borderRadius: 6,
+    borderWidth: 1.5,
+    borderColor: COLORS.slate300,
+    backgroundColor: COLORS.white,
+    justifyContent: 'center',
+  },
+  sensorCheckBtnText: {
+    fontFamily: FONT_FAMILY,
+    fontSize: 13,
+    fontWeight: '800',
+    color: COLORS.slate800,
+  },
+  sensorErrBanner: {
+    backgroundColor: '#fef3c7',
+    borderWidth: 1,
+    borderColor: '#fde68a',
+    borderRadius: 6,
+    paddingVertical: 8,
+    paddingHorizontal: 12,
+  },
+  sensorErrText: {
+    fontFamily: FONT_FAMILY,
+    fontSize: 13,
+    fontWeight: '700',
+    color: '#92400e',
+  },
+  sensorPill: {
+    alignSelf: 'flex-start',
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 4,
+    borderWidth: 1,
+  },
+  sensorPillOpen: {
+    backgroundColor: '#ffedd5',
+    borderColor: '#fdba74',
+  },
+  sensorPillClosed: {
+    backgroundColor: '#ecfdf5',
+    borderColor: '#a7f3d0',
+  },
+  sensorPillTesting: {
+    backgroundColor: 'rgba(255,255,255,0.2)',
+    borderColor: 'rgba(255,255,255,0.45)',
+  },
+  sensorPillText: {
+    fontFamily: FONT_FAMILY,
+    fontSize: 11,
+    fontWeight: '800',
+    letterSpacing: 0.4,
+  },
+  sensorPillTextOpen: {
+    color: '#c2410c',
+  },
+  sensorPillTextClosed: {
+    color: '#047857',
+  },
+  sensorPillTextTesting: {
+    color: COLORS.white,
   },
   relayCellTop: {
     flexDirection: 'row',

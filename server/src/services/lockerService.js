@@ -7,6 +7,21 @@ import { ensureAdminTables } from './adminAuthService.js';
 // SERVICE: Locker Compartment Operations
 // ==============================================================================
 
+let doorSensorColsEnsured = false;
+
+// Auto-migrates live hardware door sensor columns once per server boot so existing
+// databases receive is_door_open + door_sensor_updated_at without manual SQL steps.
+async function ensureDoorSensorColumns() {
+  if (doorSensorColsEnsured) {
+    return;
+  }
+  await query(`
+    ALTER TABLE locker_compartments ADD COLUMN IF NOT EXISTS is_door_open BOOLEAN NOT NULL DEFAULT FALSE;
+    ALTER TABLE locker_compartments ADD COLUMN IF NOT EXISTS door_sensor_updated_at TIMESTAMP WITH TIME ZONE;
+  `);
+  doorSensorColsEnsured = true;
+}
+
 // Maps customer load size selection to locker compartment sizes
 function mapSizeCategory(loadSize) {
   const normalized = (loadSize || '').toLowerCase();
@@ -143,6 +158,7 @@ export async function setCompartmentActiveStatus(stationId, boxNumber, isActive)
 
 // Fetches live full compartment status and active order details for Operator telemetry
 export async function getStationCompartments(stationId) {
+  await ensureDoorSensorColumns();
   const normStationId = String(stationId).trim().toUpperCase();
   const sql = `
     SELECT 
@@ -150,6 +166,8 @@ export async function getStationCompartments(stationId) {
       c.size,
       c.status,
       c.current_order_id,
+      COALESCE(c.is_door_open, FALSE) AS is_door_open,
+      c.door_sensor_updated_at,
       o.status AS order_status,
       o.is_paid AS order_is_paid,
       o.amount AS order_amount,
@@ -1041,5 +1059,59 @@ export async function consumePendingOpenDoors(stationId) {
      RETURNING id, station_id, box_number, order_id, created_at;`,
     [normStationId]
   );
+  return res.rows || [];
+}
+
+// Updates live physical door latch sensor readings (OPEN vs CLOSED) reported by the kiosk tablet.
+// Uses one batch UNNEST update so syncing all 10-50 doors only takes a single PostgreSQL round-trip.
+export async function updateStationDoorSensors(stationId, doorsMap) {
+  await ensureDoorSensorColumns();
+  const normStationId = String(stationId || '').trim().toUpperCase();
+  if (!normStationId) {
+    const err = new Error('stationId is required.');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  if (!doorsMap || typeof doorsMap !== 'object' || Array.isArray(doorsMap)) {
+    const err = new Error('doors object mapping boxNumber -> boolean is required.');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const boxNumbers = [];
+  const openFlags = [];
+  const keys = Object.keys(doorsMap);
+
+  for (let i = 0; i < keys.length; i += 1) {
+    const rawKey = keys[i];
+    const parsedNum = parseInt(String(rawKey).trim(), 10);
+    if (Number.isNaN(parsedNum) || parsedNum < 1 || parsedNum > 50) {
+      continue;
+    }
+    const normBox = String(parsedNum).padStart(2, '0');
+    const isOpen = Boolean(doorsMap[rawKey]);
+    boxNumbers.push(normBox);
+    openFlags.push(isOpen);
+  }
+
+  if (boxNumbers.length === 0) {
+    const err = new Error('No valid door sensor entries were provided.');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  await touchStationHeartbeat(normStationId);
+
+  const sql = `
+    UPDATE locker_compartments AS c
+    SET is_door_open = v.is_door_open,
+        door_sensor_updated_at = CURRENT_TIMESTAMP
+    FROM UNNEST($2::text[], $3::boolean[]) AS v(box_number, is_door_open)
+    WHERE UPPER(c.station_id) = $1
+      AND c.box_number = v.box_number
+    RETURNING c.box_number, c.is_door_open, c.door_sensor_updated_at;
+  `;
+  const res = await query(sql, [normStationId, boxNumbers, openFlags]);
   return res.rows || [];
 }

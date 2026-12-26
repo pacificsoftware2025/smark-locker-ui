@@ -89,9 +89,13 @@ CREATE TABLE IF NOT EXISTS locker_compartments (
   size VARCHAR(20) NOT NULL DEFAULT 'medium',     -- 'small', 'medium', 'large'
   status VARCHAR(20) NOT NULL DEFAULT 'available',-- 'available', 'occupied', 'maintenance'
   current_order_id VARCHAR(50),
+  is_door_open BOOLEAN NOT NULL DEFAULT FALSE,
+  door_sensor_updated_at TIMESTAMP WITH TIME ZONE,
   updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
   CONSTRAINT unique_station_box UNIQUE (station_id, box_number)
 );
+ALTER TABLE locker_compartments ADD COLUMN IF NOT EXISTS is_door_open BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE locker_compartments ADD COLUMN IF NOT EXISTS door_sensor_updated_at TIMESTAMP WITH TIME ZONE;
 
 -- 2B. Customers (Normalized Customer Directory)
 CREATE TABLE IF NOT EXISTS customers (

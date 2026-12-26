@@ -133,6 +133,39 @@ export async function isLockerBoxOpen(boardId, doorNumber) {
 }
 
 /**
+ * Returns true only when running inside the real Android kiosk APK with the native
+ * RS485 sensor bridge available (returns false in Vite web preview).
+ */
+export function hasNativeDoorSensors() {
+  return Boolean(
+    LockerModule &&
+      (typeof LockerModule.getAllDoorsStatus === 'function' ||
+        typeof LockerModule.isBoxOpen === 'function')
+  );
+}
+
+/**
+ * Reads physical open/closed latch sensor status for all doors on a lock board.
+ * Think of this like calling fetch('/api/hardware/doors') — it queries our Android
+ * Java bridge (IsBoxsOpen 0x07, with 0x06 fallback) and resolves a map like:
+ *   { doors: { '01': false, '02': true, ... }, mode: 'batch_0x07' }
+ * Returns null in web preview so browser tests never overwrite real kiosk sensor telemetry.
+ */
+export async function getAllLockerDoorsStatus(boardId = 1, totalDoorsHint = 0) {
+  if (LockerModule && typeof LockerModule.getAllDoorsStatus === 'function') {
+    const res = await LockerModule.getAllDoorsStatus(boardId, Number(totalDoorsHint) || 0);
+    if (res && res.doors && typeof res.doors === 'object') {
+      return {
+        doors: res.doors,
+        mode: res.mode || 'batch_0x07',
+      };
+    }
+    throw new Error('Invalid door sensor response from native bridge.');
+  }
+  return null;
+}
+
+/**
  * Saves full station JSON configuration to Android SharedPreferences.
  */
 export async function saveNativeMachineConfig(config) {

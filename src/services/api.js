@@ -996,3 +996,59 @@ export async function reportPickupHardwareFailed(orderId, boxNumber, reason) {
     };
   }
 }
+
+/**
+ * Sends live physical RS485 door latch sensor readings (OPEN vs CLOSED) from the kiosk
+ * tablet to the Express backend so Operation Dashboard -> Locker Monitoring stays live.
+ * Think of this like a regular fetch() POST request authenticated via x-station-token.
+ *
+ * @param {string} stationId  Bound station ID (e.g. 'SLL-6086886565')
+ * @param {Object} doorsMap   Map of boxNumber -> boolean, e.g. { '01': false, '02': true }
+ */
+export async function reportStationDoorSensors(stationId, doorsMap) {
+  if (!stationId || stationId === 'SETUP REQUIRED' || !doorsMap || typeof doorsMap !== 'object') {
+    return { success: false, message: 'Missing stationId or doors sensor map.' };
+  }
+
+  const url = `${ENV.apiBaseUrl}/stations/${encodeURIComponent(stationId)}/door-sensors`;
+
+  try {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(function () {
+      controller.abort();
+    }, 6000);
+
+    const response = await kioskFetch(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ doors: doorsMap }),
+      signal: controller.signal,
+    });
+
+    clearTimeout(timeoutId);
+
+    const json = await response.json().catch(function () {
+      return {};
+    });
+
+    if (response.ok && json.success) {
+      return {
+        success: true,
+        updatedCount: Number(json.updatedCount) || 0,
+      };
+    }
+
+    return {
+      success: false,
+      message: (json && json.message) || `Door sensor sync failed (HTTP ${response.status}).`,
+    };
+  } catch (err) {
+    return {
+      success: false,
+      isNetworkError: true,
+      message: err.message || 'Network error syncing door sensors.',
+    };
+  }
+}

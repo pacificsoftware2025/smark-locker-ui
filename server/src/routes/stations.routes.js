@@ -44,6 +44,9 @@ router.patch('/:stationId/payment', requireAuth('operator'), stationsController.
 router.post('/:stationId/remote-open', requireAuth('operator', 'rider'), stationsController.handleRemoteOpenDoor);
 router.get('/:stationId/remote-commands', requireKioskAuth, stationsController.handlePollRemoteCommands);
 
+// Live physical door latch sensor sync (Kiosk RS485 IsBoxsOpen/IsBoxOpen -> PostgreSQL)
+router.post('/:stationId/door-sensors', requireKioskAuth, stationsController.handleReportDoorSensors);
+
 // Kiosk technician Master Setup PIN verification
 router.post('/verify-master-pin', kioskVerifyRateLimiter, requireKioskPairingAuth, stationsController.handleVerifyMasterPin);
 
