@@ -1121,11 +1121,27 @@ export function KioskView() {
               </Text>
 
               <Text style={styles.errBody}>
-                {doorErrorModal && doorErrorModal.mode === 'dropoff'
-                  ? (doorErrorModal.rollbackOk === false
-                      ? `This locker door could not be opened and automatic order cancellation failed. Please note Order ID ${doorErrorModal.orderId || 'N/A'} and contact support at ${ENV.supportHotline}.`
-                      : 'This locker door could not be opened. No order was placed—please tap Try Again to continue with another available compartment.')
-                  : `This locker door could not be opened (Order ID: ${doorErrorModal && doorErrorModal.orderId ? doorErrorModal.orderId : 'N/A'}). Your payment remains recorded—please tap Retry Unlock or call support at ${ENV.supportHotline}.`}
+                {(function () {
+                  const liveHotline = String(operatorSupport.hotline || '').trim();
+                  const liveMobile = String(operatorSupport.mobile || '').trim();
+                  let supportContact = ENV.supportHotline;
+                  if (liveHotline && liveMobile) {
+                    supportContact = `${liveHotline} / ${liveMobile}`;
+                  } else if (liveHotline) {
+                    supportContact = liveHotline;
+                  } else if (liveMobile) {
+                    supportContact = liveMobile;
+                  }
+
+                  const failedOrderId = (doorErrorModal && doorErrorModal.orderId) || 'N/A';
+                  if (doorErrorModal && doorErrorModal.mode === 'dropoff') {
+                    if (doorErrorModal.rollbackOk === false) {
+                      return `This locker door could not be opened and automatic order cancellation failed. Please note Order ID ${failedOrderId} and contact support at ${supportContact}.`;
+                    }
+                    return 'This locker door could not be opened. No order was placed—please tap Try Again to continue with another available compartment.';
+                  }
+                  return `This locker door could not be opened (Order ID: ${failedOrderId}). Your payment remains recorded—please tap Retry Unlock or call support at ${supportContact}.`;
+                })()}
               </Text>
 
               <View style={styles.errActionsRow}>

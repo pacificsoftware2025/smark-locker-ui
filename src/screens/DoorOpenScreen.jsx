@@ -120,11 +120,11 @@ export function DoorOpenScreen(props) {
     }
   }, [secondsRemaining]);
 
-  // Poll hardware magnetic door sensor during drop-off (QR tracker screen).
+  // Poll hardware magnetic door sensor during both drop-off and pick-up.
   // Once the door has physically opened and is then pushed shut (!isOpen),
   // automatically close this screen back to Home.
   useEffect(function () {
-    if (flowType !== 'dropoff' || !orderId || !hasNativeDoorSensors()) {
+    if (!hasNativeDoorSensors()) {
       return undefined;
     }
 
