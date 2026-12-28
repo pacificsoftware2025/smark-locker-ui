@@ -615,6 +615,10 @@ export function AdminSetupModal(props) {
       doorSizes: normalizedDoorSizes,
       bindingStatus: isStationBound ? 'BOUND_ACTIVE' : 'UNBOUND',
       operatorName: boundOperatorName || '',
+      operatorHotline: isStationBound ? (currentConfig.operatorHotline || '') : '',
+      operatorPhone: isStationBound ? (currentConfig.operatorPhone || '') : '',
+      operatorSupportHours: isStationBound ? (currentConfig.operatorSupportHours || '') : '',
+      operatorBusinessAddress: isStationBound ? (currentConfig.operatorBusinessAddress || '') : '',
       deviceToken: currentConfig.deviceToken || '',
     };
 
@@ -2008,19 +2012,23 @@ export function AdminSetupModal(props) {
                       </ScrollView>
 
                       <View style={styles.logActionsRow}>
-                        <TouchableOpacity
-                          style={styles.logActionBtn}
-                          onPress={() => {
-                            LoggerService.addLog(
-                              'ERROR',
-                              'SERIAL_RS485',
-                              'Hardware exception: Solenoid Relay #04 feedback timeout on /dev/ttyS3 (Simulated Error for Technician Verification)'
-                            );
-                          }}
-                          activeOpacity={0.75}
-                        >
-                          <Text style={styles.logActionBtnText}>Simulate Test Error</Text>
-                        </TouchableOpacity>
+                        {/* Gate simulated error injection behind __DEV__ (same as Tab 3 Fault Simulation)
+                            so production technicians never write fake errors into system_logs. */}
+                        {isDevMode && (
+                          <TouchableOpacity
+                            style={styles.logActionBtn}
+                            onPress={() => {
+                              LoggerService.addLog(
+                                'ERROR',
+                                'SERIAL_RS485',
+                                'Hardware exception: Solenoid Relay #04 feedback timeout on /dev/ttyS3 (Simulated Error for Technician Verification)'
+                              );
+                            }}
+                            activeOpacity={0.75}
+                          >
+                            <Text style={styles.logActionBtnText}>Simulate Test Error</Text>
+                          </TouchableOpacity>
+                        )}
 
                         <TouchableOpacity
                           style={styles.logActionBtn}

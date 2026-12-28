@@ -643,54 +643,96 @@ public class SerialControl extends SerialHelper {
             return new ResultMsg(ErrorType.Communication_Timeout);
         }
 
-        if (lastRevMSG.length() <18)
+        // Snapshot volatile lastRevMSG once so incoming serial bytes cannot mutate mid-parse.
+        // Matches OpenBoxAT (0x04) frame validation: header 5A5A, XOR checksum, board ID, cmd 0x06.
+        String reply = lastRevMSG;
+        if (reply == null) {
+            reply = "";
+        }
+        reply = reply.trim().toUpperCase();
+
+        if (reply.length() < 18 || (reply.length() % 2) != 0)
         {
             return new ResultMsg(ErrorType.Communication_Error,"Communication protocol error");
+        }
+
+        if (!reply.startsWith("5A5A"))
+        {
+            return new ResultMsg(ErrorType.Communication_Error,"Communication protocol error");
+        }
+
+        int replyBoardId;
+        int replyCmd;
+        try {
+            int computedXor = 0;
+            for (int i = 4; i < reply.length() - 2; i += 2) {
+                computedXor ^= Integer.parseInt(reply.substring(i, i + 2), 16);
+            }
+            int packetXor = Integer.parseInt(reply.substring(reply.length() - 2), 16);
+            if (computedXor != packetXor) {
+                return new ResultMsg(ErrorType.Communication_Error, "Controller reply checksum mismatch");
+            }
+
+            replyBoardId = Integer.parseInt(reply.substring(4, 6), 16);
+            replyCmd = Integer.parseInt(reply.substring(10, 12), 16);
+        } catch (NumberFormatException hexErr) {
+            return new ResultMsg(ErrorType.Communication_Error, "Invalid hex payload in controller reply");
+        }
+
+        if (replyBoardId != box) {
+            return new ResultMsg(ErrorType.Communication_Error, "Reply board ID mismatch");
+        }
+        if (replyCmd != 0x06) {
+            return new ResultMsg(ErrorType.Communication_Error, "Reply command code mismatch");
         }
 
         // 00 开门 02 锁门 11 锁没接
+        //5A5A010000060002030006
         //5A5A010000060002020007
-        if (!lastRevMSG.substring(0, 2).equals("5A")
-                || !lastRevMSG.substring(2, 2+2).equals("5A")
-                || !lastRevMSG.substring(12, 12+2).equals("00")
-        )
+        //5A5A010000060002010105
+        String statusCode = reply.substring(12, 14);
+        if (statusCode.equals("00"))
+        {
+            if (reply.length() != 22 || !reply.substring(14, 16).equals("02"))
+            {
+                return new ResultMsg(ErrorType.Communication_Error,"Communication protocol error");
+            }
+            try {
+                int replyDoor = Integer.parseInt(reply.substring(16, 18), 16);
+                if (replyDoor != door) {
+                    return new ResultMsg(ErrorType.Communication_Error, "Reply door number mismatch");
+                }
+            } catch (NumberFormatException hexErr) {
+                return new ResultMsg(ErrorType.Communication_Error, "Invalid door number in controller reply");
+            }
+
+            // Preserve verified ATAT polarity: "00" -> LockStatus.Close (physically OPEN in LockerModule),
+            // non-"00" (e.g. "01"/"02") -> LockStatus.Open (physically CLOSED in LockerModule).
+            LockStatus result;
+            if (reply.substring(18, 20).equals("00"))
+            {
+                result = LockStatus.Close;
+            }
+            else
+            {
+                result = LockStatus.Open;
+            }
+
+            return new ResultMsg(ErrorType.No_Error,"",result);
+        }
+        else if (statusCode.equals("01"))
         {
             return new ResultMsg(ErrorType.Communication_Error,"Communication protocol error");
         }
-
-        //Invalid_Parameter
-        if (lastRevMSG.substring(0, 2).equals("5A")
-                && lastRevMSG.substring(2, 2+2).equals("5A")
-                && lastRevMSG.substring(12, 12+2).equals("00")
-        )
-        {
-
-        }
-        else    if (lastRevMSG.substring(0, 2).equals("5A")
-                && lastRevMSG.substring(2, 2+2).equals("5A")
-                && lastRevMSG.substring(12, 12+2).equals("01")
-        )
-        {
-            return new ResultMsg(ErrorType.Communication_Error,"Communication protocol error");
-        }
-        else    if (lastRevMSG.substring(0, 2).equals("5A")
-                && lastRevMSG.substring(2, 2+2).equals("5A")
-                && lastRevMSG.substring(12, 12+2).equals("02")
-        )
+        else if (statusCode.equals("02"))
         {
             return new ResultMsg(ErrorType.Communication_Error,"Communication data error");
         }
-        else    if (lastRevMSG.substring(0, 2).equals("5A")
-                && lastRevMSG.substring(2, 2+2).equals("5A")
-                && lastRevMSG.substring(12, 12+2).equals("03")
-        )
+        else if (statusCode.equals("03"))
         {
             return new ResultMsg(ErrorType.Communication_Error,"Lock Board firmware error");
         }
-        else    if (lastRevMSG.substring(0, 2).equals("5A")
-                && lastRevMSG.substring(2, 2+2).equals("5A")
-                && lastRevMSG.substring(12, 12+2).equals("04")
-        )
+        else if (statusCode.equals("04"))
         {
             return new ResultMsg(ErrorType.Communication_Error,"Opening another lock");
         }
@@ -698,28 +740,6 @@ public class SerialControl extends SerialHelper {
         {
             return new ResultMsg(ErrorType.Unknown_Error);
         }
-
-
-        //5A5A010000060002030006
-        //5A5A010000060002020007
-        //5A5A010000060002010105
-        if (lastRevMSG.length() != 22)
-        {
-            return new ResultMsg(ErrorType.Communication_Error,"Communication protocol error");
-        }
-
-        LockStatus result;
-
-        if (lastRevMSG.substring(18, 18+2).equals("00"))
-        {
-            result = LockStatus.Close;
-        }
-        else
-        {
-            result = LockStatus.Open;
-        }
-
-        return new ResultMsg(ErrorType.No_Error,"",result);
     }
 
     /**
@@ -809,45 +829,67 @@ public class SerialControl extends SerialHelper {
             return new ResultMsg(ErrorType.Communication_Timeout);
         }
 
+        // Snapshot volatile lastRevMSG once and validate header 5A5A, XOR checksum,
+        // board ID, and command code 0x07 (matching OpenBoxAT 0x04 hardening).
+        String reply = lastRevMSG;
+        if (reply == null) {
+            reply = "";
+        }
+        reply = reply.trim().toUpperCase();
 
-        if (lastRevMSG.length() <18)
+        if (reply.length() < 18 || (reply.length() % 2) != 0)
         {
             return new ResultMsg(ErrorType.Communication_Error,"Communication protocol error");
         }
 
-        //Invalid_Parameter
-        if (lastRevMSG.substring(0, 2).equals("5A")
-                && lastRevMSG.substring(2, 2+2).equals("5A")
-                && lastRevMSG.substring(12, 12+2).equals("00")
-        )
-        {
-
-        }
-        else    if (lastRevMSG.substring(0, 2).equals("5A")
-                && lastRevMSG.substring(2, 2+2).equals("5A")
-                && lastRevMSG.substring(12, 12+2).equals("01")
-        )
+        if (!reply.startsWith("5A5A"))
         {
             return new ResultMsg(ErrorType.Communication_Error,"Communication protocol error");
         }
-        else    if (lastRevMSG.substring(0, 2).equals("5A")
-                && lastRevMSG.substring(2, 2+2).equals("5A")
-                && lastRevMSG.substring(12, 12+2).equals("02")
-        )
+
+        int replyBoardId;
+        int replyCmd;
+        try {
+            int computedXor = 0;
+            for (int i = 4; i < reply.length() - 2; i += 2) {
+                computedXor ^= Integer.parseInt(reply.substring(i, i + 2), 16);
+            }
+            int packetXor = Integer.parseInt(reply.substring(reply.length() - 2), 16);
+            if (computedXor != packetXor) {
+                return new ResultMsg(ErrorType.Communication_Error, "Controller reply checksum mismatch");
+            }
+
+            replyBoardId = Integer.parseInt(reply.substring(4, 6), 16);
+            replyCmd = Integer.parseInt(reply.substring(10, 12), 16);
+        } catch (NumberFormatException hexErr) {
+            return new ResultMsg(ErrorType.Communication_Error, "Invalid hex payload in controller reply");
+        }
+
+        if (replyBoardId != box) {
+            return new ResultMsg(ErrorType.Communication_Error, "Reply board ID mismatch");
+        }
+        if (replyCmd != 0x07) {
+            return new ResultMsg(ErrorType.Communication_Error, "Reply command code mismatch");
+        }
+
+        String statusCode = reply.substring(12, 14);
+        if (statusCode.equals("00"))
+        {
+            // Valid reply status; parse door status bitmask below.
+        }
+        else if (statusCode.equals("01"))
+        {
+            return new ResultMsg(ErrorType.Communication_Error,"Communication protocol error");
+        }
+        else if (statusCode.equals("02"))
         {
             return new ResultMsg(ErrorType.Communication_Error,"Communication data error");
         }
-        else    if (lastRevMSG.substring(0, 2).equals("5A")
-                && lastRevMSG.substring(2, 2+2).equals("5A")
-                && lastRevMSG.substring(12, 12+2).equals("03")
-        )
+        else if (statusCode.equals("03"))
         {
             return new ResultMsg(ErrorType.Communication_Error,"Lock Board firmware error");
         }
-        else    if (lastRevMSG.substring(0, 2).equals("5A")
-                && lastRevMSG.substring(2, 2+2).equals("5A")
-                && lastRevMSG.substring(12, 12+2).equals("04")
-        )
+        else if (statusCode.equals("04"))
         {
             return new ResultMsg(ErrorType.Communication_Error,"Opening another lock");
         }
@@ -856,96 +898,90 @@ public class SerialControl extends SerialHelper {
             return new ResultMsg(ErrorType.Unknown_Error);
         }
 
-        //5A5A010000060002030006
-        //5A5A010000060002020007
-        //5A5A010000060002010105
-        if (lastRevMSG.length() != 22 && lastRevMSG.length() != 24 && lastRevMSG.length() != 32)
+        if (reply.length() != 22 && reply.length() != 24 && reply.length() != 32)
         {
             return new ResultMsg(ErrorType.Communication_Error,"Communication protocol error");
         }
 
-        if (lastRevMSG.substring(14, 14+2).equals("02") && lastRevMSG.length() == 22)
+        String dataLenHex = reply.substring(14, 16);
+
+        // Size each returned array strictly to the doors actually decoded from the board frame
+        // (16 for "02", 24 for "03", and 24 for the 3 lock-status bytes of "07") instead of
+        // pre-filling 50 slots with LockStatus.Close — otherwise any door count above the board's
+        // actual frame size would falsely report DOOR OPEN on our ATAT hardware polarity.
+        if (dataLenHex.equals("02") && reply.length() == 22)
         {
-            LockStatus result[] = new LockStatus[MAX_DOOR_NUM];
-            for(int i = 0 ; i < MAX_DOOR_NUM; i++)
-            {
-                result[i] = LockStatus.Close;
-            }
+            LockStatus[] result = new LockStatus[16];
             for (int i = 0; i < 2; i++)
             {
-                String sResult = Public.HextoBinary(lastRevMSG.substring(16 + i * 2, 16 + i * 2+2));
+                String sResult = Public.HextoBinary(reply.substring(16 + i * 2, 16 + i * 2 + 2));
+                if (sResult == null || sResult.length() != 8) {
+                    return new ResultMsg(ErrorType.Communication_Error, "Invalid binary door status payload");
+                }
+                // Preserve verified ATAT bit polarity: bit "0" -> LockStatus.Close (physically OPEN),
+                // bit "1" -> LockStatus.Open (physically CLOSED).
+                for (int j = 0; j < 8; j++)
                 {
-                    //0 锁住 0 默认锁住 1 打开
-                    for (int j = 0; j < 8; j++)
+                    if (sResult.substring(8 - j - 1, 8 - j).equals("0"))
                     {
-                        if (sResult.substring(8 - j - 1, 8 - j - 1+1).equals("0"))
-                        {
-                            result[i * 8 + j] = LockStatus.Close;
-                        }
-                        else
-                        {
-                            result[i * 8 + j] = LockStatus.Open;
-                        }
+                        result[i * 8 + j] = LockStatus.Close;
+                    }
+                    else
+                    {
+                        result[i * 8 + j] = LockStatus.Open;
                     }
                 }
             }
-            return new ResultMsg(ErrorType.No_Error, "",result);
+            return new ResultMsg(ErrorType.No_Error, "", result);
         }
-        else if (lastRevMSG.substring(14, 14+2).equals("03") && lastRevMSG.length() == 24)
+        else if (dataLenHex.equals("03") && reply.length() == 24)
         {
-            LockStatus result[] = new LockStatus[MAX_DOOR_NUM];
-            for(int i = 0 ; i < MAX_DOOR_NUM; i++)
-            {
-                result[i] = LockStatus.Close;
-            }
-
+            LockStatus[] result = new LockStatus[24];
             for (int i = 0; i < 3; i++)
             {
-                String sResult = Public.HextoBinary(lastRevMSG.substring(16 + i * 2, 16 + i * 2+2));
+                String sResult = Public.HextoBinary(reply.substring(16 + i * 2, 16 + i * 2 + 2));
+                if (sResult == null || sResult.length() != 8) {
+                    return new ResultMsg(ErrorType.Communication_Error, "Invalid binary door status payload");
+                }
+                for (int j = 0; j < 8; j++)
                 {
-                    //0 锁住 0 默认锁住 1 打开
-                    for (int j = 0; j < 8; j++)
+                    if (sResult.substring(8 - j - 1, 8 - j).equals("0"))
                     {
-                        if (sResult.substring(8 - j - 1, 8 - j - 1+1).equals("0"))
-                        {
-                            result[i * 8 + j] = LockStatus.Close;
-                        }
-                        else
-                        {
-                            result[i * 8 + j] = LockStatus.Open;
-                        }
+                        result[i * 8 + j] = LockStatus.Close;
+                    }
+                    else
+                    {
+                        result[i * 8 + j] = LockStatus.Open;
                     }
                 }
             }
-            return new ResultMsg(ErrorType.No_Error,"", result);
-
+            return new ResultMsg(ErrorType.No_Error, "", result);
         }
-        else if (lastRevMSG.substring(14, 16).equals("07") && lastRevMSG.length() == 32)
+        else if (dataLenHex.equals("07") && reply.length() == 32)
         {
-            LockStatus result[] = new LockStatus[MAX_DOOR_NUM];
-            for(int i = 0 ; i < MAX_DOOR_NUM; i++)
-            {
-                result[i] = LockStatus.Close;
-            }
+            // Supplier SDK parses the first 3 lock-status bytes (24 doors) from the 7-byte frame;
+            // keep array sized strictly to those 24 decoded doors so unbacked slots above 24
+            // are never pre-filled with LockStatus.Close (false DOOR OPEN).
+            LockStatus[] result = new LockStatus[24];
             for (int i = 0; i < 3; i++)
             {
-                String sResult = Public.HextoBinary(lastRevMSG.substring(16 + i * 2, 16 + i * 2+2));
+                String sResult = Public.HextoBinary(reply.substring(16 + i * 2, 16 + i * 2 + 2));
+                if (sResult == null || sResult.length() != 8) {
+                    return new ResultMsg(ErrorType.Communication_Error, "Invalid binary door status payload");
+                }
+                for (int j = 0; j < 8; j++)
                 {
-                    //0 锁住 0 默认锁住 1 打开
-                    for (int j = 0; j < 8; j++)
+                    if (sResult.substring(8 - j - 1, 8 - j).equals("0"))
                     {
-                        if (sResult.substring(8 - j - 1, 8 - j - 1+1).equals("0"))
-                        {
-                            result[i * 8 + j] = LockStatus.Close;
-                        }
-                        else
-                        {
-                            result[i * 8 + j] = LockStatus.Open;
-                        }
+                        result[i * 8 + j] = LockStatus.Close;
+                    }
+                    else
+                    {
+                        result[i * 8 + j] = LockStatus.Open;
                     }
                 }
             }
-            return new ResultMsg(ErrorType.No_Error,"", result);
+            return new ResultMsg(ErrorType.No_Error, "", result);
         }
         else
         {

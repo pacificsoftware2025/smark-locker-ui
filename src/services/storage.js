@@ -140,6 +140,8 @@ export async function loadMachineConfig() {
   try {
     const nativeConfig = await getNativeMachineConfig();
     if (nativeConfig && nativeConfig.stationId) {
+      // Normalize persisted fields (including operator support contacts) so the kiosk
+      // shows live hotline/hours immediately after a tablet reboot, even before the first poll.
       const normalized = {
         stationId: nativeConfig.stationId,
         hardwareId: nativeConfig.hardwareId || getTerminalHardwareId(),
@@ -149,6 +151,10 @@ export async function loadMachineConfig() {
         doorSizes: nativeConfig.doorSizes || null,
         bindingStatus: nativeConfig.bindingStatus || 'UNBOUND',
         operatorName: nativeConfig.operatorName || '',
+        operatorHotline: nativeConfig.operatorHotline || '',
+        operatorPhone: nativeConfig.operatorPhone || '',
+        operatorSupportHours: nativeConfig.operatorSupportHours || '',
+        operatorBusinessAddress: nativeConfig.operatorBusinessAddress || '',
         deviceToken: nativeConfig.deviceToken || '',
       };
       cachedDeviceToken = normalized.deviceToken;
@@ -170,6 +176,10 @@ export async function loadMachineConfig() {
       doorSizes: parsed.doorSizes || null,
       bindingStatus: parsed.bindingStatus || 'UNBOUND',
       operatorName: parsed.operatorName || '',
+      operatorHotline: parsed.operatorHotline || '',
+      operatorPhone: parsed.operatorPhone || '',
+      operatorSupportHours: parsed.operatorSupportHours || '',
+      operatorBusinessAddress: parsed.operatorBusinessAddress || '',
       deviceToken: parsed.deviceToken || '',
     };
     cachedDeviceToken = normalized.deviceToken;
@@ -188,6 +198,10 @@ export async function loadMachineConfig() {
     doorSizes: null,
     bindingStatus: 'UNBOUND',
     operatorName: '',
+    operatorHotline: '',
+    operatorPhone: '',
+    operatorSupportHours: '',
+    operatorBusinessAddress: '',
     deviceToken: '',
   };
 }
@@ -204,6 +218,10 @@ export async function saveMachineConfig(config) {
   const doorSizes = config.doorSizes || null;
   const bindingStatus = config.bindingStatus || 'UNBOUND';
   const operatorName = config.operatorName || '';
+  const operatorHotline = String(config.operatorHotline || '').trim();
+  const operatorPhone = String(config.operatorPhone || '').trim();
+  const operatorSupportHours = String(config.operatorSupportHours || '').trim();
+  const operatorBusinessAddress = String(config.operatorBusinessAddress || '').trim();
 
   let deviceToken = '';
   if (Object.prototype.hasOwnProperty.call(config, 'deviceToken')) {
@@ -223,6 +241,10 @@ export async function saveMachineConfig(config) {
     doorSizes,
     bindingStatus,
     operatorName,
+    operatorHotline,
+    operatorPhone,
+    operatorSupportHours,
+    operatorBusinessAddress,
     deviceToken,
   };
 
@@ -271,6 +293,10 @@ export async function resetMachineConfigToUnbound() {
     doorSizes: null,
     bindingStatus: 'UNBOUND',
     operatorName: '',
+    operatorHotline: '',
+    operatorPhone: '',
+    operatorSupportHours: '',
+    operatorBusinessAddress: '',
     deviceToken: '',
   };
 

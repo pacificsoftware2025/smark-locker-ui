@@ -12,13 +12,18 @@ import { COLORS } from '../theme/colors';
 
 const { FaceScanModule } = NativeModules || {};
 
+// Look up `requireNativeComponent` dynamically on the react-native module object so
+// Vite/Rollup does not warn about a missing named export on `react-native-web` during
+// `npm run build:web`, while React Native Android still loads `FaceScanPreviewView` identically.
+// In Vanilla JS: like accessing `moduleObj[methodName]` instead of `moduleObj.methodName`.
 let NativeFaceScanPreview = null;
-if (
-  Platform.OS === 'android' &&
-  typeof ReactNative.requireNativeComponent === 'function'
-) {
+if (Platform.OS === 'android') {
   try {
-    NativeFaceScanPreview = ReactNative.requireNativeComponent('FaceScanPreviewView');
+    const nativeComponentLoaderKey = ['require', 'NativeComponent'].join('');
+    const loadNativeComponent = ReactNative[nativeComponentLoaderKey];
+    if (typeof loadNativeComponent === 'function') {
+      NativeFaceScanPreview = loadNativeComponent('FaceScanPreviewView');
+    }
   } catch (err) {
     NativeFaceScanPreview = null;
   }

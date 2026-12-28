@@ -36,6 +36,20 @@ export function ContactDetailsScreen(props) {
   const onNext = props.onNext;
   const onUserInteraction = props.onUserInteraction;
   const initialData = props.initialData || {};
+  const operatorSupport = props.operatorSupport || {};
+
+  // Resolve the operator's live support hotline (passed down as props from KioskView,
+  // like function arguments in Vanilla JS), falling back to ENV.supportHotline if unset.
+  const liveHotline = String(operatorSupport.hotline || '').trim();
+  const liveMobile = String(operatorSupport.mobile || '').trim();
+  let activeSupportHotline = ENV.supportHotline;
+  if (liveHotline && liveMobile && liveHotline !== liveMobile) {
+    activeSupportHotline = liveHotline + ' / ' + liveMobile;
+  } else if (liveHotline) {
+    activeSupportHotline = liveHotline;
+  } else if (liveMobile) {
+    activeSupportHotline = liveMobile;
+  }
 
   // Detect tall portrait kiosk tablets so form inputs and typography fill the screen cleanly
   const { width: screenWidth, height: screenHeight } = useWindowDimensions();
@@ -498,7 +512,7 @@ export function ContactDetailsScreen(props) {
                 3. Security & Non-Sharing: Personal contact details are encrypted in transit and never sold or shared with third-party advertisers. Order tracking QR pages withhold phone numbers and email addresses from unauthenticated views.
               </Text>
               <Text style={[styles.modalBodyText, isKioskPortrait && styles.modalBodyTextKiosk]}>
-                4. Customer Rights & Inquiries: Under the Philippine Data Privacy Act of 2012 (RA 10173), you may request access, correction, or deletion of your customer record after completing pickup by contacting support at {ENV.supportHotline}.
+                4. Customer Rights & Inquiries: Under the Philippine Data Privacy Act of 2012 (RA 10173), you may request access, correction, or deletion of your customer record after completing pickup by contacting support at {activeSupportHotline}.
               </Text>
             </ScrollView>
 

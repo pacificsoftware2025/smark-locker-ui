@@ -231,7 +231,9 @@ public class LockerModule extends ReactContextBaseJavaModule {
             }
 
             SerialControl.ResultMsg result = SerialServer.getInstance().IsBoxOpen(boardId, doorNumber, 200);
-            if (result != null && result.getErrType() == SerialControl.ErrorType.No_Error) {
+            if (result != null
+                    && result.getErrType() == SerialControl.ErrorType.No_Error
+                    && result.getValue() instanceof SerialControl.LockStatus) {
                 boolean isOpen = isHardwareDoorOpen(result.getValue());
                 promise.resolve(isOpen);
             } else {
@@ -277,20 +279,36 @@ public class LockerModule extends ReactContextBaseJavaModule {
                         && batchResult.getErrType() == SerialControl.ErrorType.No_Error
                         && batchResult.getValue() instanceof SerialControl.LockStatus[]) {
                     SerialControl.LockStatus[] statuses = (SerialControl.LockStatus[]) batchResult.getValue();
+                    if (doorCount > statuses.length) {
+                        Log.w(
+                            TAG,
+                            "Configured totalDoors (" + doorCount + ") exceeds lock board 0x07 frame capacity ("
+                                + statuses.length + "); ignoring unbacked slots above Door #" + statuses.length
+                        );
+                    }
                     WritableMap doorsMap = Arguments.createMap();
                     int limit = Math.min(doorCount, statuses.length);
+                    int populatedCount = 0;
                     for (int i = 0; i < limit; i++) {
+                        // Guard against any unpopulated/null slots so misconfigured door counts
+                        // above the board's actual frame size never falsely report DOOR OPEN.
+                        if (statuses[i] == null) {
+                            continue;
+                        }
                         int doorNum = i + 1;
                         String key = doorNum < 10 ? ("0" + doorNum) : String.valueOf(doorNum);
                         boolean isOpen = isHardwareDoorOpen(statuses[i]);
                         doorsMap.putBoolean(key, isOpen);
+                        populatedCount++;
                     }
 
-                    WritableMap response = Arguments.createMap();
-                    response.putMap("doors", doorsMap);
-                    response.putString("mode", "batch_0x07");
-                    promise.resolve(response);
-                    return;
+                    if (populatedCount > 0) {
+                        WritableMap response = Arguments.createMap();
+                        response.putMap("doors", doorsMap);
+                        response.putString("mode", "batch_0x07");
+                        promise.resolve(response);
+                        return;
+                    }
                 }
             }
 
@@ -301,7 +319,9 @@ public class LockerModule extends ReactContextBaseJavaModule {
 
             for (int doorNum = 1; doorNum <= doorCount; doorNum++) {
                 SerialControl.ResultMsg singleRes = SerialServer.getInstance().IsBoxOpen(boardId, doorNum, 150);
-                if (singleRes != null && singleRes.getErrType() == SerialControl.ErrorType.No_Error) {
+                if (singleRes != null
+                        && singleRes.getErrType() == SerialControl.ErrorType.No_Error
+                        && singleRes.getValue() instanceof SerialControl.LockStatus) {
                     String key = doorNum < 10 ? ("0" + doorNum) : String.valueOf(doorNum);
                     boolean isOpen = isHardwareDoorOpen(singleRes.getValue());
                     doorsMap.putBoolean(key, isOpen);

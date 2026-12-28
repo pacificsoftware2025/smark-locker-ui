@@ -57,7 +57,20 @@ export function KioskView() {
     totalDoors: 16,
     hardwareId: getTerminalHardwareId(),
     bindingStatus: 'UNBOUND',
+    operatorHotline: '',
+    operatorPhone: '',
+    operatorSupportHours: '',
+    operatorBusinessAddress: '',
   });
+
+  // Keep a mutable ref pointing to the latest machineConfig (like a shared module-level
+  // variable in Express/Node.js) so our 3-second background setInterval poller always reads
+  // fresh technician edits (totalDoors, doorSizes, stationName, locationTag) instead of a
+  // stale closure snapshot from when the effect first started.
+  const machineConfigRef = useRef(machineConfig);
+  useEffect(function () {
+    machineConfigRef.current = machineConfig;
+  }, [machineConfig]);
 
   const stationId = machineConfig.stationId;
 
@@ -87,6 +100,19 @@ export function KioskView() {
     stationName: '',
   });
 
+  // Resolve the active customer-facing support number from live Operator Settings first,
+  // falling back to the static .env hotline only when the operator has not saved one yet.
+  const liveHotlineText = String(operatorSupport.hotline || '').trim();
+  const liveMobileText = String(operatorSupport.mobile || '').trim();
+  let activeSupportHotline = ENV.supportHotline;
+  if (liveHotlineText && liveMobileText && liveHotlineText !== liveMobileText) {
+    activeSupportHotline = `${liveHotlineText} / ${liveMobileText}`;
+  } else if (liveHotlineText) {
+    activeSupportHotline = liveHotlineText;
+  } else if (liveMobileText) {
+    activeSupportHotline = liveMobileText;
+  }
+
   // Drop-off Method Choice Modal state (Face Scan itself is now a full-page step: DROPOFF_FACE_SCAN)
   const [isDropoffMethodVisible, setIsDropoffMethodVisible] = useState(false);
 
@@ -97,6 +123,7 @@ export function KioskView() {
   useEffect(function () {
     loadMachineConfig().then(function (cfg) {
       if (cfg && cfg.stationId) {
+        machineConfigRef.current = cfg;
         setMachineConfig(cfg);
         const initialSupport = {
           operatorName: cfg.operatorName || '',
@@ -131,11 +158,29 @@ export function KioskView() {
       pairingPollInFlightRef.current = true;
       try {
         const res = await pollPairingStatus(activeTerminalId);
+        // Always read the latest machineConfig from the ref right after the async fetch
+        // so background sync NEVER overwrites technician edits made in AdminSetupModal.
+        const latestConfig = machineConfigRef.current;
+
         if (isMounted && res && res.success) {
           // 1. Only fully reset local config if the station row no longer exists in the database
           if (res.exists === false) {
             console.log('[KioskView] Station removed from database. Resetting kiosk to setup mode.');
             const resetConfig = await resetMachineConfigToUnbound();
+            if (!isMounted) {
+              return;
+            }
+            const emptySupport = {
+              operatorName: '',
+              hotline: '',
+              mobile: '',
+              supportHours: '',
+              businessAddress: '',
+              stationName: '',
+            };
+            lastSyncedSupportKeyRef.current = JSON.stringify(emptySupport);
+            setOperatorSupport(emptySupport);
+            machineConfigRef.current = resetConfig;
             setMachineConfig(resetConfig);
             setIncomingPairingRequest(null);
             setIsPaymentModalVisible(false);
@@ -152,33 +197,55 @@ export function KioskView() {
               mobile: res.operatorPhone || '',
               supportHours: res.operatorSupportHours || '',
               businessAddress: res.operatorBusinessAddress || '',
-              stationName: res.stationName || machineConfig.stationName || '',
+              stationName: res.stationName || latestConfig.stationName || '',
             };
             const nextSupportKey = JSON.stringify(nextSupport);
-            const bindingJustActivated = machineConfig.bindingStatus !== 'BOUND_ACTIVE';
+            const bindingJustActivated = latestConfig.bindingStatus !== 'BOUND_ACTIVE';
             const supportChanged = nextSupportKey !== lastSyncedSupportKeyRef.current;
 
             if (bindingJustActivated || supportChanged) {
               lastSyncedSupportKeyRef.current = nextSupportKey;
               setOperatorSupport(nextSupport);
-              const updated = {
-                ...machineConfig,
+              // Merge ONLY the server-owned binding & support fields onto latestConfig so
+              // technician-configured fields (totalDoors, doorSizes, stationName, locationTag)
+              // stay intact both on disk and in React state.
+              const supportPatch = {
                 bindingStatus: 'BOUND_ACTIVE',
                 operatorName: nextSupport.operatorName || 'Operator',
                 operatorHotline: nextSupport.hotline,
                 operatorPhone: nextSupport.mobile,
                 operatorSupportHours: nextSupport.supportHours,
                 operatorBusinessAddress: nextSupport.businessAddress,
-                deviceToken: machineConfig.deviceToken || '',
               };
-              await saveMachineConfig(updated);
-              setMachineConfig(updated);
+              const updatedForDisk = {
+                ...machineConfigRef.current,
+                ...supportPatch,
+                deviceToken: machineConfigRef.current.deviceToken || '',
+              };
+              await saveMachineConfig(updatedForDisk);
+              if (!isMounted) {
+                return;
+              }
+              // Functional updater guarantees React merges against the freshest state even if
+              // AdminSetupModal saved while saveMachineConfig() was awaiting disk I/O.
+              setMachineConfig(function (prev) {
+                const merged = {
+                  ...prev,
+                  ...supportPatch,
+                  deviceToken: prev.deviceToken || '',
+                };
+                machineConfigRef.current = merged;
+                return merged;
+              });
             }
           } else if (
             (res.bindingStatus === 'UNBOUND' || res.bindingStatus === 'UNREGISTERED') &&
-            machineConfig.bindingStatus === 'BOUND_ACTIVE'
+            latestConfig.bindingStatus === 'BOUND_ACTIVE'
           ) {
             await clearStoredDeviceToken();
+            if (!isMounted) {
+              return;
+            }
             const emptySupport = {
               operatorName: '',
               hotline: '',
@@ -189,8 +256,7 @@ export function KioskView() {
             };
             lastSyncedSupportKeyRef.current = JSON.stringify(emptySupport);
             setOperatorSupport(emptySupport);
-            const updated = {
-              ...machineConfig,
+            const unboundPatch = {
               bindingStatus: 'UNBOUND',
               operatorName: '',
               operatorHotline: '',
@@ -199,8 +265,22 @@ export function KioskView() {
               operatorBusinessAddress: '',
               deviceToken: '',
             };
-            await saveMachineConfig(updated);
-            setMachineConfig(updated);
+            const updatedForDisk = {
+              ...machineConfigRef.current,
+              ...unboundPatch,
+            };
+            await saveMachineConfig(updatedForDisk);
+            if (!isMounted) {
+              return;
+            }
+            setMachineConfig(function (prev) {
+              const merged = {
+                ...prev,
+                ...unboundPatch,
+              };
+              machineConfigRef.current = merged;
+              return merged;
+            });
             setIncomingPairingRequest(null);
             setPairingError('');
             setIsPaymentModalVisible(false);
@@ -212,7 +292,7 @@ export function KioskView() {
           const requestKey = res.pairingRequestedAt || `${activeTerminalId}:PENDING`;
           if (
             res.bindingStatus === 'PENDING_CONFIRMATION' &&
-            machineConfig.bindingStatus !== 'BOUND_ACTIVE' &&
+            machineConfigRef.current.bindingStatus !== 'BOUND_ACTIVE' &&
             requestKey !== declinedPairingRequestRef.current
           ) {
             setIncomingPairingRequest({
@@ -232,8 +312,9 @@ export function KioskView() {
         }
 
         // 3. Poll and execute remote door-open commands only once this station is BOUND_ACTIVE
-        if (machineConfig.bindingStatus === 'BOUND_ACTIVE') {
-          const maxDoors = Number(machineConfig.totalDoors) || 0;
+        const currentBoundConfig = machineConfigRef.current;
+        if (currentBoundConfig.bindingStatus === 'BOUND_ACTIVE') {
+          const maxDoors = Number(currentBoundConfig.totalDoors) || 0;
           const remoteCmds = await pollRemoteCommands(activeTerminalId);
           let openedAnyRemoteDoor = false;
           if (isMounted && Array.isArray(remoteCmds) && remoteCmds.length > 0) {
@@ -343,19 +424,25 @@ export function KioskView() {
         return;
       }
 
+      const latestBeforePair = machineConfigRef.current;
       const newConfig = {
         stationId: incomingPairingRequest.stationId,
-        hardwareId: machineConfig.hardwareId || incomingPairingRequest.stationId,
+        hardwareId: latestBeforePair.hardwareId || incomingPairingRequest.stationId,
         stationName: incomingPairingRequest.stationName,
         totalDoors: Number(incomingPairingRequest.totalDoors) || 4,
         locationTag: incomingPairingRequest.address,
-        doorSizes: machineConfig.doorSizes || null,
+        doorSizes: latestBeforePair.doorSizes || null,
         bindingStatus: 'BOUND_ACTIVE',
         operatorName: incomingPairingRequest.operatorName || 'Operator',
+        operatorHotline: '',
+        operatorPhone: '',
+        operatorSupportHours: '',
+        operatorBusinessAddress: '',
         deviceToken: res.deviceToken || '',
       };
 
       await saveMachineConfig(newConfig);
+      machineConfigRef.current = newConfig;
       setMachineConfig(newConfig);
       setIncomingPairingRequest(null);
       setPairingError('');
@@ -795,7 +882,7 @@ export function KioskView() {
       if (!assignedCompartment || Number.isNaN(boxNumber) || boxNumber < 1) {
         Alert.alert(
           'Assignment Error',
-          `Order ${apiResponse.orderId || ''} did not return a valid compartment number. Please contact support (${ENV.supportHotline}).`,
+          `Order ${apiResponse.orderId || ''} did not return a valid compartment number. Please contact support (${activeSupportHotline}).`,
           [{ text: 'OK', onPress: handleResetToHome }]
         );
         return;
@@ -987,6 +1074,7 @@ export function KioskView() {
           <FaceScanModal
             visible={true}
             stationId={stationId}
+            operatorSupport={operatorSupport}
             onComplete={handleFaceScanComplete}
             onSwitchToManual={handleChooseManualContact}
             onClose={handleResetToHome}
@@ -997,6 +1085,7 @@ export function KioskView() {
         {/* STEP 2A-ALT: MANUAL CONTACT DETAILS */}
         {currentStep === 'DROPOFF_CONTACT' && (
           <ContactDetailsScreen
+            operatorSupport={operatorSupport}
             onCancel={handleResetToHome}
             onNext={handleContactComplete}
             onUserInteraction={handleUserScreenInteraction}
@@ -1077,6 +1166,7 @@ export function KioskView() {
           visible={isAdminModalVisible}
           currentConfig={machineConfig}
           onConfigUpdated={(cfg) => {
+            machineConfigRef.current = cfg;
             setMachineConfig(cfg);
             handleResetToHome();
           }}
@@ -1122,25 +1212,14 @@ export function KioskView() {
 
               <Text style={styles.errBody}>
                 {(function () {
-                  const liveHotline = String(operatorSupport.hotline || '').trim();
-                  const liveMobile = String(operatorSupport.mobile || '').trim();
-                  let supportContact = ENV.supportHotline;
-                  if (liveHotline && liveMobile) {
-                    supportContact = `${liveHotline} / ${liveMobile}`;
-                  } else if (liveHotline) {
-                    supportContact = liveHotline;
-                  } else if (liveMobile) {
-                    supportContact = liveMobile;
-                  }
-
                   const failedOrderId = (doorErrorModal && doorErrorModal.orderId) || 'N/A';
                   if (doorErrorModal && doorErrorModal.mode === 'dropoff') {
                     if (doorErrorModal.rollbackOk === false) {
-                      return `This locker door could not be opened and automatic order cancellation failed. Please note Order ID ${failedOrderId} and contact support at ${supportContact}.`;
+                      return `This locker door could not be opened and automatic order cancellation failed. Please note Order ID ${failedOrderId} and contact support at ${activeSupportHotline}.`;
                     }
                     return 'This locker door could not be opened. No order was placed—please tap Try Again to continue with another available compartment.';
                   }
-                  return `This locker door could not be opened (Order ID: ${failedOrderId}). Your payment remains recorded—please tap Retry Unlock or call support at ${supportContact}.`;
+                  return `This locker door could not be opened (Order ID: ${failedOrderId}). Your payment remains recorded—please tap Retry Unlock or call support at ${activeSupportHotline}.`;
                 })()}
               </Text>
 

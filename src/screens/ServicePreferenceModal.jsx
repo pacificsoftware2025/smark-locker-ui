@@ -216,8 +216,10 @@ export function ServicePreferenceModal(props) {
     if (isNaN(parsed) || parsed < 0) {
       parsed = 0;
     }
-    if (parsed > 99) {
-      parsed = 99;
+    // Cap add-on quantity at 50 to match the Express.js backend validation limit
+    // so customers cannot submit an order that the server will reject.
+    if (parsed > 50) {
+      parsed = 50;
     }
     setAddonQuantities(function (prev) {
       const updated = { ...prev };

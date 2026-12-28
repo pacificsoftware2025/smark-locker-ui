@@ -45,6 +45,20 @@ export function FaceScanModal(props) {
   const onSwitchToManual = props.onSwitchToManual;
   const onClose = props.onClose;
   const onUserInteraction = props.onUserInteraction;
+  const operatorSupport = props.operatorSupport || {};
+
+  // Resolve the live operator support number from props (like passing config arguments
+  // to a function in Vanilla JS), falling back to ENV.supportHotline when unconfigured.
+  const liveHotline = String(operatorSupport.hotline || '').trim();
+  const liveMobile = String(operatorSupport.mobile || '').trim();
+  let activeSupportHotline = ENV.supportHotline;
+  if (liveHotline && liveMobile && liveHotline !== liveMobile) {
+    activeSupportHotline = liveHotline + ' / ' + liveMobile;
+  } else if (liveHotline) {
+    activeSupportHotline = liveHotline;
+  } else if (liveMobile) {
+    activeSupportHotline = liveMobile;
+  }
 
   const faceScanSupported = isNativeFaceScanSupported();
   const isWebDevPreview = isWebFaceScanPreviewMode();
@@ -652,7 +666,7 @@ export function FaceScanModal(props) {
                 3. Retention & Automatic Erasure: Biometric vectors are temporary and are permanently erased from the database immediately once your paid pickup locker door unlocks (or upon order rollback).
               </Text>
               <Text style={[styles.privacyBodyText, isKioskPortrait && styles.privacyBodyTextKiosk]}>
-                4. Your Rights & Voluntary Choice: Biometric scanning is completely optional. If you decline, your temporary scan is discarded immediately and you may enter contact details manually instead. For data inquiries or deletion requests, contact support at {ENV.supportHotline}.
+                4. Your Rights & Voluntary Choice: Biometric scanning is completely optional. If you decline, your temporary scan is discarded immediately and you may enter contact details manually instead. For data inquiries or deletion requests, contact support at {activeSupportHotline}.
               </Text>
             </ScrollView>
             <TouchableOpacity
