@@ -71,8 +71,24 @@ export async function handleDropoff(req, res, next) {
 
 // Shared helper: formats pickup order payload & live V5Pay QRPH checkout info after PIN or Face verification
 async function buildPickupVerifyPayload(order) {
-  const billedAmount = order.amount ? parseFloat(order.amount) : 180.00;
-  const weightKg = order.weight_kg ? parseFloat(order.weight_kg) : 4.5;
+  // Never substitute guessed amounts or weights if the order has not been billed/weighed yet.
+  // Return null cleanly so callers and the kiosk UI can handle unset values explicitly.
+  let billedAmount = null;
+  if (order.amount !== null && order.amount !== undefined && order.amount !== '') {
+    const parsedAmount = parseFloat(order.amount);
+    if (!Number.isNaN(parsedAmount)) {
+      billedAmount = parsedAmount;
+    }
+  }
+
+  let weightKg = null;
+  if (order.weight_kg !== null && order.weight_kg !== undefined && order.weight_kg !== '') {
+    const parsedWeight = parseFloat(order.weight_kg);
+    if (!Number.isNaN(parsedWeight)) {
+      weightKg = parsedWeight;
+    }
+  }
+
   const isPaid = Boolean(order.is_paid);
 
   let paymentInit = {
@@ -207,8 +223,8 @@ export async function handleDeleteOrderFaceScan(req, res, next) {
 
 // POST /api/orders/:id/payment/init (Initiates or reuses a V5Pay Direct QRPH code for pickup checkout)
 export async function handleInitOrderPayment(req, res, next) {
+  const { id } = req.params;
   try {
-    const { id } = req.params;
     await assertBoundStationOwnsOrder(req, id);
     const forceRefresh = Boolean(req.body && req.body.forceRefresh);
     const data = await initV5PayDirectQrForOrder(id, { forceRefresh });
@@ -219,6 +235,20 @@ export async function handleInitOrderPayment(req, res, next) {
     });
   } catch (err) {
     if (err.statusCode) {
+      // Return HTTP 409 with explicit alreadyCompleted: true and isPaid: false when the order
+      // was already released by the operator so the kiosk modal hides Retry and never unlocks twice.
+      if (err.alreadyCompleted) {
+        return res.status(err.statusCode).json({
+          success: false,
+          alreadyCompleted: true,
+          message: err.message,
+          data: {
+            orderId: id,
+            alreadyCompleted: true,
+            isPaid: false,
+          },
+        });
+      }
       return res.status(err.statusCode).json({ success: false, message: err.message });
     }
     next(err);
@@ -478,8 +508,8 @@ export async function handleGetOrder(req, res, next) {
 
 // POST /api/orders/:id/public-payment/init (Public QR Tracker V5Pay QRPH creation)
 export async function handlePublicInitOrderPayment(req, res, next) {
+  const { id } = req.params;
   try {
-    const { id } = req.params;
     const trackingToken = extractTrackingToken(req);
 
     const order = await orderService.getOrderById(id);
@@ -513,6 +543,18 @@ export async function handlePublicInitOrderPayment(req, res, next) {
     });
   } catch (err) {
     if (err.statusCode) {
+      if (err.alreadyCompleted) {
+        return res.status(err.statusCode).json({
+          success: false,
+          alreadyCompleted: true,
+          message: err.message,
+          data: {
+            orderId: id,
+            alreadyCompleted: true,
+            isPaid: false,
+          },
+        });
+      }
       return res.status(err.statusCode).json({ success: false, message: err.message });
     }
     next(err);

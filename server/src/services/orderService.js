@@ -999,6 +999,7 @@ export async function getOperatorLockerAnalytics(operatorId, options = {}) {
            s.name,
            s.address,
            s.status,
+           s.operator_id,
            s.total_compartments
          FROM locker_stations s
          WHERE s.operator_id = $1
@@ -1035,7 +1036,9 @@ export async function getOperatorLockerAnalytics(operatorId, options = {}) {
            MAX(p.paid_at) FILTER (WHERE p.status = 'paid') AS last_payment_at
          FROM payments p
          INNER JOIN operator_stations os ON UPPER(os.id) = UPPER(p.station_id)
+         LEFT JOIN orders o ON o.id = p.order_id
          WHERE p.status = 'paid'
+           AND COALESCE(p.operator_id, o.operator_id, os.operator_id) = $1
            ${payDateCond}
          GROUP BY UPPER(p.station_id)
        ),
@@ -1058,7 +1061,9 @@ export async function getOperatorLockerAnalytics(operatorId, options = {}) {
            ) AS month_revenue
          FROM payments p
          INNER JOIN operator_stations os ON UPPER(os.id) = UPPER(p.station_id)
+         LEFT JOIN orders o ON o.id = p.order_id
          WHERE p.status = 'paid'
+           AND COALESCE(p.operator_id, o.operator_id, os.operator_id) = $1
          GROUP BY UPPER(p.station_id)
        ),
        period_orders AS (
@@ -1068,7 +1073,7 @@ export async function getOperatorLockerAnalytics(operatorId, options = {}) {
            COUNT(*) FILTER (WHERE o.status = 'completed')::INT AS completed_orders
          FROM orders o
          INNER JOIN operator_stations os ON UPPER(os.id) = UPPER(o.station_id)
-         WHERE 1 = 1
+         WHERE COALESCE(o.operator_id, os.operator_id) = $1
            ${ordDateCond}
          GROUP BY UPPER(o.station_id)
        )
@@ -1105,13 +1110,19 @@ export async function getOperatorLockerAnalytics(operatorId, options = {}) {
          UNION ALL
          SELECT to_char(p.paid_at AT TIME ZONE 'Asia/Manila', 'YYYY-MM') AS month_key
          FROM payments p
+         LEFT JOIN orders o ON o.id = p.order_id
          INNER JOIN locker_stations s ON UPPER(s.id) = UPPER(p.station_id)
-         WHERE s.operator_id = $1 AND p.status = 'paid'
+         WHERE s.operator_id = $1
+           AND s.binding_status = 'BOUND_ACTIVE'
+           AND p.status = 'paid'
+           AND COALESCE(p.operator_id, o.operator_id, s.operator_id) = $1
          UNION ALL
          SELECT to_char(o.created_at AT TIME ZONE 'Asia/Manila', 'YYYY-MM') AS month_key
          FROM orders o
          INNER JOIN locker_stations s ON UPPER(s.id) = UPPER(o.station_id)
          WHERE s.operator_id = $1
+           AND s.binding_status = 'BOUND_ACTIVE'
+           AND COALESCE(o.operator_id, s.operator_id) = $1
        ) m
        WHERE month_key IS NOT NULL
        ORDER BY month_key DESC;`,
@@ -1449,8 +1460,8 @@ export async function collectOrderByDriver(orderId) {
       [orderId]
     );
 
-    // Free the dropoff compartment in locker atomically
-    await markCompartmentAvailable(order.station_id, order.dropoff_box_number, client);
+    // Free the dropoff compartment in locker atomically (only if this order still owns it)
+    await markCompartmentAvailable(order.station_id, order.dropoff_box_number, client, order.id);
 
     await client.query('COMMIT');
     return updatedOrder.rows[0];
@@ -1618,9 +1629,10 @@ export async function updateOrderIntake(orderId, weightKg, amount, selectedAddon
     );
     const order = updated.rows[0];
 
-    if (order && order.station_id && order.dropoff_box_number) {
-      await markCompartmentAvailable(order.station_id, order.dropoff_box_number, client);
-    }
+    // Note: We intentionally do NOT call markCompartmentAvailable() here during shop weigh-in.
+    // The drop-off compartment was already released atomically in collectOrderByDriver() when
+    // the rider picked up the bag from the locker; releasing it again here would risk wiping
+    // a newer customer's order that has since been assigned to the same box number.
 
     await client.query('COMMIT');
     return order;
@@ -1845,7 +1857,7 @@ export async function completePickupUnlocked(orderId, stationId = null) {
       alreadyCompleted = true;
       await client.query('DELETE FROM order_face_scans WHERE order_id = $1;', [order.id]);
       if (boxToRelease) {
-        await markCompartmentAvailable(order.station_id, boxToRelease, client);
+        await markCompartmentAvailable(order.station_id, boxToRelease, client, order.id);
       }
       await client.query('COMMIT');
       return { alreadyCompleted: true, order, boxNumber: boxToRelease };
@@ -1870,7 +1882,7 @@ export async function completePickupUnlocked(orderId, stationId = null) {
 
     if (boxToRelease) {
       releasedBox = boxToRelease;
-      await markCompartmentAvailable(order.station_id, boxToRelease, client);
+      await markCompartmentAvailable(order.station_id, boxToRelease, client, order.id);
     }
 
     await client.query('DELETE FROM order_face_scans WHERE order_id = $1;', [order.id]);
@@ -2042,43 +2054,69 @@ export async function verifyPickupFace(stationId, embedding, threshold = PICKUP_
 
 // Rolls back an uncommitted drop-off order when the locker door physically fails to open,
 // and optionally deactivates ('maintenance') the faulty compartment so future orders skip it.
+// Uses a PostgreSQL transaction (BEGIN / COMMIT / ROLLBACK) with row locking (FOR UPDATE)
+// so a concurrent rider action or later customer drop-off can never collide with this rollback.
 export async function rollbackFailedDropoffOrder(orderId, deactivateDoor = true) {
-  const orderRes = await query(
-    `SELECT id, station_id, dropoff_box_number, compartment_number, status
-     FROM orders
-     WHERE id = $1
-     LIMIT 1;`,
-    [orderId]
-  );
-
-  if (!orderRes.rows || orderRes.rows.length === 0) {
-    const err = new Error('Order not found for rollback.');
-    err.statusCode = 404;
-    throw err;
+  let order = null;
+  let boxNum = '';
+  let nextCompStatus = 'maintenance';
+  if (deactivateDoor === false) {
+    nextCompStatus = 'available';
   }
 
-  const order = orderRes.rows[0];
-  if (order.status !== 'dropped_off') {
-    const err = new Error(`Order ${orderId} cannot be rolled back in status '${order.status}'.`);
-    err.statusCode = 409;
-    throw err;
-  }
+  // Acquire a dedicated DB connection from the pool so all three SQL statements
+  // run atomically inside a single transaction (all succeed together, or all roll back).
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
 
-  const boxNum = String(order.dropoff_box_number || order.compartment_number || '').trim().padStart(2, '0');
-  const nextCompStatus = deactivateDoor !== false ? 'maintenance' : 'available';
-
-  if (order.station_id && boxNum) {
-    await query(
-      `UPDATE locker_compartments
-       SET status = $1,
-           current_order_id = NULL,
-           updated_at = CURRENT_TIMESTAMP
-       WHERE UPPER(station_id) = UPPER($2) AND box_number = $3;`,
-      [nextCompStatus, order.station_id, boxNum]
+    // Lock the order row first so no other request can collect or modify it mid-rollback
+    const orderRes = await client.query(
+      `SELECT id, station_id, dropoff_box_number, compartment_number, status
+       FROM orders
+       WHERE id = $1
+       FOR UPDATE;`,
+      [orderId]
     );
-  }
 
-  await query('DELETE FROM orders WHERE id = $1;', [orderId]);
+    if (!orderRes.rows || orderRes.rows.length === 0) {
+      const err = new Error('Order not found for rollback.');
+      err.statusCode = 404;
+      throw err;
+    }
+
+    order = orderRes.rows[0];
+    if (order.status !== 'dropped_off') {
+      const err = new Error(`Order ${orderId} cannot be rolled back in status '${order.status}'.`);
+      err.statusCode = 409;
+      throw err;
+    }
+
+    boxNum = String(order.dropoff_box_number || order.compartment_number || '').trim().padStart(2, '0');
+
+    if (order.station_id && boxNum) {
+      // Ownership check: only modify the compartment if it still belongs to this exact failed
+      // order (or is already empty), preventing any accidental wipe of a box reassigned to another order.
+      await client.query(
+        `UPDATE locker_compartments
+         SET status = $1,
+             current_order_id = NULL,
+             updated_at = CURRENT_TIMESTAMP
+         WHERE UPPER(station_id) = UPPER($2)
+           AND box_number = $3
+           AND (current_order_id = $4 OR current_order_id IS NULL);`,
+        [nextCompStatus, order.station_id, boxNum, order.id]
+      );
+    }
+
+    await client.query('DELETE FROM orders WHERE id = $1;', [orderId]);
+    await client.query('COMMIT');
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw err;
+  } finally {
+    client.release();
+  }
 
   await recordSystemLog({
     category: 'error',
@@ -2196,7 +2234,9 @@ export async function manualReleaseOrder(
   try {
     await client.query('BEGIN');
 
-    // Lock the order row so concurrent V5Pay webhooks or double-clicks cannot record two payments.
+    // Lock the `orders` row FIRST (before touching `payment_attempts`) so this transaction
+    // follows the exact same row-lock order as finalizeV5PayOrderPayment() and prevents
+    // AB-BA PostgreSQL deadlocks (error 40P01) if V5Pay settles at the same instant.
     const orderRes = await client.query(
       `SELECT o.*, COALESCE(o.operator_id, s.operator_id) AS resolved_operator_id
        FROM orders o
@@ -2281,9 +2321,9 @@ export async function manualReleaseOrder(
     );
     completedOrder = updRes.rows[0];
 
-    // 4. Free the pickup locker compartment immediately for the next customer
+    // 4. Free the pickup locker compartment immediately for the next customer (only if still owned by this order)
     if (boxToRelease) {
-      await markCompartmentAvailable(canonicalStationId, boxToRelease, client);
+      await markCompartmentAvailable(canonicalStationId, boxToRelease, client, order.id);
     }
 
     // 5. Remove temporary biometric face embedding upon release

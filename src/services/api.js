@@ -414,22 +414,28 @@ export async function initOrderPaymentQr(orderId, forceRefresh = false) {
     clearTimeout(timeoutId);
 
     const result = await response.json().catch(() => ({}));
+    const isAlreadyCompleted = Boolean(
+      result.alreadyCompleted || (result.data && result.data.alreadyCompleted)
+    );
 
     if (response.ok && result.success) {
       return {
         success: true,
+        alreadyCompleted: isAlreadyCompleted,
         data: result.data || {},
       };
     }
 
     return {
       success: false,
+      alreadyCompleted: isAlreadyCompleted,
       message: result.message || 'Unable to generate V5Pay QRPH code right now.',
     };
   } catch (err) {
     console.warn('[Kiosk API] initOrderPaymentQr failed:', err.message);
     return {
       success: false,
+      alreadyCompleted: false,
       message: 'Network error while generating payment QR code. Please try again.',
     };
   }
@@ -442,7 +448,7 @@ export async function initOrderPaymentQr(orderId, forceRefresh = false) {
  */
 export async function pollOrderPaymentStatus(orderId) {
   if (!orderId) {
-    return { success: false, isPaid: false, networkError: true };
+    return { success: false, isPaid: false, alreadyCompleted: false, networkError: true };
   }
 
   const url = `${ENV.apiBaseUrl}/orders/${encodeURIComponent(orderId)}/payment/status`;
@@ -464,6 +470,7 @@ export async function pollOrderPaymentStatus(orderId) {
       return {
         success: true,
         isPaid: Boolean(data.isPaid),
+        alreadyCompleted: Boolean(data.alreadyCompleted),
         status: data.status || 'waiting',
         message: data.message || '',
         expiresAt: data.expiresAt || null,
@@ -477,12 +484,14 @@ export async function pollOrderPaymentStatus(orderId) {
     return {
       success: false,
       isPaid: false,
+      alreadyCompleted: false,
       networkError: true,
     };
   } catch (err) {
     return {
       success: false,
       isPaid: false,
+      alreadyCompleted: false,
       networkError: true,
     };
   }

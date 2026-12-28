@@ -83,6 +83,165 @@ export function installMockPgPool(pool) {
     }
 
     // ------------------------------------------------------------------
+    // OPERATOR LOCKER ANALYTICS (GET /api/orders/analytics/lockers)
+    // Placed before generic table matchers because this CTE joins stations,
+    // compartments, payments, and orders in a single query.
+    // ------------------------------------------------------------------
+    if (upper.startsWith('WITH OPERATOR_STATIONS AS (')) {
+      const opId = Number(params[0]);
+      const monthParam = params.length > 1 && params[1] ? String(params[1]) : null;
+      const nowDate = new Date();
+      const todayKey = nowDate.toISOString().slice(0, 10);
+      const currentMonthKey = nowDate.toISOString().slice(0, 7);
+
+      const matchesDateRange = (isoVal) => {
+        if (!isoVal) return false;
+        const d = new Date(isoVal);
+        if (Number.isNaN(d.getTime())) return false;
+        const dayKey = d.toISOString().slice(0, 10);
+        const monthKey = d.toISOString().slice(0, 7);
+        if (upper.includes("::DATE = (NOW() AT TIME ZONE 'ASIA/MANILA')::DATE")) {
+          return dayKey === todayKey;
+        }
+        if (upper.includes('::DATE - 6')) {
+          return Date.now() - d.getTime() <= 7 * 86_400_000;
+        }
+        if (upper.includes('::DATE - 29')) {
+          return Date.now() - d.getTime() <= 30 * 86_400_000;
+        }
+        if (upper.includes('::DATE - 89')) {
+          return Date.now() - d.getTime() <= 90 * 86_400_000;
+        }
+        if (upper.includes("TO_CHAR(P.PAID_AT AT TIME ZONE 'ASIA/MANILA', 'YYYY-MM') = COALESCE($2")) {
+          return monthKey === (monthParam || currentMonthKey);
+        }
+        return true;
+      };
+
+      const operatorStations = db.locker_stations.filter(
+        (s) => Number(s.operator_id) === opId && s.binding_status === 'BOUND_ACTIVE'
+      );
+
+      const rows = operatorStations.map((os) => {
+        const stationKey = os.id.toUpperCase();
+        const comps = db.locker_compartments.filter((c) => c.station_id.toUpperCase() === stationKey);
+
+        // Enforce strict operator ownership on payments (COALESCE(p.operator_id, o.operator_id, os.operator_id) = $1)
+        const scopedPaidPayments = db.payments.filter((p) => {
+          if (p.station_id.toUpperCase() !== stationKey || p.status !== 'paid') return false;
+          const linkedOrder = db.orders.find((o) => o.id === p.order_id);
+          const ownerId =
+            p.operator_id !== null && p.operator_id !== undefined
+              ? Number(p.operator_id)
+              : linkedOrder && linkedOrder.operator_id !== null && linkedOrder.operator_id !== undefined
+                ? Number(linkedOrder.operator_id)
+                : Number(os.operator_id);
+          return ownerId === opId;
+        });
+
+        const periodPayments = scopedPaidPayments.filter((p) => matchesDateRange(p.paid_at));
+        const revenue = periodPayments.reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
+        const v5payRevenue = periodPayments
+          .filter((p) => (p.payment_provider || 'v5pay') !== 'manual_override')
+          .reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
+        const manualRevenue = periodPayments
+          .filter((p) => p.payment_provider === 'manual_override')
+          .reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
+        const lastPaymentAt =
+          periodPayments.length > 0
+            ? periodPayments
+                .map((p) => p.paid_at)
+                .filter(Boolean)
+                .sort()
+                .slice(-1)[0] || null
+            : null;
+
+        const todayRevenue = scopedPaidPayments
+          .filter((p) => p.paid_at && String(p.paid_at).slice(0, 10) === todayKey)
+          .reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
+        const monthRevenue = scopedPaidPayments
+          .filter((p) => p.paid_at && String(p.paid_at).slice(0, 7) === currentMonthKey)
+          .reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
+
+        // Enforce strict operator ownership on orders (COALESCE(o.operator_id, os.operator_id) = $1)
+        const scopedOrders = db.orders.filter((o) => {
+          if (o.station_id.toUpperCase() !== stationKey) return false;
+          const ownerId =
+            o.operator_id !== null && o.operator_id !== undefined
+              ? Number(o.operator_id)
+              : Number(os.operator_id);
+          return ownerId === opId && matchesDateRange(o.created_at);
+        });
+
+        return {
+          station_id: os.id,
+          station_name: os.name,
+          address: os.address,
+          status: os.status,
+          total_compartments: comps.length || Number(os.total_compartments) || 0,
+          occupied_compartments: comps.filter((c) => c.status === 'occupied').length,
+          available_compartments: comps.filter((c) => c.status === 'available').length,
+          maintenance_compartments: comps.filter((c) => c.status === 'maintenance').length,
+          revenue,
+          v5pay_revenue: v5payRevenue,
+          manual_revenue: manualRevenue,
+          paid_transactions: periodPayments.length,
+          last_payment_at: lastPaymentAt,
+          today_revenue: todayRevenue,
+          month_revenue: monthRevenue,
+          order_volume: scopedOrders.filter((o) => o.status !== 'cancelled').length,
+          completed_orders: scopedOrders.filter((o) => o.status === 'completed').length,
+        };
+      });
+
+      rows.sort((a, b) => {
+        if (b.revenue !== a.revenue) return b.revenue - a.revenue;
+        if (b.paid_transactions !== a.paid_transactions) return b.paid_transactions - a.paid_transactions;
+        if (b.order_volume !== a.order_volume) return b.order_volume - a.order_volume;
+        return String(a.station_name || '').localeCompare(String(b.station_name || ''));
+      });
+
+      return { rows, rowCount: rows.length };
+    }
+    if (upper.startsWith('SELECT DISTINCT MONTH_KEY FROM (')) {
+      const opId = Number(params[0]);
+      const monthSet = new Set([new Date().toISOString().slice(0, 7)]);
+      const boundStationKeys = new Set(
+        db.locker_stations
+          .filter((s) => Number(s.operator_id) === opId && s.binding_status === 'BOUND_ACTIVE')
+          .map((s) => s.id.toUpperCase())
+      );
+
+      for (const p of db.payments) {
+        if (p.status !== 'paid' || !boundStationKeys.has(p.station_id.toUpperCase())) continue;
+        const linkedOrder = db.orders.find((o) => o.id === p.order_id);
+        const ownerId =
+          p.operator_id !== null && p.operator_id !== undefined
+            ? Number(p.operator_id)
+            : linkedOrder && linkedOrder.operator_id !== null && linkedOrder.operator_id !== undefined
+              ? Number(linkedOrder.operator_id)
+              : opId;
+        if (ownerId === opId && p.paid_at) {
+          monthSet.add(String(p.paid_at).slice(0, 7));
+        }
+      }
+      for (const o of db.orders) {
+        if (!boundStationKeys.has(o.station_id.toUpperCase())) continue;
+        const ownerId =
+          o.operator_id !== null && o.operator_id !== undefined ? Number(o.operator_id) : opId;
+        if (ownerId === opId && o.created_at) {
+          monthSet.add(String(o.created_at).slice(0, 7));
+        }
+      }
+
+      const sortedMonths = Array.from(monthSet).sort().reverse();
+      return {
+        rows: sortedMonths.map((m) => ({ month_key: m })),
+        rowCount: sortedMonths.length,
+      };
+    }
+
+    // ------------------------------------------------------------------
     // SYSTEM LOGS & HEARTBEAT
     // ------------------------------------------------------------------
     if (upper.startsWith('INSERT INTO SYSTEM_LOGS')) {
@@ -230,7 +389,10 @@ export function installMockPgPool(pool) {
     }
     if (upper.startsWith('SELECT ID FROM OPERATORS WHERE LOWER(EMAIL) = $1')) {
       const email = String(params[0] || '').toLowerCase();
-      const rows = db.operators.filter((o) => o.email.toLowerCase() === email).map((o) => ({ id: o.id }));
+      const excludeId = upper.includes('AND ID <> $2') ? Number(params[1]) : null;
+      const rows = db.operators
+        .filter((o) => o.email.toLowerCase() === email && (excludeId === null || o.id !== excludeId))
+        .map((o) => ({ id: o.id }));
       return { rows, rowCount: rows.length };
     }
     if (upper.startsWith('SELECT ID FROM OPERATORS WHERE LOWER(USERNAME) = $1')) {
@@ -249,6 +411,9 @@ export function installMockPgPool(pool) {
           username: params[1],
           email: params[2],
           phone: params[3],
+          hotline_number: null,
+          support_hours: null,
+          business_address: null,
           password_hash: params[4],
           status: 'active',
           token_version: 1,
@@ -290,6 +455,20 @@ export function installMockPgPool(pool) {
       const id = Number(params[0]);
       const rows = db.operators.filter((o) => o.id === id);
       return { rows, rowCount: rows.length };
+    }
+    if (upper.startsWith('UPDATE OPERATORS SET NAME = $1')) {
+      const id = Number(params[6]);
+      const row = db.operators.find((o) => o.id === id);
+      if (row) {
+        row.name = params[0];
+        row.email = params[1];
+        row.phone = params[2];
+        row.hotline_number = params[3];
+        row.support_hours = params[4];
+        row.business_address = params[5];
+        row.updated_at = nowIso();
+      }
+      return { rows: row ? [{ ...row }] : [], rowCount: row ? 1 : 0 };
     }
     if (upper.startsWith('UPDATE OPERATORS SET STATUS = $1')) {
       const status = params[0];
@@ -622,6 +801,10 @@ export function installMockPgPool(pool) {
             ...s,
             operator_name: op ? op.name : 'Operator',
             operator_email: op ? op.email : null,
+            operator_phone: op ? op.phone : null,
+            operator_hotline: op ? op.hotline_number || null : null,
+            operator_support_hours: op ? op.support_hours || null : null,
+            operator_business_address: op ? op.business_address || null : null,
             operator_status: op ? op.status : null,
             operator_valid_until: op ? op.valid_until : null,
           };
@@ -645,6 +828,8 @@ export function installMockPgPool(pool) {
           size,
           status: 'available',
           current_order_id: null,
+          is_door_open: false,
+          door_sensor_updated_at: null,
           updated_at: nowIso(),
         };
         db.locker_compartments.push(comp);
@@ -711,10 +896,45 @@ export function installMockPgPool(pool) {
       }
       return { rows: comp ? [{ ...comp }] : [], rowCount: comp ? 1 : 0 };
     }
+    if (upper.startsWith('UPDATE LOCKER_COMPARTMENTS AS C SET IS_DOOR_OPEN')) {
+      const stationId = String(params[0] || '').toUpperCase();
+      const boxNumbers = Array.isArray(params[1]) ? params[1] : [];
+      const openFlags = Array.isArray(params[2]) ? params[2] : [];
+      const updatedRows = [];
+      const ts = nowIso();
+      for (let i = 0; i < boxNumbers.length; i += 1) {
+        const boxNum = String(boxNumbers[i]);
+        const isOpen = Boolean(openFlags[i]);
+        const comp = db.locker_compartments.find(
+          (c) => c.station_id.toUpperCase() === stationId && c.box_number === boxNum
+        );
+        if (comp) {
+          comp.is_door_open = isOpen;
+          comp.door_sensor_updated_at = ts;
+          comp.updated_at = ts;
+          updatedRows.push({
+            box_number: comp.box_number,
+            is_door_open: comp.is_door_open,
+            door_sensor_updated_at: comp.door_sensor_updated_at,
+          });
+        }
+      }
+      return { rows: updatedRows, rowCount: updatedRows.length };
+    }
     if (upper.startsWith('UPDATE LOCKER_COMPARTMENTS SET STATUS = \'AVAILABLE\'')) {
       const stationId = String(params[0]).toUpperCase();
       const boxNum = String(params[1]);
-      const comp = db.locker_compartments.find((c) => c.station_id.toUpperCase() === stationId && c.box_number === boxNum);
+      const hasOwnerGuard = upper.includes('AND CURRENT_ORDER_ID = $3');
+      const expectedOrderId = hasOwnerGuard ? params[2] : null;
+      const comp = db.locker_compartments.find((c) => {
+        if (c.station_id.toUpperCase() !== stationId || c.box_number !== boxNum) {
+          return false;
+        }
+        if (hasOwnerGuard && c.current_order_id !== expectedOrderId) {
+          return false;
+        }
+        return true;
+      });
       if (comp) {
         comp.status = 'available';
         comp.current_order_id = null;
@@ -726,7 +946,17 @@ export function installMockPgPool(pool) {
       const nextStatus = params[0];
       const stationId = String(params[1]).toUpperCase();
       const boxNum = String(params[2]);
-      const comp = db.locker_compartments.find((c) => c.station_id.toUpperCase() === stationId && c.box_number === boxNum);
+      const hasOwnerOrNullGuard = upper.includes('AND (CURRENT_ORDER_ID = $4 OR CURRENT_ORDER_ID IS NULL)');
+      const expectedOrderId = hasOwnerOrNullGuard ? params[3] : null;
+      const comp = db.locker_compartments.find((c) => {
+        if (c.station_id.toUpperCase() !== stationId || c.box_number !== boxNum) {
+          return false;
+        }
+        if (hasOwnerOrNullGuard && c.current_order_id !== expectedOrderId && c.current_order_id !== null) {
+          return false;
+        }
+        return true;
+      });
       if (comp) {
         comp.status = nextStatus;
         if (upper.includes('CURRENT_ORDER_ID = NULL')) comp.current_order_id = null;
@@ -1025,6 +1255,17 @@ export function installMockPgPool(pool) {
         customer_id: o.customer_id,
         preference_id: o.preference_id,
         station_id: o.station_id,
+        operator_id: o.operator_id !== undefined ? o.operator_id : null,
+        ...(upper.includes('RESOLVED_OPERATOR_ID')
+          ? {
+              resolved_operator_id:
+                o.operator_id !== null && o.operator_id !== undefined
+                  ? o.operator_id
+                  : st
+                    ? st.operator_id
+                    : null,
+            }
+          : {}),
         compartment_number: o.compartment_number,
         dropoff_box_number: o.dropoff_box_number,
         pickup_box_number: o.pickup_box_number,
@@ -1213,10 +1454,74 @@ export function installMockPgPool(pool) {
     // ------------------------------------------------------------------
     // PAYMENT ATTEMPTS & PAYMENTS & ANALYTICS
     // ------------------------------------------------------------------
+    if (upper.includes('FROM PAYMENT_ATTEMPTS PA') && upper.includes('WHERE PA.ORDER_ID = $1')) {
+      const orderIdParam = String(params[0] || '').trim();
+      const matches = db.payment_attempts
+        .filter((a) => a.order_id === orderIdParam)
+        .sort((a, b) => Number(b.id) - Number(a.id))
+        .slice(0, 1)
+        .map((a) => {
+          const opa = db.operator_payment_accounts.find((acc) => acc.id === a.payment_account_id);
+          return {
+            ...a,
+            merchant_no: opa ? opa.merchant_no : null,
+            app_key: opa ? opa.app_key : null,
+            secret_key_encrypted: opa ? opa.secret_key_encrypted : null,
+            sign_type: opa ? opa.sign_type : null,
+            account_mode: opa ? opa.mode : null,
+          };
+        });
+      return { rows: matches, rowCount: matches.length };
+    }
+    if (upper.includes('FROM PAYMENT_ATTEMPTS') && upper.includes('WHERE ORDER_ID = $1')) {
+      const orderIdParam = String(params[0] || '').trim();
+      const expectedAmount = params[1] !== undefined ? Number(params[1]) : null;
+      const nowPlus30s = Date.now() + 30_000;
+      const matches = db.payment_attempts
+        .filter((a) => {
+          if (a.order_id !== orderIdParam) return false;
+          if (upper.includes("COALESCE(CHANNEL, 'KIOSK') = 'KIOSK'") && (a.channel || 'kiosk') !== 'kiosk') {
+            return false;
+          }
+          if (upper.includes("PRODUCT_TYPE = 'QRPH_GCASH'") && a.product_type !== 'QRPH_GCASH') {
+            return false;
+          }
+          if (upper.includes("STATUS IN ('WAITING', 'PROCESSING')") && !['waiting', 'processing'].includes(a.status)) {
+            return false;
+          }
+          if (expectedAmount !== null && Number(a.amount) !== expectedAmount) {
+            return false;
+          }
+          if (a.expires_at && new Date(a.expires_at).getTime() <= nowPlus30s) {
+            return false;
+          }
+          return true;
+        })
+        .sort((a, b) => Number(b.id) - Number(a.id))
+        .slice(0, 1)
+        .map((a) => ({ ...a }));
+      return { rows: matches, rowCount: matches.length };
+    }
     if (upper.includes('FROM PAYMENT_ATTEMPTS') && upper.includes('WHERE MERCHANT_ORDER_NO = $1')) {
       const orderNo = String(params[0] || '').trim();
       const rows = db.payment_attempts.filter((a) => a.merchant_order_no === orderNo);
       return { rows: rows.map((r) => ({ ...r })), rowCount: rows.length };
+    }
+    if (upper.startsWith('UPDATE PAYMENT_ATTEMPTS SET STATUS = \'EXPIRED\'')) {
+      const orderIdParam = String(params[0] || '').trim();
+      let updatedCount = 0;
+      for (const attempt of db.payment_attempts) {
+        if (
+          attempt.order_id === orderIdParam &&
+          (attempt.status === 'waiting' || attempt.status === 'processing')
+        ) {
+          attempt.status = 'expired';
+          attempt.raw_response_summary = 'Superseded by operator manual payment release.';
+          attempt.updated_at = nowIso();
+          updatedCount += 1;
+        }
+      }
+      return { rows: [], rowCount: updatedCount };
     }
     if (upper.startsWith('UPDATE PAYMENT_ATTEMPTS SET STATUS = \'PAID\'')) {
       const id = Number(params[params.length - 1]);
@@ -1224,6 +1529,9 @@ export function installMockPgPool(pool) {
       if (row) {
         row.status = 'paid';
         if (params[0]) row.provider_trans_id = params[0];
+        if (upper.includes('RAW_RESPONSE_SUMMARY') && params[1]) {
+          row.raw_response_summary = params[1];
+        }
         row.paid_at = row.paid_at || nowIso();
         row.updated_at = nowIso();
       }
@@ -1231,6 +1539,13 @@ export function installMockPgPool(pool) {
     }
     if (upper.startsWith('INSERT INTO PAYMENTS')) {
       const hasOperatorParam = upper.includes('OPERATOR_ID');
+      const isManualLiteral = upper.includes("'MANUAL_OVERRIDE'");
+      let paymentProvider = (hasOperatorParam ? params[5] : params[4]) || 'paymongo';
+      let referenceNumber = hasOperatorParam ? params[6] : (params[5] || params[4]);
+      if (isManualLiteral) {
+        paymentProvider = 'manual_override';
+        referenceNumber = params[5];
+      }
       const row = {
         id: db.seq.payments++,
         order_id: params[0],
@@ -1238,8 +1553,8 @@ export function installMockPgPool(pool) {
         operator_id: hasOperatorParam ? (params[2] !== undefined && params[2] !== null ? Number(params[2]) : null) : null,
         amount: Number(hasOperatorParam ? params[3] : params[2]),
         payment_method: hasOperatorParam ? params[4] : params[3],
-        payment_provider: (hasOperatorParam ? params[5] : params[4]) || 'paymongo',
-        reference_number: (hasOperatorParam ? params[6] : (params[5] || params[4])),
+        payment_provider: paymentProvider,
+        reference_number: referenceNumber,
         status: 'paid',
         paid_at: nowIso(),
         created_at: nowIso(),
@@ -1251,6 +1566,18 @@ export function installMockPgPool(pool) {
       const paid = db.payments.filter((p) => p.status === 'paid');
       const sum = paid.reduce((acc, p) => acc + Number(p.amount || 0), 0);
       return { rows: [{ platform_revenue: sum, total_transactions: paid.length }], rowCount: 1 };
+    }
+    if (upper.includes('FROM PAYMENTS') && upper.includes('WHERE ORDER_ID = $1')) {
+      const targetOrderId = String(params[0] || '').trim();
+      let rows = db.payments.filter((p) => p.order_id === targetOrderId);
+      if (upper.includes("STATUS = 'PAID'")) {
+        rows = rows.filter((p) => p.status === 'paid');
+      }
+      rows = rows.slice().sort((a, b) => Number(b.id) - Number(a.id));
+      if (upper.includes('LIMIT 1')) {
+        rows = rows.slice(0, 1);
+      }
+      return { rows: rows.map((r) => ({ ...r })), rowCount: rows.length };
     }
     if (upper.includes('FROM PAYMENTS P')) {
       let filtered = [...db.payments];
@@ -1374,7 +1701,19 @@ export function installMockPgPool(pool) {
     // GATEWAYS, PLATFORM SETTINGS & AUDIT LOGS
     // ------------------------------------------------------------------
     if (upper.startsWith('INSERT INTO STATION_PAYMENT_LOGS')) {
-      const row = { id: db.station_payment_logs.length + 1, station_id: params[0], order_id: params[1], created_at: nowIso() };
+      const row = {
+        id: db.station_payment_logs.length + 1,
+        station_id: params[0],
+        order_id: params[1],
+        provider: params[2] || 'v5pay',
+        mode: params[3] || 'sandbox',
+        event_type: params[4] || 'unknown',
+        status: params[5] || 'failed',
+        http_status: params[6] !== undefined ? params[6] : null,
+        reference_id: params[7] || null,
+        response_summary: params[8] || null,
+        created_at: nowIso(),
+      };
       db.station_payment_logs.push(row);
       return { rows: [row], rowCount: 1 };
     }

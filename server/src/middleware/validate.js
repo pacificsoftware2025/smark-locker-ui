@@ -19,12 +19,23 @@ export function validateDropoffPayload(req, res, next) {
     });
   }
 
-  // Check valid Philippine mobile pattern (+639xxxxxxxxx or 09xxxxxxxxx or 9xxxxxxxxx)
-  const cleanPhone = contactNumber.replace(/\D/g, '');
-  if (cleanPhone.length < 10) {
+  // Normalize Philippine mobile number using the exact same rules as V5Pay
+  // (normalizePhMobileForV5Pay in paymentGatewayService.js) so invalid numbers
+  // are rejected upfront at drop-off instead of failing later at QRPH checkout.
+  // Supported formats: 09XXXXXXXXX, +639XXXXXXXXX, 639XXXXXXXXX, or 9XXXXXXXXX.
+  let normalizedPhone = contactNumber.trim().replace(/[\s\-()]/g, '');
+  if (normalizedPhone.startsWith('+63')) {
+    normalizedPhone = '0' + normalizedPhone.slice(3);
+  } else if (normalizedPhone.startsWith('63') && normalizedPhone.length === 12) {
+    normalizedPhone = '0' + normalizedPhone.slice(2);
+  } else if (normalizedPhone.length === 10 && normalizedPhone.startsWith('9')) {
+    normalizedPhone = '0' + normalizedPhone;
+  }
+
+  if (!/^09\d{9}$/.test(normalizedPhone)) {
     return res.status(400).json({
       success: false,
-      message: 'Invalid Philippine phone number. Must contain at least 10 digits.',
+      message: 'Invalid Philippine mobile number. Please enter a valid 11-digit number like 09XXXXXXXXX or +639XXXXXXXXX.',
     });
   }
 

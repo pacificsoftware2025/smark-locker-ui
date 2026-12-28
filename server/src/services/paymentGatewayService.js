@@ -820,17 +820,28 @@ export async function initV5PayDirectQrForOrder(
   }
 
   const order = orderRes.rows[0];
+  // Check terminal order statuses BEFORE checking is_paid so an already-completed order
+  // (e.g., settled and released by the operator) never returns isPaid: true and triggers
+  // a duplicate physical locker unlock on a stale kiosk screen.
+  const orderStatus = String(order.status || '').toLowerCase();
+  if (orderStatus === 'completed') {
+    const completedErr = makeHttpError(
+      'This order was already paid and released by the operator. Please check your locker compartment.',
+      409
+    );
+    completedErr.alreadyCompleted = true;
+    throw completedErr;
+  }
+  if (orderStatus === 'cancelled') {
+    throw makeHttpError(`Cannot initiate payment for order in status '${order.status}'.`, 409);
+  }
+
   if (Boolean(order.is_paid)) {
     return {
       alreadyPaid: true,
       isPaid: true,
       epaymentEnabled: true,
     };
-  }
-
-  const orderStatus = String(order.status || '').toLowerCase();
-  if (orderStatus === 'cancelled' || orderStatus === 'completed') {
-    throw makeHttpError(`Cannot initiate payment for order in status '${order.status}'.`, 409);
   }
 
   if (cleanChannel === 'online_tracker') {
@@ -1349,17 +1360,47 @@ export async function finalizeV5PayOrderPayment({
 
   let stationIdForLog = null;
   let orderIdForLog = null;
+  let orderStatusForReturn = null;
   let modeForLog = 'sandbox';
-  let pickupBoxToRelease = null;
   let finalPayRef = cleanTransId || cleanOrderNo;
   let settledAmount = 0;
   let attemptChannelForLog = 'kiosk';
   let wasAlreadyPaid = false;
+  let duplicatePaymentDetected = false;
+  let priorProviderForDup = 'unknown';
+  let priorReferenceForDup = null;
+
+  // Step 1: Look up order_id WITHOUT acquiring a row lock on payment_attempts first.
+  // Both finalizeV5PayOrderPayment() and manualReleaseOrder() MUST lock `orders` BEFORE
+  // locking/updating `payment_attempts` so PostgreSQL can never hit an AB-BA deadlock (40P01).
+  const attemptLookupRes = await query(
+    'SELECT order_id FROM payment_attempts WHERE merchant_order_no = $1 LIMIT 1;',
+    [cleanOrderNo]
+  );
+  if (attemptLookupRes.rows.length === 0) {
+    throw makeHttpError(`Payment attempt ${cleanOrderNo} not found.`, 404);
+  }
+  const targetOrderId = attemptLookupRes.rows[0].order_id;
 
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
 
+    // Step 2: Lock `orders` FIRST (matches manualReleaseOrder's lock order)
+    const orderRes = await client.query(
+      'SELECT * FROM orders WHERE id = $1 FOR UPDATE;',
+      [targetOrderId]
+    );
+    if (orderRes.rows.length === 0) {
+      await client.query('ROLLBACK');
+      throw makeHttpError(`Order ${targetOrderId} not found.`, 404);
+    }
+    const order = orderRes.rows[0];
+    const orderStatus = String(order.status || '').toLowerCase();
+    orderStatusForReturn = order.status || null;
+    const allowedSettleStatuses = ['in_wash', 'ready_for_delivery', 'ready_for_pickup'];
+
+    // Step 3: Lock `payment_attempts` SECOND (now safely serialized under the `orders` lock)
     const attemptRes = await client.query(
       'SELECT * FROM payment_attempts WHERE merchant_order_no = $1 FOR UPDATE;',
       [cleanOrderNo]
@@ -1370,24 +1411,11 @@ export async function finalizeV5PayOrderPayment({
     }
     const attempt = attemptRes.rows[0];
     const attemptChannel = attempt.channel || 'kiosk';
-    const isOnlinePrepay = attemptChannel === 'online_tracker';
     stationIdForLog = attempt.station_id;
     orderIdForLog = attempt.order_id;
     modeForLog = attempt.mode || 'sandbox';
     settledAmount = Number(attempt.amount);
     attemptChannelForLog = attemptChannel;
-
-    const orderRes = await client.query(
-      'SELECT * FROM orders WHERE id = $1 FOR UPDATE;',
-      [attempt.order_id]
-    );
-    if (orderRes.rows.length === 0) {
-      await client.query('ROLLBACK');
-      throw makeHttpError(`Order ${attempt.order_id} not found.`, 404);
-    }
-    const order = orderRes.rows[0];
-    const orderStatus = String(order.status || '').toLowerCase();
-    const allowedSettleStatuses = ['in_wash', 'ready_for_delivery', 'ready_for_pickup'];
 
     const numericPaid = Number(paidAmount);
     if (
@@ -1411,85 +1439,173 @@ export async function finalizeV5PayOrderPayment({
 
     if (Boolean(order.is_paid)) {
       wasAlreadyPaid = true;
+      finalPayRef = cleanTransId || attempt.provider_trans_id || cleanOrderNo;
+
+      // Detect if a DIFFERENT settlement already paid this order (e.g. operator Manual Pay & Unlock
+      // won the race right before V5Pay confirmed the customer's QR payment).
+      if (attempt.status !== 'paid') {
+        const priorPayRes = await client.query(
+          `SELECT id, payment_provider, payment_method, reference_number, amount, paid_at
+           FROM payments
+           WHERE order_id = $1 AND status = 'paid'
+           ORDER BY paid_at DESC, id DESC
+           LIMIT 1;`,
+          [order.id]
+        );
+        const priorPay = priorPayRes.rows[0] || null;
+        if (priorPay) {
+          priorProviderForDup = priorPay.payment_provider || 'unknown';
+          if (priorPay.reference_number) {
+            priorReferenceForDup = priorPay.reference_number;
+          }
+        }
+        if (!priorReferenceForDup && order.payment_reference) {
+          priorReferenceForDup = order.payment_reference;
+        }
+
+        const matchesCleanTrans = Boolean(
+          cleanTransId && priorReferenceForDup && priorReferenceForDup === cleanTransId
+        );
+        const matchesOrderNo = Boolean(
+          priorReferenceForDup && priorReferenceForDup === cleanOrderNo
+        );
+        const settledBySameV5PayAttempt =
+          priorProviderForDup === 'v5pay' && (matchesCleanTrans || matchesOrderNo);
+
+        if (!settledBySameV5PayAttempt) {
+          duplicatePaymentDetected = true;
+        }
+      }
+
+      let summaryToSave = cleanSummary;
+      if (duplicatePaymentDetected) {
+        const alertPrefix = `DUPLICATE PAYMENT ALERT: Order already paid via ${priorProviderForDup} (Ref: ${priorReferenceForDup || 'N/A'}). Refund review required.`;
+        if (cleanSummary) {
+          summaryToSave = `${alertPrefix} ${cleanSummary}`.slice(0, 500);
+        } else {
+          summaryToSave = alertPrefix.slice(0, 500);
+        }
+      }
+
+      // Still record payment_attempts.status = 'paid' so confirmed V5Pay money is never lost
+      // from payment records even when the order was already settled manually.
       await client.query(
         `UPDATE payment_attempts
          SET status = 'paid',
              provider_trans_id = COALESCE($1, provider_trans_id),
              paid_at = COALESCE(paid_at, CURRENT_TIMESTAMP),
+             raw_response_summary = COALESCE($2, raw_response_summary),
              updated_at = CURRENT_TIMESTAMP
-         WHERE id = $2;`,
-        [cleanTransId, attempt.id]
+         WHERE id = $3;`,
+        [cleanTransId, summaryToSave, attempt.id]
       );
       await client.query('COMMIT');
-      return {
-        alreadyPaid: true,
-        orderId: order.id,
-        merchantOrderNo: cleanOrderNo,
-      };
+    } else {
+      if (!allowedSettleStatuses.includes(orderStatus)) {
+        await client.query('ROLLBACK');
+        await recordStationPaymentLog({
+          stationId: attempt.station_id,
+          orderId: attempt.order_id,
+          provider: 'v5pay',
+          mode: modeForLog,
+          eventType: 'payment_confirmed',
+          status: 'failed',
+          referenceId: cleanOrderNo,
+          responseSummary: `Blocked settlement for order in invalid status '${order.status}'.`,
+        });
+        throw makeHttpError(`Cannot settle payment for order in status '${order.status}'.`, 409);
+      }
+
+      finalPayRef = cleanTransId || attempt.provider_trans_id || cleanOrderNo;
+
+      await client.query(
+        `UPDATE payment_attempts
+         SET status = 'paid',
+             provider_trans_id = COALESCE($1, provider_trans_id),
+             paid_at = CURRENT_TIMESTAMP,
+             raw_response_summary = COALESCE($2, raw_response_summary),
+             updated_at = CURRENT_TIMESTAMP
+         WHERE id = $3;`,
+        [cleanTransId, cleanSummary, attempt.id]
+      );
+
+      // Settle payment ONLY (is_paid = TRUE, payment_reference) while leaving status='ready_for_pickup'
+      // and compartment 'occupied' until the kiosk confirms physical door unlock via POST /api/orders/:id/pickup-unlocked.
+      await client.query(
+        `UPDATE orders
+         SET is_paid = TRUE,
+             payment_reference = $1,
+             updated_at = CURRENT_TIMESTAMP
+         WHERE id = $2;`,
+        [finalPayRef, order.id]
+      );
+
+      const ledgerMethod = attempt.product_type === 'GCASH_ONLINE' ? 'gcash' : 'qrph';
+      await client.query(
+        `INSERT INTO payments (
+           order_id, station_id, operator_id, amount, payment_method, payment_provider,
+           reference_number, status, paid_at
+         )
+         VALUES ($1, $2, $3, $4, $5, 'v5pay', $6, 'paid', CURRENT_TIMESTAMP);`,
+        [
+          order.id,
+          order.station_id,
+          order.operator_id || attempt.operator_id || null,
+          attempt.amount,
+          ledgerMethod,
+          finalPayRef,
+        ]
+      );
+
+      await client.query('COMMIT');
     }
-
-    if (!allowedSettleStatuses.includes(orderStatus)) {
-      await client.query('ROLLBACK');
-      await recordStationPaymentLog({
-        stationId: attempt.station_id,
-        orderId: attempt.order_id,
-        provider: 'v5pay',
-        mode: modeForLog,
-        eventType: 'payment_confirmed',
-        status: 'failed',
-        referenceId: cleanOrderNo,
-        responseSummary: `Blocked settlement for order in invalid status '${order.status}'.`,
-      });
-      throw makeHttpError(`Cannot settle payment for order in status '${order.status}'.`, 409);
-    }
-
-    finalPayRef = cleanTransId || attempt.provider_trans_id || cleanOrderNo;
-
-    await client.query(
-      `UPDATE payment_attempts
-       SET status = 'paid',
-           provider_trans_id = COALESCE($1, provider_trans_id),
-           paid_at = CURRENT_TIMESTAMP,
-           raw_response_summary = COALESCE($2, raw_response_summary),
-           updated_at = CURRENT_TIMESTAMP
-       WHERE id = $3;`,
-      [cleanTransId, cleanSummary, attempt.id]
-    );
-
-    // Settle payment ONLY (is_paid = TRUE, payment_reference) while leaving status='ready_for_pickup'
-    // and compartment 'occupied' until the kiosk confirms physical door unlock via POST /api/orders/:id/pickup-unlocked.
-    await client.query(
-      `UPDATE orders
-       SET is_paid = TRUE,
-           payment_reference = $1,
-           updated_at = CURRENT_TIMESTAMP
-       WHERE id = $2;`,
-      [finalPayRef, order.id]
-    );
-
-    const ledgerMethod = attempt.product_type === 'GCASH_ONLINE' ? 'gcash' : 'qrph';
-    await client.query(
-      `INSERT INTO payments (
-         order_id, station_id, operator_id, amount, payment_method, payment_provider,
-         reference_number, status, paid_at
-       )
-       VALUES ($1, $2, $3, $4, $5, 'v5pay', $6, 'paid', CURRENT_TIMESTAMP);`,
-      [
-        order.id,
-        order.station_id,
-        order.operator_id || attempt.operator_id || null,
-        attempt.amount,
-        ledgerMethod,
-        finalPayRef,
-      ]
-    );
-
-    await client.query('COMMIT');
   } catch (err) {
     await client.query('ROLLBACK').catch(() => {});
     throw err;
   } finally {
     client.release();
+  }
+
+  if (wasAlreadyPaid) {
+    if (duplicatePaymentDetected) {
+      await recordStationPaymentLog({
+        stationId: stationIdForLog,
+        orderId: orderIdForLog,
+        provider: 'v5pay',
+        mode: modeForLog,
+        eventType: 'duplicate_payment_alert',
+        status: 'warning',
+        httpStatus: 200,
+        referenceId: finalPayRef,
+        responseSummary: `DUPLICATE PAYMENT ALERT: V5Pay confirmed PHP ${settledAmount.toFixed(2)} (orderNo ${cleanOrderNo}, transId ${cleanTransId || 'N/A'}), but Order ${orderIdForLog} was already paid via ${priorProviderForDup} (Ref: ${priorReferenceForDup || 'N/A'}). Refund review required.`,
+      });
+
+      await recordSystemLog({
+        category: 'error',
+        sourceId: stationIdForLog || orderIdForLog,
+        tag: 'Duplicate Payment',
+        severity: 'warning',
+        message: `[${stationIdForLog || 'KIOSK'}] Duplicate payment detected for Order ${orderIdForLog}: V5Pay settled PHP ${settledAmount.toFixed(2)} (Ref: ${finalPayRef}), but order was already settled via ${priorProviderForDup} (Ref: ${priorReferenceForDup || 'N/A'}). Operator refund required.`,
+        details: {
+          orderId: orderIdForLog,
+          stationId: stationIdForLog,
+          amount: settledAmount,
+          merchantOrderNo: cleanOrderNo,
+          providerTransId: cleanTransId,
+          priorProvider: priorProviderForDup,
+          priorReference: priorReferenceForDup,
+          orderStatus: orderStatusForReturn,
+        },
+      });
+    }
+
+    return {
+      alreadyPaid: true,
+      duplicatePaymentDetected,
+      orderId: orderIdForLog,
+      orderStatus: orderStatusForReturn,
+      merchantOrderNo: cleanOrderNo,
+    };
   }
 
   await recordStationPaymentLog({
@@ -1506,7 +1622,9 @@ export async function finalizeV5PayOrderPayment({
 
   return {
     alreadyPaid: false,
+    duplicatePaymentDetected: false,
     orderId: orderIdForLog,
+    orderStatus: orderStatusForReturn,
     merchantOrderNo: cleanOrderNo,
     referenceNumber: finalPayRef,
     amount: settledAmount,
@@ -1717,17 +1835,35 @@ export async function getOrderPaymentStatus(orderId) {
           if (apiRes.ok && respCode === '1000' && verifyV5PaySignature(json, secretKey, signType)) {
             const qStatus = Number(json.status);
             if (qStatus === 2) {
-              await finalizeV5PayOrderPayment({
+              const finalizeResult = await finalizeV5PayOrderPayment({
                 merchantOrderNo: attempt.merchant_order_no,
                 providerTransId: json.transId || json.transactionId || null,
                 paidAmount: json.amount,
                 currency: json.currency || 'PHP',
                 rawSummary: `Query status=2${json.message ? ' ' + json.message : ''}`,
               });
+
+              // Always return the live orderStatus after finalizeV5PayOrderPayment finishes so
+              // handleGetOrderPaymentStatus still blocks a duplicate physical door unlock if an
+              // operator ran Manual Pay & Unlock while the V5Pay HTTP query was in flight.
+              let liveOrderStatus = null;
+              if (finalizeResult && finalizeResult.orderStatus) {
+                liveOrderStatus = finalizeResult.orderStatus;
+              } else {
+                const latestOrderRes = await query(
+                  'SELECT status FROM orders WHERE id = $1 LIMIT 1;',
+                  [order.id]
+                );
+                if (latestOrderRes.rows[0] && latestOrderRes.rows[0].status) {
+                  liveOrderStatus = latestOrderRes.rows[0].status;
+                }
+              }
+
               return {
                 orderId: order.id,
                 isPaid: true,
                 status: 'paid',
+                orderStatus: liveOrderStatus,
                 merchantOrderNo: attempt.merchant_order_no,
               };
             }
@@ -2142,7 +2278,10 @@ export async function listOperatorPaymentRecords(
       LEFT JOIN LATERAL (
         SELECT payment_method, reference_number, paid_at
         FROM payments
-        WHERE order_id = pa.order_id AND status = 'paid' AND pa.status = 'paid'
+        WHERE order_id = pa.order_id
+          AND status = 'paid'
+          AND pa.status = 'paid'
+          AND COALESCE(payment_provider, 'v5pay') <> 'manual_override'
         ORDER BY paid_at DESC, id DESC
         LIMIT 1
       ) p_match ON TRUE
@@ -2197,9 +2336,12 @@ export async function listOperatorPaymentRecords(
       LEFT JOIN operator_payment_accounts opa ON opa.id = s.payment_account_id
       WHERE COALESCE(p.operator_id, o.operator_id, s.operator_id) = $1
         AND p.status = 'paid'
-        AND NOT EXISTS (
-          SELECT 1 FROM payment_attempts pa2
-          WHERE pa2.order_id = p.order_id AND pa2.status = 'paid'
+        AND (
+          p.payment_provider = 'manual_override'
+          OR NOT EXISTS (
+            SELECT 1 FROM payment_attempts pa2
+            WHERE pa2.order_id = p.order_id AND pa2.status = 'paid'
+          )
         )
     )
   `;

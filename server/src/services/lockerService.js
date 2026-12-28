@@ -90,11 +90,27 @@ export async function markCompartmentOccupied(stationId, boxNumber, orderId, dbC
   return result.rows[0];
 }
 
-// Marks a compartment available when customer completes pickup (participates in caller transaction when dbClient is supplied)
-export async function markCompartmentAvailable(stationId, boxNumber, dbClient = null) {
+// Marks a compartment available when an order leaves that box (participates in caller transaction when dbClient is supplied).
+// When expectedOrderId is passed, only clears the compartment if it still belongs to that exact order,
+// preventing a delayed weigh-in/intake on Order A from wiping a box now occupied by Order B.
+export async function markCompartmentAvailable(stationId, boxNumber, dbClient = null, expectedOrderId = null) {
   const execQuery = dbClient
     ? (text, params) => dbClient.query(text, params)
     : query;
+
+  if (expectedOrderId) {
+    const guardedSql = `
+      UPDATE locker_compartments
+      SET status = 'available', current_order_id = NULL, updated_at = CURRENT_TIMESTAMP
+      WHERE UPPER(station_id) = UPPER($1)
+        AND box_number = $2
+        AND current_order_id = $3
+      RETURNING *;
+    `;
+    const guardedResult = await execQuery(guardedSql, [stationId, boxNumber, expectedOrderId]);
+    return guardedResult.rows[0] || null;
+  }
+
   const sql = `
     UPDATE locker_compartments
     SET status = 'available', current_order_id = NULL, updated_at = CURRENT_TIMESTAMP
@@ -1079,10 +1095,17 @@ export async function updateStationDoorSensors(stationId, doorsMap) {
     throw err;
   }
 
-  const boxNumbers = [];
-  const openFlags = [];
   const keys = Object.keys(doorsMap);
+  // Protect the server from oversized payloads (a physical locker cabinet has at most 50 doors).
+  if (keys.length > 100) {
+    const err = new Error('Too many door sensor entries provided (maximum 100 keys).');
+    err.statusCode = 400;
+    throw err;
+  }
 
+  // Deduplicate normalized box numbers using a Map (e.g., "1" and "01" both normalize to "01")
+  // so PostgreSQL's batch UNNEST update never receives duplicate rows for the same compartment.
+  const dedupedDoors = new Map();
   for (let i = 0; i < keys.length; i += 1) {
     const rawKey = keys[i];
     const parsedNum = parseInt(String(rawKey).trim(), 10);
@@ -1091,14 +1114,20 @@ export async function updateStationDoorSensors(stationId, doorsMap) {
     }
     const normBox = String(parsedNum).padStart(2, '0');
     const isOpen = Boolean(doorsMap[rawKey]);
-    boxNumbers.push(normBox);
-    openFlags.push(isOpen);
+    dedupedDoors.set(normBox, isOpen);
   }
 
-  if (boxNumbers.length === 0) {
+  if (dedupedDoors.size === 0) {
     const err = new Error('No valid door sensor entries were provided.');
     err.statusCode = 400;
     throw err;
+  }
+
+  const boxNumbers = [];
+  const openFlags = [];
+  for (const [boxNumber, isOpen] of dedupedDoors.entries()) {
+    boxNumbers.push(boxNumber);
+    openFlags.push(isOpen);
   }
 
   await touchStationHeartbeat(normStationId);

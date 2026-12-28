@@ -1673,3 +1673,654 @@ describe('6. Phase 3 Medium Hardening, Observability & Safeguards Tests', () => 
     assert.equal(Number(publicRes.json.data.service_charge), 390);
   });
 });
+
+// ==============================================================================
+// 7. PHASE 4 REGRESSION TESTS (PHONE VALIDATION, COMPARTMENT OWNERSHIP,
+//    MANUAL RELEASE, DUPLICATE-UNLOCK GUARD, DOOR SENSORS, SETTINGS & ANALYTICS)
+// ==============================================================================
+describe('7. Phase 4 Regression Tests', () => {
+  let stationP4Token;
+  let stationP5Token;
+  let freshRiderAToken;
+  let orderAId;
+  let orderBId;
+
+  // Helper: syncs and binds a clean station to a chosen operator, returning its device token
+  async function provisionBoundStation(stationId, stationName, operatorId) {
+    const syncRes = await api('/api/stations/sync', {
+      method: 'POST',
+      kiosk: true,
+      body: {
+        stationId,
+        stationName,
+        locationTag: 'Phase 4 QA Floor',
+        totalDoors: 4,
+        doorSizes: { 1: 'small', 2: 'medium', 3: 'medium', 4: 'large' },
+      },
+    });
+    assert.equal(syncRes.status, 200);
+
+    const pairReq = await api('/api/stations/pair-request', {
+      method: 'POST',
+      token: superAdminToken,
+      body: {
+        stationId,
+        stationName,
+        address: 'Phase 4 QA Floor',
+        totalDoors: 4,
+        operatorId,
+      },
+    });
+    assert.equal(pairReq.status, 200);
+
+    const pairConfirm = await api('/api/stations/pair-confirm', {
+      method: 'POST',
+      kiosk: true,
+      body: { stationId, pairingCode: pairReq.json.data.pairing_code },
+    });
+    assert.equal(pairConfirm.status, 200);
+    return pairConfirm.json.deviceToken;
+  }
+
+  it('Enforces V5Pay Philippine mobile format on drop-off and returns null (never guessed 180/4.5) when verify-pin amount/weight are unset', async () => {
+    stationP4Token = await provisionBoundStation('TEST-P4', 'Phase 4 Hub', operatorAId);
+
+    // Re-login Rider A (whose token was revoked by password reset in Suite 5)
+    const riderLogin = await api('/api/auth/rider/login', {
+      method: 'POST',
+      body: { email: 'rider.alpha@smartlocker.test', password: 'NewRiderPassword99!' },
+    });
+    assert.equal(riderLogin.status, 200);
+    freshRiderAToken = riderLogin.json.token;
+
+    // Invalid 10+ digit non-Philippine or malformed phone numbers must be rejected (400)
+    const badPhones = ['1234567890', '08123456789', '+14155552671', '0917abc1234', '091712345678'];
+    for (const badPhone of badPhones) {
+      const res = await api('/api/orders/dropoff', {
+        method: 'POST',
+        stationToken: stationP4Token,
+        body: {
+          customerName: 'Phone Check',
+          contactNumber: badPhone,
+          stationId: 'TEST-P4',
+          serviceTier: 'Full Service',
+          serviceSize: 'Small',
+        },
+      });
+      assert.equal(res.status, 400, `Expected 400 for invalid phone "${badPhone}", got ${res.status}`);
+    }
+
+    // Valid V5Pay-compatible Philippine formats must be accepted (201)
+    const validPhones = ['09171234567', '+63 (917) 234-5678', '639181234567', '9191234567'];
+    for (let i = 0; i < validPhones.length; i += 1) {
+      const res = await api('/api/orders/dropoff', {
+        method: 'POST',
+        stationToken: stationP4Token,
+        body: {
+          customerName: `Valid PH User ${i + 1}`,
+          contactNumber: validPhones[i],
+          stationId: 'TEST-P4',
+          serviceTier: 'Full Service',
+          serviceSize: 'Small',
+        },
+      });
+      assert.equal(res.status, 201, `Expected 201 for valid PH phone "${validPhones[i]}", got ${res.status}`);
+      // Collect immediately so Box #01 is free for the next format check
+      const collectRes = await api(`/api/orders/${res.json.data.orderId}/collect`, {
+        method: 'POST',
+        token: freshRiderAToken,
+      });
+      assert.equal(collectRes.status, 200);
+    }
+
+    // Verify buildPickupVerifyPayload does NOT return guessed 180.00 / 4.5 when amount & weight_kg are null
+    const unsetOrderId = 'ORD-P4UNSET00001';
+    const prefId = db.seq.order_preferences++;
+    db.order_preferences.push({
+      id: prefId,
+      service_tier: 'Full Service',
+      service_size: 'Medium',
+      temperature: 'Cold',
+      special_instructions: '',
+    });
+    db.orders.push({
+      id: unsetOrderId,
+      customer_id: db.customers[0].id,
+      preference_id: prefId,
+      station_id: 'TEST-P4',
+      operator_id: operatorAId,
+      compartment_number: '03',
+      dropoff_box_number: '03',
+      pickup_box_number: '03',
+      status: 'ready_for_pickup',
+      claim_pin: '774411',
+      tracking_token: 'tok_unset_test_0001',
+      weight_kg: null,
+      amount: null,
+      is_paid: false,
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    });
+
+    const verifyUnset = await api('/api/orders/verify-pin', {
+      method: 'POST',
+      stationToken: stationP4Token,
+      body: { pin: '774411', stationId: 'TEST-P4' },
+    });
+    assert.equal(verifyUnset.status, 200);
+    assert.equal(verifyUnset.json.data.amount, null);
+    assert.equal(verifyUnset.json.data.weightKg, null);
+
+    // Clean up synthetic unset test order so analytics counts remain clean
+    db.orders = db.orders.filter((o) => o.id !== unsetOrderId);
+  });
+
+  it('Compartment ownership protection: weigh-in on Order A does NOT wipe Box #01 after Order B occupies Box #01', async () => {
+    // 1. Order A drops off into Small Box #01
+    const dropA = await api('/api/orders/dropoff', {
+      method: 'POST',
+      stationToken: stationP4Token,
+      body: {
+        customerName: 'Order A Owner',
+        contactNumber: '09171110001',
+        stationId: 'TEST-P4',
+        serviceTier: 'Full Service',
+        serviceSize: 'Small',
+      },
+    });
+    assert.equal(dropA.status, 201);
+    assert.equal(dropA.json.data.boxNumber, '01');
+    orderAId = dropA.json.data.orderId;
+
+    // 2. Rider collects Order A -> Box #01 becomes available again
+    const collectA = await api(`/api/orders/${orderAId}/collect`, {
+      method: 'POST',
+      token: freshRiderAToken,
+    });
+    assert.equal(collectA.status, 200);
+
+    // 3. New customer Order B immediately drops off into Small Box #01
+    const dropB = await api('/api/orders/dropoff', {
+      method: 'POST',
+      stationToken: stationP4Token,
+      body: {
+        customerName: 'Order B Occupant',
+        contactNumber: '09172220002',
+        stationId: 'TEST-P4',
+        serviceTier: 'Full Service',
+        serviceSize: 'Small',
+      },
+    });
+    assert.equal(dropB.status, 201);
+    assert.equal(dropB.json.data.boxNumber, '01');
+    orderBId = dropB.json.data.orderId;
+
+    const comp01BeforeIntake = db.locker_compartments.find(
+      (c) => c.station_id === 'TEST-P4' && c.box_number === '01'
+    );
+    assert.equal(comp01BeforeIntake.status, 'occupied');
+    assert.equal(comp01BeforeIntake.current_order_id, orderBId);
+
+    // 4. Operator A runs weigh-in on Order A -> MUST NOT wipe Box #01 owned by Order B!
+    const intakeA = await api(`/api/orders/${orderAId}/intake`, {
+      method: 'POST',
+      token: operatorAToken,
+      body: { weightKg: 5, amount: 250 },
+    });
+    assert.equal(intakeA.status, 200);
+    assert.equal(intakeA.json.data.status, 'in_wash');
+
+    const comp01AfterIntake = db.locker_compartments.find(
+      (c) => c.station_id === 'TEST-P4' && c.box_number === '01'
+    );
+    assert.equal(comp01AfterIntake.status, 'occupied');
+    assert.equal(comp01AfterIntake.current_order_id, orderBId);
+  });
+
+  it('Manual Pay & Unlock validates inputs/tenant, atomically settles & frees box, and duplicate-unlock guards block completed orders', async () => {
+    // Advance Order A to ready_for_pickup in Box #02
+    const readyA = await api(`/api/orders/${orderAId}/ready-for-delivery`, {
+      method: 'POST',
+      token: operatorAToken,
+    });
+    assert.equal(readyA.status, 200);
+
+    const deliverA = await api(`/api/orders/${orderAId}/deliver`, {
+      method: 'POST',
+      token: freshRiderAToken,
+      body: { stationId: 'TEST-P4', boxNumber: '02' },
+    });
+    assert.equal(deliverA.status, 200);
+
+    // Seed an open waiting V5Pay attempt to confirm manual release expires it
+    const waitingAttempt = {
+      id: db.seq.payment_attempts++,
+      order_id: orderAId,
+      station_id: 'TEST-P4',
+      operator_id: operatorAId,
+      channel: 'kiosk',
+      product_type: 'QRPH_GCASH',
+      merchant_order_no: 'PAYMANUALWAIT001',
+      amount: 250,
+      status: 'waiting',
+      created_at: new Date().toISOString(),
+    };
+    db.payment_attempts.push(waitingAttempt);
+
+    // 1. Missing or too-short referenceNumber for non-cash method (gcash_manual) -> 400
+    const missingRef = await api(`/api/orders/${orderAId}/manual-release`, {
+      method: 'POST',
+      token: operatorAToken,
+      body: {
+        paymentMethod: 'gcash_manual',
+        referenceNumber: '12',
+        reason: 'v5pay_down',
+      },
+    });
+    assert.equal(missingRef.status, 400);
+
+    // 2. Invalid payment method -> 400
+    const badMethod = await api(`/api/orders/${orderAId}/manual-release`, {
+      method: 'POST',
+      token: operatorAToken,
+      body: {
+        paymentMethod: 'crypto',
+        referenceNumber: 'REF-12345',
+        reason: 'v5pay_down',
+      },
+    });
+    assert.equal(badMethod.status, 400);
+
+    // 3. Cross-tenant Operator B cannot release Operator A's order -> 403
+    const crossTenantRelease = await api(`/api/orders/${orderAId}/manual-release`, {
+      method: 'POST',
+      token: operatorBToken,
+      body: {
+        paymentMethod: 'gcash_manual',
+        referenceNumber: 'GCASH-ATTACK-001',
+        reason: 'v5pay_down',
+      },
+    });
+    assert.ok(crossTenantRelease.status === 403 || crossTenantRelease.status === 404);
+
+    // 4. Operator A executes valid Manual Pay & Unlock
+    const releaseOk = await api(`/api/orders/${orderAId}/manual-release`, {
+      method: 'POST',
+      token: operatorAToken,
+      body: {
+        paymentMethod: 'gcash_manual',
+        referenceNumber: 'GCASH-REF-99881',
+        reason: 'v5pay_down',
+        note: 'Customer showed transfer receipt',
+        unlockDoor: true,
+      },
+    });
+    assert.equal(releaseOk.status, 200);
+    assert.equal(releaseOk.json.data.boxNumber, '02');
+    assert.equal(releaseOk.json.data.remoteUnlockQueued, true);
+
+    // Verify atomic settlement effects: order completed+paid, manual payment saved, box freed, waiting attempt expired
+    const settledOrder = db.orders.find((o) => o.id === orderAId);
+    assert.equal(settledOrder.is_paid, true);
+    assert.equal(settledOrder.status, 'completed');
+    assert.equal(settledOrder.payment_reference, 'GCASH-REF-99881');
+
+    const manualPayment = db.payments.find(
+      (p) => p.order_id === orderAId && p.payment_provider === 'manual_override'
+    );
+    assert.ok(manualPayment, 'Expected manual_override payment ledger row');
+    assert.equal(manualPayment.payment_method, 'gcash_manual');
+    assert.equal(manualPayment.reference_number, 'GCASH-REF-99881');
+    assert.equal(Number(manualPayment.amount), 250);
+
+    const comp02 = db.locker_compartments.find(
+      (c) => c.station_id === 'TEST-P4' && c.box_number === '02'
+    );
+    assert.equal(comp02.status, 'available');
+    assert.equal(comp02.current_order_id, null);
+
+    assert.equal(waitingAttempt.status, 'expired');
+
+    // 5. Duplicate-unlock guard: BOTH payment/status AND payment/init refuse to return isPaid: true for completed Order A
+    const statusAfterComplete = await api(`/api/orders/${orderAId}/payment/status`, {
+      stationToken: stationP4Token,
+    });
+    assert.equal(statusAfterComplete.status, 200);
+    assert.equal(statusAfterComplete.json.data.isPaid, false);
+    assert.equal(statusAfterComplete.json.data.alreadyCompleted, true);
+
+    const initAfterComplete = await api(`/api/orders/${orderAId}/payment/init`, {
+      method: 'POST',
+      stationToken: stationP4Token,
+      body: {},
+    });
+    assert.equal(initAfterComplete.status, 409);
+    assert.equal(initAfterComplete.json.alreadyCompleted, true);
+    assert.equal(initAfterComplete.json.data.alreadyCompleted, true);
+    assert.equal(initAfterComplete.json.data.isPaid, false);
+  });
+
+  it('Live door sensors: bound station token deduplicates "1"/"01" and updates own station, while another station token is rejected (403)', async () => {
+    stationP5Token = await provisionBoundStation('TEST-P5', 'Phase 4 Other Hub', operatorBId);
+
+    // 1. Bound station TEST-P4 updates sensors with duplicate keys "1" and "01" (last value wins -> true)
+    const sensorRes = await api('/api/stations/TEST-P4/door-sensors', {
+      method: 'POST',
+      stationToken: stationP4Token,
+      body: {
+        doors: {
+          '1': false,
+          '01': true,
+          '2': false,
+          '99': true, // Out of range (1..50), ignored safely
+        },
+      },
+    });
+    assert.equal(sensorRes.status, 200);
+    assert.equal(sensorRes.json.updatedCount, 2);
+
+    const comp01 = db.locker_compartments.find((c) => c.station_id === 'TEST-P4' && c.box_number === '01');
+    const comp02 = db.locker_compartments.find((c) => c.station_id === 'TEST-P4' && c.box_number === '02');
+    assert.equal(comp01.is_door_open, true);
+    assert.equal(comp02.is_door_open, false);
+
+    // 2. Oversized sensor payload (> 100 keys) is rejected with 400
+    const oversizedDoors = {};
+    for (let i = 1; i <= 105; i += 1) {
+      oversizedDoors[String(i)] = false;
+    }
+    const tooManyRes = await api('/api/stations/TEST-P4/door-sensors', {
+      method: 'POST',
+      stationToken: stationP4Token,
+      body: { doors: oversizedDoors },
+    });
+    assert.equal(tooManyRes.status, 400);
+
+    // 3. Another station's bound token (TEST-P5) targeting TEST-P4 must be rejected (403)
+    const crossStationSensor = await api('/api/stations/TEST-P4/door-sensors', {
+      method: 'POST',
+      stationToken: stationP5Token,
+      body: { doors: { '01': false } },
+    });
+    assert.equal(crossStationSensor.status, 403);
+    assert.equal(comp01.is_door_open, true);
+  });
+
+  it('Operator settings (PATCH /api/auth/me) persists profile updates and Locker Analytics isolates tenants after station reassignment', async () => {
+    // 1. PATCH /api/auth/me updates Operator A profile & support hotline fields cleanly
+    const patchMe = await api('/api/auth/me', {
+      method: 'PATCH',
+      token: operatorAToken,
+      body: {
+        name: 'Operator Alpha Laundry',
+        phone: '09171112222',
+        hotlineNumber: '(02) 8555-1234',
+        supportHours: 'Daily 7:00 AM - 10:00 PM',
+        businessAddress: 'Unit 4B, Quezon Ave, Manila',
+      },
+    });
+    assert.equal(patchMe.status, 200);
+    assert.equal(patchMe.json.operator.name, 'Operator Alpha Laundry');
+    assert.equal(patchMe.json.operator.hotlineNumber, '(02) 8555-1234');
+    assert.equal(patchMe.json.operator.supportHours, 'Daily 7:00 AM - 10:00 PM');
+    assert.equal(patchMe.json.operator.businessAddress, 'Unit 4B, Quezon Ave, Manila');
+
+    // Verify GET /api/auth/me reflects saved values
+    const getMe = await api('/api/auth/me', { token: operatorAToken });
+    assert.equal(getMe.status, 200);
+    assert.equal(getMe.json.operator.hotlineNumber, '(02) 8555-1234');
+
+    // Duplicate email owned by Operator B must be rejected (409)
+    const dupEmailRes = await api('/api/auth/me', {
+      method: 'PATCH',
+      token: operatorAToken,
+      body: { email: 'beta@smartlocker.test' },
+    });
+    assert.equal(dupEmailRes.status, 409);
+
+    // 2. Before reassignment, Operator A sees TEST-P4's ₱250 manual revenue in Locker Analytics
+    const analyticsBeforeA = await api('/api/orders/analytics/lockers?range=30d', {
+      token: operatorAToken,
+    });
+    assert.equal(analyticsBeforeA.status, 200);
+    const p4BeforeA = analyticsBeforeA.json.data.lockers.find((l) => l.stationId === 'TEST-P4');
+    assert.ok(p4BeforeA, 'Expected Operator A to see TEST-P4 before reassignment');
+    assert.equal(p4BeforeA.revenue, 250);
+    assert.equal(p4BeforeA.manualRevenue, 250);
+    assert.equal(p4BeforeA.paidTransactions, 1);
+
+    // 3. Super Admin unbinds TEST-P4 (force: true because Box #01 still holds Order B) and reassigns it to Operator B
+    const unbindP4 = await api('/api/stations/TEST-P4/unbind', {
+      method: 'POST',
+      token: superAdminToken,
+      body: { force: true },
+    });
+    assert.equal(unbindP4.status, 200);
+
+    await provisionBoundStation('TEST-P4', 'Phase 4 Hub (Reassigned)', operatorBId);
+
+    // 4. Operator B calls GET /api/orders/analytics/lockers -> sees TEST-P4 with ZERO historical Operator A revenue/orders!
+    const analyticsAfterB = await api('/api/orders/analytics/lockers?range=30d', {
+      token: operatorBToken,
+    });
+    assert.equal(analyticsAfterB.status, 200);
+    const p4ForB = analyticsAfterB.json.data.lockers.find((l) => l.stationId === 'TEST-P4');
+    assert.ok(p4ForB, 'Expected Operator B to see newly assigned TEST-P4');
+    assert.equal(p4ForB.revenue, 0);
+    assert.equal(p4ForB.v5payRevenue, 0);
+    assert.equal(p4ForB.manualRevenue, 0);
+    assert.equal(p4ForB.paidTransactions, 0);
+    assert.equal(p4ForB.orderVolume, 0);
+    assert.equal(p4ForB.completedOrders, 0);
+
+    // 5. Record a new paid order for Operator B on TEST-P4 -> Operator B sees ONLY their own ₱320 revenue
+    const opBOrderId = 'ORD-P4OPB0000001';
+    db.orders.push({
+      id: opBOrderId,
+      customer_id: db.customers[0].id,
+      preference_id: db.order_preferences[0].id,
+      station_id: 'TEST-P4',
+      operator_id: operatorBId,
+      compartment_number: '04',
+      dropoff_box_number: '04',
+      pickup_box_number: '04',
+      status: 'completed',
+      claim_pin: '882211',
+      tracking_token: 'tok_opb_test_0001',
+      weight_kg: 6,
+      amount: 320,
+      is_paid: true,
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    });
+    db.payments.push({
+      id: db.seq.payments++,
+      order_id: opBOrderId,
+      station_id: 'TEST-P4',
+      operator_id: operatorBId,
+      amount: 320,
+      payment_method: 'qrph',
+      payment_provider: 'v5pay',
+      reference_number: 'V5-OPB-001',
+      status: 'paid',
+      paid_at: new Date().toISOString(),
+      created_at: new Date().toISOString(),
+    });
+
+    const analyticsAfterBOwnSale = await api('/api/orders/analytics/lockers?range=30d', {
+      token: operatorBToken,
+    });
+    assert.equal(analyticsAfterBOwnSale.status, 200);
+    const p4WithBOwnSale = analyticsAfterBOwnSale.json.data.lockers.find((l) => l.stationId === 'TEST-P4');
+    assert.equal(p4WithBOwnSale.revenue, 320);
+    assert.equal(p4WithBOwnSale.v5payRevenue, 320);
+    assert.equal(p4WithBOwnSale.manualRevenue, 0);
+    assert.equal(p4WithBOwnSale.paidTransactions, 1);
+    assert.equal(p4WithBOwnSale.orderVolume, 1);
+    assert.equal(p4WithBOwnSale.completedOrders, 1);
+  });
+
+  it('Phase 1 QA regression: rollbackFailedDropoffOrder ownership guard & V5Pay vs manual release race detection + live orderStatus guard', async () => {
+    // 1. Rollback ownership guard: rolling back a stale failed drop-off must NOT wipe a box now owned by another order
+    const newerOwnerOrderId = 'ORD-RB-NEWER-002';
+    const staleFailedOrderId = 'ORD-RB-STALE-001';
+    const box04 = db.locker_compartments.find((c) => c.station_id === 'TEST-P5' && c.box_number === '04');
+    box04.status = 'occupied';
+    box04.current_order_id = newerOwnerOrderId;
+
+    db.orders.push({
+      id: staleFailedOrderId,
+      customer_id: db.customers[0].id,
+      preference_id: db.order_preferences[0].id,
+      station_id: 'TEST-P5',
+      operator_id: operatorBId,
+      compartment_number: '04',
+      dropoff_box_number: '04',
+      pickup_box_number: null,
+      status: 'dropped_off',
+      claim_pin: null,
+      tracking_token: 'tok_rb_stale_0001',
+      weight_kg: null,
+      amount: null,
+      is_paid: false,
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    });
+
+    const rbRes = await api(`/api/orders/${staleFailedOrderId}/hardware-failed`, {
+      method: 'POST',
+      stationToken: stationP5Token,
+      body: { deactivateDoor: true },
+    });
+    assert.equal(rbRes.status, 200);
+    assert.equal(box04.status, 'occupied');
+    assert.equal(box04.current_order_id, newerOwnerOrderId);
+
+    // 2. V5Pay active query vs Manual Pay & Unlock race:
+    // Simulate operator completing manual release WHILE getOrderPaymentStatus's V5Pay query is in flight.
+    const testSecret = 'v5pay_phase1_race_secret_key_001';
+    const acctId = db.seq.operator_payment_accounts++;
+    db.operator_payment_accounts.push({
+      id: acctId,
+      operator_id: operatorBId,
+      provider: 'v5pay',
+      mode: 'sandbox',
+      merchant_name: 'Race QA Merchant',
+      merchant_no: 'MCH-RACE-01',
+      app_key: 'APP-RACE-01',
+      secret_key_encrypted: encryptSecret(testSecret),
+      sign_type: 'HMAC-SHA256',
+      is_enabled: true,
+    });
+
+    const raceOrderId = 'ORD-P1RACE000001';
+    const raceOrder = {
+      id: raceOrderId,
+      customer_id: db.customers[0].id,
+      preference_id: db.order_preferences[0].id,
+      station_id: 'TEST-P5',
+      operator_id: operatorBId,
+      compartment_number: '02',
+      dropoff_box_number: '02',
+      pickup_box_number: '02',
+      status: 'ready_for_pickup',
+      claim_pin: '654321',
+      tracking_token: 'tok_race_test_0001',
+      weight_kg: 5,
+      amount: 210,
+      is_paid: false,
+      payment_reference: null,
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    };
+    db.orders.push(raceOrder);
+
+    const raceAttempt = {
+      id: db.seq.payment_attempts++,
+      order_id: raceOrderId,
+      station_id: 'TEST-P5',
+      operator_id: operatorBId,
+      payment_account_id: acctId,
+      provider: 'v5pay',
+      mode: 'sandbox',
+      channel: 'kiosk',
+      product_type: 'QRPH_GCASH',
+      merchant_order_no: 'PAYRACEACTIVE01',
+      provider_trans_id: null,
+      amount: 210,
+      currency: 'PHP',
+      status: 'waiting',
+      raw_response_summary: null,
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    };
+    db.payment_attempts.push(raceAttempt);
+
+    const originalFetch = global.fetch;
+    global.fetch = async (url, options) => {
+      if (String(url).includes('/cgi/payment/v1/payin/query')) {
+        // Simulate operator Manual Pay & Unlock committing while V5Pay HTTP query is in flight
+        raceOrder.is_paid = true;
+        raceOrder.status = 'completed';
+        raceOrder.payment_reference = 'MANUAL-RACE-REF-77';
+        raceAttempt.status = 'expired';
+        db.payments.push({
+          id: db.seq.payments++,
+          order_id: raceOrderId,
+          station_id: 'TEST-P5',
+          operator_id: operatorBId,
+          amount: 210,
+          payment_method: 'gcash_manual',
+          payment_provider: 'manual_override',
+          reference_number: 'MANUAL-RACE-REF-77',
+          status: 'paid',
+          paid_at: new Date().toISOString(),
+          created_at: new Date().toISOString(),
+        });
+
+        const payload = {
+          code: '1000',
+          status: '2',
+          amount: '210.00',
+          currency: 'PHP',
+          orderNo: 'PAYRACEACTIVE01',
+          transId: 'V5-RACE-TX-99',
+          message: 'SUCCESS',
+        };
+        payload.sign = signV5PayParams(payload, testSecret, 'HMAC-SHA256');
+        return new Response(JSON.stringify(payload), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return originalFetch(url, options);
+    };
+
+    try {
+      const statusRes = await api(`/api/orders/${raceOrderId}/payment/status`, {
+        stationToken: stationP5Token,
+      });
+      assert.equal(statusRes.status, 200);
+      // Must block second door unlock because live orderStatus is 'completed'
+      assert.equal(statusRes.json.data.isPaid, false);
+      assert.equal(statusRes.json.data.alreadyCompleted, true);
+
+      // Must still preserve V5Pay paid attempt record so received gateway funds are never lost
+      assert.equal(raceAttempt.status, 'paid');
+      assert.equal(raceAttempt.provider_trans_id, 'V5-RACE-TX-99');
+
+      // Must record duplicate payment alert in BOTH station_payment_logs and system_logs
+      const dupPayLog = db.station_payment_logs.find(
+        (l) => l.order_id === raceOrderId && l.event_type === 'duplicate_payment_alert'
+      );
+      assert.ok(dupPayLog, 'Expected duplicate_payment_alert in station_payment_logs');
+
+      const dupSysLog = db.system_logs.find(
+        (l) => l.tag === 'Duplicate Payment' && l.severity === 'warning' && l.details && l.details.orderId === raceOrderId
+      );
+      assert.ok(dupSysLog, 'Expected Duplicate Payment warning in system_logs');
+    } finally {
+      global.fetch = originalFetch;
+    }
+  });
+});

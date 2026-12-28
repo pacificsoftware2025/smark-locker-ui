@@ -87,7 +87,10 @@ export function PickupPaymentModal(props) {
     return null;
   }
 
-  // Explicit state machine: 'LOADING_QR' | 'WAITING' | 'EXPIRED' | 'FAILED' | 'PAID' | 'EPAYMENT_DISABLED'
+  // useState works like a regular JS variable (let paymentState = 'LOADING_QR') that tells
+  // React Native to re-render this modal whenever setPaymentState(...) is called.
+  // Explicit state machine:
+  //   'LOADING_QR' | 'WAITING' | 'EXPIRED' | 'FAILED' | 'PAID' | 'EPAYMENT_DISABLED' | 'ALREADY_COMPLETED'
   const [paymentState, setPaymentState] = useState('LOADING_QR');
   const [qrData, setQrData] = useState({
     qrCode: '',
@@ -175,6 +178,18 @@ export function PickupPaymentModal(props) {
         return;
       }
 
+      // Guard: if the Express backend reports this order was already settled & released by an
+      // operator (HTTP 409 with alreadyCompleted: true), show an informational screen with only
+      // Close / Done — never show Retry and never trigger a second physical door unlock.
+      if (response && response.alreadyCompleted === true) {
+        setErrorMessage(
+          response.message ||
+            'This order was already paid and released by the operator. Please check your locker compartment.'
+        );
+        setPaymentState('ALREADY_COMPLETED');
+        return;
+      }
+
       if (!response || !response.success) {
         setErrorMessage(
           (response && response.message) || 'Unable to generate QRPH payment code.'
@@ -184,6 +199,16 @@ export function PickupPaymentModal(props) {
       }
 
       const data = response.data || {};
+      if (data.alreadyCompleted === true) {
+        setErrorMessage(
+          data.message ||
+            data.error ||
+            'This order was already paid and released by the operator. Please check your locker compartment.'
+        );
+        setPaymentState('ALREADY_COMPLETED');
+        return;
+      }
+
       if (data.isPaid || data.alreadyPaid) {
         triggerPaidTransition();
         return;
@@ -246,6 +271,15 @@ export function PickupPaymentModal(props) {
       });
       setErrorMessage('');
       setRemainingSeconds(null);
+      return;
+    }
+
+    if (order.alreadyCompleted === true) {
+      setErrorMessage(
+        order.paymentError ||
+          'This order was already paid and released by the operator. Please check your locker compartment.'
+      );
+      setPaymentState('ALREADY_COMPLETED');
       return;
     }
 
@@ -358,6 +392,17 @@ export function PickupPaymentModal(props) {
         if (res && res.success) {
           setReconnectingNotice(false);
 
+          // Check alreadyCompleted BEFORE isPaid so an order manually released by an operator
+          // immediately stops polling and NEVER triggers a second LockerModule.openBox() unlock.
+          if (res.alreadyCompleted === true) {
+            setErrorMessage(
+              res.message ||
+                'This order was already paid and released by the operator. Please check your locker compartment.'
+            );
+            setPaymentState('ALREADY_COMPLETED');
+            return;
+          }
+
           if (res.isPaid === true) {
             triggerPaidTransition();
             return;
@@ -390,7 +435,7 @@ export function PickupPaymentModal(props) {
     };
   }, [visible, paymentState, orderId]);
 
-  // 60-second idle auto-reset timer when modal rests on EXPIRED, FAILED, or EPAYMENT_DISABLED
+  // 60-second idle auto-reset timer when modal rests on EXPIRED, FAILED, EPAYMENT_DISABLED, or ALREADY_COMPLETED
   useEffect(function () {
     if (idleCloseTimerRef.current) {
       clearTimeout(idleCloseTimerRef.current);
@@ -399,7 +444,8 @@ export function PickupPaymentModal(props) {
     const isTerminalWait =
       paymentState === 'EXPIRED' ||
       paymentState === 'FAILED' ||
-      paymentState === 'EPAYMENT_DISABLED';
+      paymentState === 'EPAYMENT_DISABLED' ||
+      paymentState === 'ALREADY_COMPLETED';
     if (!visible || !isTerminalWait) {
       return undefined;
     }
@@ -457,6 +503,38 @@ export function PickupPaymentModal(props) {
             activeOpacity={0.85}
           >
             <Text style={[styles.primaryActionBtnText, isKioskPortrait && styles.primaryActionBtnTextKiosk]}>Back</Text>
+          </TouchableOpacity>
+        </View>
+      );
+    }
+
+    if (paymentState === 'ALREADY_COMPLETED') {
+      const releaseMessage =
+        errorMessage ||
+        `This order was already paid and released by the operator. Please check locker compartment #${assignedBox}.`;
+
+      return (
+        <View style={[styles.statusPanel, isKioskPortrait && styles.statusPanelKiosk]}>
+          <View style={[styles.infoCircle, isKioskPortrait && styles.infoCircleKiosk]}>
+            <Text style={[styles.infoCheckmark, isKioskPortrait && styles.infoCheckmarkKiosk]}>✓</Text>
+          </View>
+          <Text style={[styles.panelTitle, isKioskPortrait && styles.panelTitleKiosk]}>
+            Order Already Released by Operator
+          </Text>
+          <Text style={[styles.panelMessage, isKioskPortrait && styles.panelMessageKiosk]}>
+            {releaseMessage}
+          </Text>
+          {/* TouchableOpacity acts like a click event listener on a large touchscreen button.
+              We intentionally show ONLY Close / Done and HIDE "Retry / Generate New QR Code"
+              so a second door solenoid unlock can never be triggered. */}
+          <TouchableOpacity
+            style={[styles.doneActionBtn, isKioskPortrait && styles.doneActionBtnKiosk]}
+            onPress={handleRequestClose}
+            activeOpacity={0.85}
+          >
+            <Text style={[styles.primaryActionBtnText, isKioskPortrait && styles.primaryActionBtnTextKiosk]}>
+              Close / Done
+            </Text>
           </TouchableOpacity>
         </View>
       );
@@ -637,6 +715,13 @@ export function PickupPaymentModal(props) {
     );
   }
 
+  let headerTitle = 'Scan QR to Pay & Unlock';
+  let headerSubtitle = 'Use GCash, Maya, or any Philippine banking app to complete payment.';
+  if (paymentState === 'ALREADY_COMPLETED') {
+    headerTitle = 'Order Already Released';
+    headerSubtitle = 'No QR payment is needed — please check your locker compartment.';
+  }
+
   return (
     <Modal visible={visible} transparent={true} animationType="fade" onRequestClose={handleRequestClose}>
       <View style={[styles.overlay, isKioskPortrait && styles.overlayKiosk]}>
@@ -653,16 +738,18 @@ export function PickupPaymentModal(props) {
                 <Text style={[styles.boxPillText, isKioskPortrait && styles.boxPillTextKiosk]}>LOCKER #{assignedBox}</Text>
               </View>
 
-              <Text style={[styles.title, isKioskPortrait && styles.titleKiosk]}>Scan QR to Pay & Unlock</Text>
+              <Text style={[styles.title, isKioskPortrait && styles.titleKiosk]}>{headerTitle}</Text>
               <Text style={[styles.subtitle, isKioskPortrait && styles.subtitleKiosk]}>
-                Use GCash, Maya, or any Philippine banking app to complete payment.
+                {headerSubtitle}
               </Text>
             </View>
 
             {renderMainContent()}
 
             {/* FOOTER: CANCEL */}
-            {paymentState !== 'PAID' && paymentState !== 'EPAYMENT_DISABLED' && (
+            {paymentState !== 'PAID' &&
+              paymentState !== 'EPAYMENT_DISABLED' &&
+              paymentState !== 'ALREADY_COMPLETED' && (
               <View style={[styles.footer, isKioskPortrait && styles.footerKiosk]}>
                 <TouchableOpacity
                   style={[styles.cancelBtn, isKioskPortrait && styles.cancelBtnKiosk]}
@@ -1143,6 +1230,48 @@ const styles = StyleSheet.create({
   },
   warnSymbolKiosk: {
     fontSize: 38,
+  },
+  infoCircle: {
+    width: 60,
+    height: 60,
+    borderRadius: 30,
+    backgroundColor: COLORS.emeraldSubtle,
+    borderWidth: 2,
+    borderColor: COLORS.emerald,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  infoCircleKiosk: {
+    width: 80,
+    height: 80,
+    borderRadius: 40,
+    borderWidth: 3,
+  },
+  infoCheckmark: {
+    fontFamily: FONTS.family,
+    fontSize: 30,
+    fontWeight: '900',
+    color: COLORS.emerald,
+  },
+  infoCheckmarkKiosk: {
+    fontSize: 42,
+  },
+  doneActionBtn: {
+    width: '100%',
+    minHeight: 50,
+    backgroundColor: COLORS.slate900,
+    paddingVertical: 14,
+    paddingHorizontal: 20,
+    borderRadius: 6,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginTop: 4,
+  },
+  doneActionBtnKiosk: {
+    minHeight: 64,
+    paddingVertical: 18,
+    borderRadius: 10,
+    marginTop: 8,
   },
   panelTitle: {
     fontFamily: FONTS.family,
