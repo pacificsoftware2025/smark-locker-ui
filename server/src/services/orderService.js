@@ -658,6 +658,7 @@ export async function getOperatorAnalyticsOverview(operatorId, options = {}) {
     throw err;
   }
 
+  await ensureOrderTimestampColumns();
   await ensureAdminTables();
   await syncExpiredOperators(opId);
   await syncOfflineStations();
@@ -943,6 +944,7 @@ export async function getOperatorLockerAnalytics(operatorId, options = {}) {
     throw err;
   }
 
+  await ensureOrderTimestampColumns();
   await ensureAdminTables();
   await syncExpiredOperators(opId);
   await syncOfflineStations();
