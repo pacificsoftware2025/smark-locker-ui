@@ -908,6 +908,10 @@ export async function initV5PayDirectQrForOrder(
   const amountStr = parsedAmount.toFixed(2);
 
   if (!forceRefresh) {
+    // Reuse an existing waiting/processing attempt ONLY while it is still fresh:
+    // - If V5Pay provided expires_at (or we stored a default TTL), require > 30s left.
+    // - If an older GCASH_ONLINE row in PostgreSQL has expires_at = NULL, never reuse it
+    //   after 10 minutes so an expired upstream acCodeValue link is never handed to GCash.
     const existingAttemptRes = await query(
       `SELECT *
        FROM payment_attempts
@@ -916,7 +920,10 @@ export async function initV5PayDirectQrForOrder(
          AND product_type = $4
          AND status IN ('waiting', 'processing')
          AND amount = $2
-         AND (expires_at IS NULL OR expires_at > NOW() + INTERVAL '30 seconds')
+         AND (
+           (expires_at IS NOT NULL AND expires_at > NOW() + INTERVAL '30 seconds')
+           OR (expires_at IS NULL AND created_at > NOW() - INTERVAL '10 minutes')
+         )
        ORDER BY created_at DESC, id DESC
        LIMIT 1;`,
       [order.id, amountStr, cleanChannel, cleanProductType]
@@ -1089,9 +1096,14 @@ export async function initV5PayDirectQrForOrder(
       const qrCodeUrl = rawQrCodeUrl ? String(rawQrCodeUrl) : null;
       const deepLink = rawDeepLink ? String(rawDeepLink) : null;
       const paymentLink = rawPaymentLink ? String(rawPaymentLink) : null;
-      const expiresAtDate = parseV5PayExpiresAt(
+      let expiresAtDate = parseV5PayExpiresAt(
         refInfo.expiresAt || refInfo.expireAt || refInfo.expiredAt || null
       );
+      // Per V5Pay Direct Payin docs, GCASH_ONLINE does not return expiresAt.
+      // Store a safe 10-minute default TTL so stale GCash checkout links are never reused forever.
+      if (!expiresAtDate && cleanProductType === 'GCASH_ONLINE') {
+        expiresAtDate = new Date(Date.now() + 10 * 60 * 1000);
+      }
       const transId = json.transId ? String(json.transId) : null;
 
       const missingGcashOnlineLink = cleanProductType === 'GCASH_ONLINE' && !paymentLink;
