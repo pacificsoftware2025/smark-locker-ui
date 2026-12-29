@@ -190,7 +190,7 @@ export function IdleAdOverlay(props) {
             <Image
               source={{ uri: currentMediaUrl }}
               style={styles.imageSlide}
-              resizeMode="contain"
+              resizeMode="cover"
               onLoad={handleMediaReady}
               onError={function () {
                 handleMediaError('Image could not be loaded from server (check if file exists).');
@@ -236,6 +236,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     alignItems: 'center',
     position: 'relative',
+    overflow: 'hidden',
   },
   imageSlide: {
     width: '100%',

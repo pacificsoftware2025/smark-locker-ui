@@ -95,8 +95,13 @@ public class AdVideoViewManager extends SimpleViewManager<FrameLayout> {
     protected FrameLayout createViewInstance(@NonNull ThemedReactContext themedContext) {
         FrameLayout container = new FrameLayout(themedContext);
         container.setBackgroundColor(Color.BLACK);
+        container.setClipChildren(true);
+        container.setClipToPadding(true);
 
         TextureView textureView = new TextureView(themedContext);
+        // Disable default opaque optimization so industrial GPU drivers never paint
+        // uninitialized green YUV strips outside transformed video bounds.
+        textureView.setOpaque(false);
         FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.MATCH_PARENT
@@ -107,6 +112,16 @@ public class AdVideoViewManager extends SimpleViewManager<FrameLayout> {
 
         AdVideoHolder holder = new AdVideoHolder(textureView);
         container.setTag(holder);
+
+        // React Native Yoga can resize the container after initial mount; keep TextureView
+        // synced to exact container dimensions and re-apply responsive centerCrop scaling.
+        container.addOnLayoutChangeListener((v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
+            int newW = right - left;
+            int newH = bottom - top;
+            if (newW > 0 && newH > 0) {
+                applyCenterCropTransform(holder, newW, newH);
+            }
+        });
 
         textureView.setSurfaceTextureListener(new TextureView.SurfaceTextureListener() {
             @Override
@@ -119,6 +134,7 @@ public class AdVideoViewManager extends SimpleViewManager<FrameLayout> {
                     }
                 }
                 holder.activeSurface = new Surface(surface);
+                applyCenterCropTransform(holder, width, height);
                 if (holder.readyLocalFile != null && holder.readyLocalFile.exists()) {
                     startMediaPlayer(container, holder, holder.loadGeneration);
                 }
@@ -126,7 +142,7 @@ public class AdVideoViewManager extends SimpleViewManager<FrameLayout> {
 
             @Override
             public void onSurfaceTextureSizeChanged(@NonNull SurfaceTexture surface, int width, int height) {
-                applyFitCenterTransform(holder, width, height);
+                applyCenterCropTransform(holder, width, height);
             }
 
             @Override
@@ -317,7 +333,7 @@ public class AdVideoViewManager extends SimpleViewManager<FrameLayout> {
                 if (width > 0 && height > 0) {
                     holder.videoWidth = width;
                     holder.videoHeight = height;
-                    applyFitCenterTransform(
+                    applyCenterCropTransform(
                         holder,
                         holder.textureView.getWidth(),
                         holder.textureView.getHeight()
@@ -341,7 +357,7 @@ public class AdVideoViewManager extends SimpleViewManager<FrameLayout> {
                 if (vw > 0 && vh > 0) {
                     holder.videoWidth = vw;
                     holder.videoHeight = vh;
-                    applyFitCenterTransform(
+                    applyCenterCropTransform(
                         holder,
                         holder.textureView.getWidth(),
                         holder.textureView.getHeight()
@@ -405,10 +421,12 @@ public class AdVideoViewManager extends SimpleViewManager<FrameLayout> {
     }
 
     /**
-     * Scales the video cleanly inside the portrait kiosk viewport while preserving its
-     * true aspect ratio (fitCenter, zero stretching).
+     * Scales the video responsively to fill 100% of the kiosk viewport width and height
+     * (CSS `object-fit: cover` / Android `centerCrop`) while preserving true aspect ratio.
+     * Because both scaleX and scaleY are always >= 1.0, the video meets max width cleanly
+     * with zero black letterbox bars and zero green GPU stride strips on the edges.
      */
-    private void applyFitCenterTransform(AdVideoHolder holder, int viewW, int viewH) {
+    private void applyCenterCropTransform(AdVideoHolder holder, int viewW, int viewH) {
         if (viewW <= 0 || viewH <= 0 || holder.videoWidth <= 0 || holder.videoHeight <= 0) {
             return;
         }
@@ -418,16 +436,22 @@ public class AdVideoViewManager extends SimpleViewManager<FrameLayout> {
         float scaleX = 1.0f;
         float scaleY = 1.0f;
         if (videoAspect > viewAspect) {
-            // Landscape video inside portrait screen: keep full width, scale Y down proportionally
-            scaleY = viewAspect / videoAspect;
-        } else {
-            // Tall video: keep full height, scale X down proportionally
+            // Wider video inside portrait screen: keep 100% height, scale width up proportionally
             scaleX = videoAspect / viewAspect;
+        } else {
+            // Taller video (e.g. 9:16 phone video on 10:16 tablet): keep 100% width, scale height up proportionally
+            scaleY = viewAspect / videoAspect;
         }
 
+        // Tiny 2% overscan hides any hardware MediaCodec 16px YUV stride padding at the frame edge.
+        float overscan = 1.02f;
         Matrix matrix = new Matrix();
-        matrix.setScale(scaleX, scaleY, viewW / 2.0f, viewH / 2.0f);
-        mainHandler.post(() -> holder.textureView.setTransform(matrix));
+        matrix.setScale(scaleX * overscan, scaleY * overscan, viewW / 2.0f, viewH / 2.0f);
+        mainHandler.post(() -> {
+            if (!holder.destroyed) {
+                holder.textureView.setTransform(matrix);
+            }
+        });
     }
 
     /**
